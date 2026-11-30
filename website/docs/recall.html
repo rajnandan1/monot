@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Recalled memories · Monot docs</title>
+<meta name="description" content="On each prompt, recall finds the stored memories that match the prompt. The gate decides which of them Monot injects.">
+<meta property="og:title" content="Recalled memories · Monot docs">
+<meta property="og:description" content="On each prompt, recall finds the stored memories that match the prompt. The gate decides which of them Monot injects.">
+<meta property="og:type" content="website">
+<meta name="theme-color" content="#ffffff">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Azeret+Mono:wght@400;500;600&amp;display=swap">
+<link rel="stylesheet" href="../style.css">
+<script src="../site.js" defer></script>
+</head>
+<body class="docs">
+<a class="skip" href="#main">skip to content</a>
+<header class="nav"><div class="wrap">
+  <a class="brand" href="../index.html"><img src="../assets/monot-symbol.svg" alt="" width="26" height="26">monot</a>
+  <nav class="nav-links" aria-label="main">
+    <a href="../docs/index.html" aria-current="page">docs</a>
+    <a href="../index.html#how">how it works</a>
+    <a href="https://github.com/rajnandan1/monot">github ↗</a>
+  </nav>
+  <a class="btn btn-cta" href="../docs/install.html">install</a>
+</div></header>
+<div class="docs-grid">
+  <nav class="side" aria-label="docs"><div class="side-group"><p># start</p><a href="index.html">introduction</a><a href="install.html">install</a></div><div class="side-group"><p># how it works</p><a href="handoff-records.html">handoff records</a><a href="recall.html" aria-current="page">recalled memories</a><a href="mcp-tools.html">mcp tools</a><a href="extraction.html">extraction</a></div><div class="side-group"><p># optional</p><a href="picks.html">picks</a></div><div class="side-group"><p># more</p><a href="reference.html">reference</a></div></nav>
+  <main class="doc" id="main">
+    <details class="side-mobile"><summary>docs menu · recalled memories</summary><nav class="side" aria-label="docs"><div class="side-group"><p># start</p><a href="index.html">introduction</a><a href="install.html">install</a></div><div class="side-group"><p># how it works</p><a href="handoff-records.html">handoff records</a><a href="recall.html" aria-current="page">recalled memories</a><a href="mcp-tools.html">mcp tools</a><a href="extraction.html">extraction</a></div><div class="side-group"><p># optional</p><a href="picks.html">picks</a></div><div class="side-group"><p># more</p><a href="reference.html">reference</a></div></nav></details>
+    <article>
+      <p class="eyebrow"># how it works</p>
+      <h1 id="recalled-memories">Recalled memories</h1>
+      <p class="doc-lede">On each prompt, recall finds the stored memories that match the prompt. The gate decides which of them Monot injects.</p>
+<p>On each prompt, Monot also looks for stored memories that match the prompt. This step is recall. Recall looks in three places:</p>
+<ul><li>The facts that Monot wrote for the repo, under <code>~/.monot/repos/&lt;host&gt;/&lt;owner&gt;/&lt;repo&gt;/</code>.</li><li>Claude Code's built-in memory for the repo, in <code>~/.claude/projects/&lt;slug&gt;/memory/</code>. Here <code>&lt;slug&gt;</code> is the folder name that Claude Code gives the project. Monot only reads these files, and it skips <code>MEMORY.md</code>.</li><li>Global memories, under <code>~/.monot/global/</code>. A global memory belongs to no repo, so every repo may recall it.</li></ul>
+<h2 id="fact-types">Fact types</h2>
+<p>A fact is a memory that Monot writes itself. Each fact has one of five types:</p>
+<ul><li><code>decision</code> records what someone decided, and why.</li><li><code>preference</code> records how you want the work done.</li><li><code>pointer</code> records where something lives in the repo, as a path and a symbol name.</li><li><code>state</code> records the status or the next step of a ticket, PR or branch. A state fact expires 14 days after Monot writes or replaces it.</li><li><code>gotcha</code> records surprising behavior that someone found.</li></ul>
+<h2 id="the-index">The index</h2>
+<p>Recall searches all three places through the index, <code>~/.monot/index.db</code>. The index is a cache of the Markdown files. Monot updates the index from the files on every prompt. You can delete the index at any time.</p>
+<p>Recall reads a PR URL in the prompt as its PR number, such as 345 for <code>https://github.com/acme/web-app/pull/345</code>, when the number has 3 to 6 digits.</p>
+<h2 id="the-gate">The gate</h2>
+<p>Recall gives each memory it finds a score. The score tells how well the memory matches the prompt. Then a rule, the gate, decides which memories Monot injects:</p>
+<ul><li>The gate allows at most 3 memories, about 400 tokens in all.</li><li>The gate allows a memory with a score of 1.50 or more. This number is the threshold.</li><li>The gate also allows a memory with a lower score when its file name, name or description shares a ticket ID, a PR number or a path with the prompt. This is the identifier rule.</li><li>The gate allows nothing while the index holds fewer than 10 memories. This count covers all repos together.</li></ul>
+<p>If no memory passes the gate, Monot injects nothing. Monot also does not inject a memory whose line only points at a path that the prompt already names. Such a memory is an echo.</p>
+<p>The score does not grow when the index grows. So one threshold works at every index size.</p>
+<p>Each injected memory is one line: <code>- &lt;type&gt; &lt;date&gt; &lt;address&gt;: &lt;text&gt;</code>. The address is a stable ID for the memory, such as <code>github.com/acme/exporter/windows-runner-timeout</code>. Claude can use the address to read the full memory or to forget it. The text is the whole memory if it fits in the space that the other lines leave in the 400 tokens. If not, the text is the memory's description, cut to at most 200 characters. When those 200 characters leave room, the line ends with <code>(also names: …)</code>: the paths, ticket IDs and other identifiers of the memory that the description lacks. This line is the recall line. A pick and a <code>recall</code> search show a memory in the same form.</p>
+<h2 id="the-limits">The limits</h2>
+<p>These limits are not settings. They are constants in <code>src/index.rs</code>:</p>
+<ul><li><code>MAX_LINES</code> is 3. It is the most memories that Monot injects on one prompt.</li><li><code>MAX_CHARS</code> is 1040 characters, about 400 tokens.</li><li><code>GATE</code> is 1.50, the threshold. The eval picked this number. The eval is the set of Python scripts in <code>eval/</code> that measure how well recall works.</li><li><code>MIN_ROWS</code> is 10. Below this index size, Monot injects nothing.</li></ul>
+<p>To change a limit, edit its constant in a clone of the Monot repo. Then reinstall from the clone:</p>
+<div class="code" data-copy-root><div class="code-bar"><span>[ sh ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code>cargo install --locked --force --path . --root ~/.local</code></pre></div>
+<h2 id="when-monot-injects-nothing">When Monot injects nothing</h2>
+<p>Monot does not inject a memory in these cases:</p>
+<ul><li>Monot already injected the memory in this context window.</li><li>The same session wrote the memory.</li><li>The memory is a state fact, and its <code>expires</code> date is in the past.</li><li>The memory is a pointer, and the path that it cites no longer exists.</li><li>The memory is a pointer, and none of the source files that it cites still contains its code symbol. A code symbol is a name in backticks, such as <code>snake_case</code>, <code>camelCase</code>, <code>Type::item</code> or <code>call()</code>.</li></ul>
+<p>Monot does no recall for these prompts:</p>
+<ul><li>A prompt of fewer than 4 words that holds no identifier.</li><li>A slash command with no arguments.</li><li>A task notification. Claude Code sends this message to itself when background work finishes.</li><li>A prompt inside a subagent.</li></ul>
+    </article>
+    <nav class="pager" aria-label="previous and next"><a class="prev" href="handoff-records.html"><span>← previous</span>Handoff records</a><a class="next" href="mcp-tools.html"><span>next →</span>MCP tools</a></nav>
+  </main>
+  <aside class="toc" aria-label="on this page"><p>on this page</p><a href="#fact-types">Fact types</a><a href="#the-index">The index</a><a href="#the-gate">The gate</a><a href="#the-limits">The limits</a><a href="#when-monot-injects-nothing">When Monot injects nothing</a></aside>
+</div>
+<footer class="foot"><div class="wrap">
+  <div class="foot-name"><img src="../assets/monot-symbol.svg" alt="" width="22" height="22"><span>monot is Assamese for “remember”. MIT license.</span></div>
+  <nav aria-label="footer">
+    <a href="../docs/index.html">docs</a>
+    <a href="../docs/install.html">install</a>
+    <a href="../docs/reference.html">reference</a>
+    <a href="https://github.com/rajnandan1/monot">github</a>
+    <a href="https://github.com/rajnandan1/monot/releases">releases</a>
+  </nav>
+</div></footer>
+<div id="live" class="sr-only" aria-live="polite"></div>
+</body>
+</html>

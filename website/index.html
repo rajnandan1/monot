@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Monot · memory for Claude Code</title>
+<meta name="description" content="Monot gives a new Claude Code session the state that the last session on the same task left: the goal, the identifiers, the last ask and the last answer.">
+<meta property="og:title" content="Monot · memory for Claude Code">
+<meta property="og:description" content="Monot gives a new Claude Code session the state that the last session on the same task left: the goal, the identifiers, the last ask and the last answer.">
+<meta property="og:type" content="website">
+<meta name="theme-color" content="#ffffff">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Azeret+Mono:wght@400;500;600&amp;display=swap">
+<link rel="stylesheet" href="style.css">
+<script src="site.js" defer></script>
+</head>
+<body class="paper">
+<a class="skip" href="#main">skip to content</a>
+<header class="nav"><div class="wrap">
+  <a class="brand" href="index.html"><img src="assets/monot-symbol.svg" alt="" width="26" height="26">monot</a>
+  <nav class="nav-links" aria-label="main">
+    <a href="docs/index.html">docs</a>
+    <a href="index.html#how">how it works</a>
+    <a href="https://github.com/rajnandan1/monot">github ↗</a>
+  </nav>
+  <a class="btn btn-cta" href="docs/install.html">install</a>
+</div></header>
+<main id="main">
+  <section class="hero"><div class="wrap">
+    <p class="eyebrow"># memory for claude code</p>
+    <h1 class="display">The next session starts where the last one stopped.</h1>
+    <p class="lede">Monot gives a new Claude Code session the state that the last session on the same task left: the goal, the identifiers, the last ask and the last answer. A task is one branch of one repo.</p>
+    <div class="hero-actions">
+      <div class="cmd" data-copy-root style="flex: 1 1 520px"><span class="cmd-sign" aria-hidden="true">$</span><code>curl -fsSL https://raw.githubusercontent.com/rajnandan1/monot/main/install.sh | sh</code><button class="copy" type="button" aria-label="copy the install command"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div>
+      <a class="btn btn-primary" href="docs/index.html" style="height: 44px">read the docs</a>
+    </div>
+    <p class="note">You need macOS on Apple silicon. The <a href="docs/install.html">install guide</a> adds the plugin with two more commands.</p>
+
+    <p class="fig-cap hero-cap">A made-up example. Yesterday a session worked on ticket ABC-12, on the branch <code>abc-12-empty-rows</code>. Today you open a new session in the same repo and send one prompt. The first block is the handoff record of the branch. The last line is one recalled memory.</p>
+    <figure class="fig hero-fig">
+      <div class="fig-bar" aria-hidden="true"><span class="fig-ico">&gt;_</span><span class="fig-rule"></span><span class="fig-title">[ fig. 1 · what claude sees ]</span><span class="fig-rule"></span><span class="fig-ico">⌗</span></div>
+      <div class="fig-body">
+        <div class="demo">
+          <div class="demo-prompt"><span class="demo-who">you</span><span class="demo-line"><span class="demo-ghost" aria-hidden="true">pick up ABC-12, the Windows job still times out</span><span class="demo-type">pick up ABC-12, the Windows job still times out</span></span></div>
+          <div class="demo-sep">monot adds this before claude reads your prompt</div>
+          <pre class="demo-record"><span class="m">Handoff record for branch abc-12-empty-rows, last written 2026-09-30T17:42:08Z by an earlier session on this task (github.com/acme/exporter/handoffs/abc-12-empty-rows). It reflects what was true then; check the working tree before acting on it.</span>
+
+<span class="h">## Goal</span>
+Fix ABC-12 so exports stop failing on empty rows
+<span class="h">## Identifiers</span>
+tickets: ABC-12
+prs: #48
+paths: src/export.rs, tests/export.rs
+commands:
+- cargo test export
+<span class="h">## Last ask</span>
+open the PR and wait for CI
+<span class="h">## Last answer</span>
+Opened #48. CI passes except the Windows job, which times out in `cargo test export`. Next: find out why Windows is slow.</pre>
+          <pre class="demo-recall"><span class="m">Recalled memories from earlier sessions (Monot). They reflect what was true when written. Full text: mcp__plugin_monot_monot__recall with the address.</span>
+- <span class="t">gotcha</span> 2026-09-28 github.com/acme/exporter/windows-runner-timeout: The Windows CI runner kills any single test that runs longer than 60 s.</pre>
+        </div>
+      </div>
+    </figure>
+    <script>
+      (() => {
+        const demo = document.querySelector('.demo');
+        if (!demo || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+        const type = demo.querySelector('.demo-type');
+        const text = type.textContent;
+        let shown = 0;
+        type.textContent = '';
+        demo.dataset.play = 'typing';
+        const start = () => setTimeout(tick, 500);
+        const tick = () => {
+          type.textContent = text.slice(0, ++shown);
+          if (shown < text.length) setTimeout(tick, 22 + Math.random() * 26);
+          else setTimeout(() => { demo.dataset.play = 'reveal'; }, 260);
+        };
+        const seen = new IntersectionObserver((entries) => {
+          if (!entries[0].isIntersecting) return;
+          seen.disconnect();
+          start();
+        }, { threshold: 0.9 });
+        seen.observe(demo.querySelector('.demo-prompt'));
+      })();
+    </script>
+  </div></section>
+
+  <section class="section"><div class="wrap">
+    <p class="eyebrow"># without monot</p>
+    <h2 class="h2">A new session starts blank.</h2>
+    <p class="lede">It does not know the ticket, the pull request, the commands that worked, or what you asked last. So you type it all again in your first few prompts.</p>
+    <figure class="fig">
+      <div class="fig-bar" aria-hidden="true"><span class="fig-ico">&gt;_</span><span class="fig-rule"></span><span class="fig-title">[ fig. 2 · first prompts, made up ]</span><span class="fig-rule"></span><span class="fig-ico">⌗</span></div>
+      <div class="compare">
+        <div>
+          <h3>without monot</h3>
+          <ul class="chat">
+            <li>we're on ABC-12, exports fail on empty rows</li>
+            <li>the PR is #48, CI passes except the Windows job</li>
+            <li>it times out in cargo test export</li>
+            <li>find out why Windows is slow</li>
+          </ul>
+          <p>You type four prompts before the work starts.</p>
+        </div>
+        <div class="on">
+          <h3>with monot</h3>
+          <ul class="chat">
+            <li>pick up ABC-12, the Windows job still times out</li>
+          </ul>
+          <p>Claude starts with the PR number, the failing command and a likely cause: the Windows runner kills any test that runs longer than 60 s. You did not type any of it again.</p>
+        </div>
+      </div>
+    </figure>
+  </div></section>
+
+  <section class="section" id="how"><div class="wrap">
+    <p class="eyebrow"># how it works</p>
+    <h2 class="h2">Plain files and one small binary.</h2>
+    <p class="lede">Monot is a Claude Code plugin and one Rust binary, <code>monot</code>. The plugin holds hooks, which Claude Code runs at fixed moments, and an MCP server, which gives Claude tools. Every hook and the MCP server run the binary.</p>
+    <div class="rail">
+      <div class="rail-list" role="tablist" aria-label="parts of monot" aria-orientation="vertical">
+        <button class="rail-tab" id="p-records-tab" role="tab" aria-selected="false" aria-controls="p-records" type="button"><span class="rail-num">01</span><span class="rail-title">Handoff records</span><span class="rail-text">At the end of each turn, Monot updates the record of the task in the background. A new session that continues the task gets it.</span></button>
+        <button class="rail-tab" id="p-recall-tab" role="tab" aria-selected="false" aria-controls="p-recall" type="button"><span class="rail-num">02</span><span class="rail-title">Recall</span><span class="rail-text">On each prompt, Monot finds the stored memories that match. A rule called the gate lets at most 3 of them through, about 400 tokens in all.</span></button>
+        <button class="rail-tab" id="p-tools-tab" role="tab" aria-selected="false" aria-controls="p-tools" type="button"><span class="rail-num">03</span><span class="rail-title">MCP tools</span><span class="rail-text">When Claude needs a whole memory, a memory that the gate blocked, or a new fact, it calls one of four tools.</span></button>
+        <button class="rail-tab" id="p-extract-tab" role="tab" aria-selected="false" aria-controls="p-extract" type="button"><span class="rail-num">04</span><span class="rail-title">Extraction</span><span class="rail-text">A background worker reads each finished session and writes the facts that a later session would still need.</span></button>
+      </div>
+      <div class="rail-panels">
+        <div class="rail-panel fig" id="p-records" role="tabpanel" aria-labelledby="p-records-tab" tabindex="0"><div class="fig-bar" aria-hidden="true"><span class="fig-ico">&gt;_</span><span class="fig-rule"></span><span class="fig-title">[ fig. 3 · ~/.monot ]</span><span class="fig-rule"></span><span class="fig-ico">⌗</span></div><div class="fig-body"><pre>~/.monot/repos/github.com/acme/exporter/
+├── windows-runner-timeout.md   <span class="c"># a fact</span>
+└── handoffs/
+    ├── abc-12-empty-rows.md    <span class="c"># one record per branch</span>
+    └── retired/                <span class="c"># records with no update for 7 days</span></pre><p class="say"><code>main</code> and <code>master</code> are never tasks, so they get no record. A <code>/</code> in the branch name becomes <code>--</code> in the file name. The record is plain Markdown. If you add your own section by hand, Monot keeps it.</p></div></div>
+        <div class="rail-panel fig" id="p-recall" role="tabpanel" aria-labelledby="p-recall-tab" tabindex="0"><div class="fig-bar" aria-hidden="true"><span class="fig-ico">&gt;_</span><span class="fig-rule"></span><span class="fig-title">[ fig. 4 · the gate ]</span><span class="fig-rule"></span><span class="fig-ico">⌗</span></div><div class="fig-body"><pre><span class="k">MAX_LINES</span>  3      <span class="c"># the most memories on one prompt</span>
+<span class="k">MAX_CHARS</span>  1040   <span class="c"># about 400 tokens</span>
+<span class="k">GATE</span>       1.50   <span class="c"># the lowest score that passes</span>
+<span class="k">MIN_ROWS</span>   10     <span class="c"># below this index size, inject nothing</span></pre><p class="say">The score says how well a memory matches the prompt. A memory with a lower score still passes when it shares a ticket ID, a PR number or a path with the prompt.</p></div></div>
+        <div class="rail-panel fig" id="p-tools" role="tabpanel" aria-labelledby="p-tools-tab" tabindex="0"><div class="fig-bar" aria-hidden="true"><span class="fig-ico">&gt;_</span><span class="fig-rule"></span><span class="fig-title">[ fig. 5 · mcp tools ]</span><span class="fig-rule"></span><span class="fig-ico">⌗</span></div><div class="fig-body"><pre><span class="k">recall</span>     reads a memory by its address, or searches past the gate
+<span class="k">remember</span>   stores a new fact
+<span class="k">forget</span>     deletes one fact that Monot wrote
+<span class="k">stats</span>      shows one row of counts per day</pre><p class="say">You do not call the tools yourself. You tell Claude, for example, “remember that the Windows runner kills tests after 60 s”, and Claude calls <code>remember</code>.</p></div></div>
+        <div class="rail-panel fig" id="p-extract" role="tabpanel" aria-labelledby="p-extract-tab" tabindex="0"><div class="fig-bar" aria-hidden="true"><span class="fig-ico">&gt;_</span><span class="fig-rule"></span><span class="fig-title">[ fig. 6 · fact types ]</span><span class="fig-rule"></span><span class="fig-ico">⌗</span></div><div class="fig-body"><pre><span class="k">decision</span>     what someone decided, and why
+<span class="k">preference</span>   how you want the work done
+<span class="k">pointer</span>      where something lives: a path and a symbol name
+<span class="k">state</span>        the status or the next step of a ticket, PR or branch
+<span class="k">gotcha</span>       surprising behavior that someone found</pre><p class="say">Extraction runs through your own <code>claude</code> program, and it is on by default. A state fact expires 14 days after Monot writes or replaces it.</p></div></div>
+      </div>
+    </div>
+  </div></section>
+
+  <section class="section"><div class="wrap">
+    <p class="eyebrow"># where your data goes</p>
+    <h2 class="h2">Your memories live in plain files on your machine.</h2>
+    <p class="lede"><a href="docs/extraction.html">Extraction</a>, which is on by default, sends each finished session and the stored memories that it compares the session with to Anthropic, through your own <code>claude</code> program. With a Claude plan login, that costs nothing extra. <a href="docs/picks.html">Picks</a>, which ask an LLM to choose one memory for your prompt, stay off until you turn them on. Nothing else leaves your machine.</p>
+    <div class="cells">
+      <div class="cell"><b>0 model calls</b><span>between your prompt and the start of Claude's answer.</span></div>
+      <div class="cell"><b>~/.monot/</b><span>holds Monot's memories and handoff records as plain Markdown files.</span></div>
+      <div class="cell"><b>[REDACTED]</b><span>Monot replaces each secret, such as an API key, with <code>[REDACTED:&lt;rule-id&gt;]</code> before it writes a record. The rules come from gitleaks, a secret scanner.</span></div>
+      <div class="cell"><b>MONOT=0</b><span>Start Claude with <code>MONOT=0 claude</code> to turn Monot off for one session.</span></div>
+    </div>
+  </div></section>
+
+  <section class="band"><div class="wrap">
+    <div>
+      <p class="eyebrow eyebrow-on"># install</p>
+      <h2 class="h2">Three commands install Monot.</h2>
+      <p>You need macOS on Apple silicon, and you need no Rust. The first command checks the SHA-256 hash of the latest release and puts the binary at <code>~/.local/bin/monot</code>, so <code>~/.local/bin</code> must be on your <code>PATH</code>.</p>
+      <div class="hero-actions"><a class="btn btn-white" href="docs/install.html">read the install guide</a></div>
+    </div>
+    <div class="code" data-copy-root><div class="code-bar"><span>[ sh ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code><span class="c"># Download the latest release of the monot binary into ~/.local/bin.</span>
+curl -fsSL https://raw.githubusercontent.com/rajnandan1/monot/main/install.sh | sh
+
+<span class="c"># Add this repo as a plugin marketplace, so Claude Code can find the plugin.</span>
+claude plugin marketplace add rajnandan1/monot
+
+<span class="c"># Install the plugin: the hooks and the MCP server. They all run the binary.</span>
+claude plugin install monot@monot</code></pre></div>
+  </div></section>
+</main>
+<footer class="foot"><div class="wrap">
+  <div class="foot-name"><img src="assets/monot-symbol.svg" alt="" width="22" height="22"><span>monot is Assamese for “remember”. MIT license.</span></div>
+  <nav aria-label="footer">
+    <a href="docs/index.html">docs</a>
+    <a href="docs/install.html">install</a>
+    <a href="docs/reference.html">reference</a>
+    <a href="https://github.com/rajnandan1/monot">github</a>
+    <a href="https://github.com/rajnandan1/monot/releases">releases</a>
+  </nav>
+</div></footer>
+<div id="live" class="sr-only" aria-live="polite"></div>
+</body>
+</html>

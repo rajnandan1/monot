@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Handoff records · Monot docs</title>
+<meta name="description" content="Monot writes one handoff record per branch. This page says when Monot injects the record into a new session.">
+<meta property="og:title" content="Handoff records · Monot docs">
+<meta property="og:description" content="Monot writes one handoff record per branch. This page says when Monot injects the record into a new session.">
+<meta property="og:type" content="website">
+<meta name="theme-color" content="#ffffff">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Azeret+Mono:wght@400;500;600&amp;display=swap">
+<link rel="stylesheet" href="../style.css">
+<script src="../site.js" defer></script>
+</head>
+<body class="docs">
+<a class="skip" href="#main">skip to content</a>
+<header class="nav"><div class="wrap">
+  <a class="brand" href="../index.html"><img src="../assets/monot-symbol.svg" alt="" width="26" height="26">monot</a>
+  <nav class="nav-links" aria-label="main">
+    <a href="../docs/index.html" aria-current="page">docs</a>
+    <a href="../index.html#how">how it works</a>
+    <a href="https://github.com/rajnandan1/monot">github ↗</a>
+  </nav>
+  <a class="btn btn-cta" href="../docs/install.html">install</a>
+</div></header>
+<div class="docs-grid">
+  <nav class="side" aria-label="docs"><div class="side-group"><p># start</p><a href="index.html">introduction</a><a href="install.html">install</a></div><div class="side-group"><p># how it works</p><a href="handoff-records.html" aria-current="page">handoff records</a><a href="recall.html">recalled memories</a><a href="mcp-tools.html">mcp tools</a><a href="extraction.html">extraction</a></div><div class="side-group"><p># optional</p><a href="picks.html">picks</a></div><div class="side-group"><p># more</p><a href="reference.html">reference</a></div></nav>
+  <main class="doc" id="main">
+    <details class="side-mobile"><summary>docs menu · handoff records</summary><nav class="side" aria-label="docs"><div class="side-group"><p># start</p><a href="index.html">introduction</a><a href="install.html">install</a></div><div class="side-group"><p># how it works</p><a href="handoff-records.html" aria-current="page">handoff records</a><a href="recall.html">recalled memories</a><a href="mcp-tools.html">mcp tools</a><a href="extraction.html">extraction</a></div><div class="side-group"><p># optional</p><a href="picks.html">picks</a></div><div class="side-group"><p># more</p><a href="reference.html">reference</a></div></nav></details>
+    <article>
+      <p class="eyebrow"># how it works</p>
+      <h1 id="handoff-records">Handoff records</h1>
+      <p class="doc-lede">Monot writes one handoff record per branch. This page says when Monot injects the record into a new session.</p>
+<p>A task is one branch of one repo. <code>main</code> and <code>master</code> are never tasks.</p>
+<p>At the end of each turn, Monot updates the handoff record of the task in the background. A turn is one prompt and Claude's full answer to it. The record is the file <code>~/.monot/repos/&lt;host&gt;/&lt;owner&gt;/&lt;repo&gt;/handoffs/&lt;branch&gt;.md</code>. In <a href="index.html#what-claude-sees">the example on the Introduction page</a>, <code>&lt;host&gt;/&lt;owner&gt;/&lt;repo&gt;</code> is <code>github.com/acme/exporter</code>. A <code>/</code> in the branch name becomes <code>--</code> in the file name.</p>
+<p>Before Monot writes a record, it replaces each secret with <code>[REDACTED:&lt;rule-id&gt;]</code>. It finds secrets with the rules of gitleaks, a secret scanner.</p>
+<h2 id="when-monot-injects-a-record">When Monot injects a record</h2>
+<p>Monot injects a handoff record only when the new session shows which task it is on. To inject means to add text to Claude's context before Claude reads your prompt. The session shows its task in one of five ways:</p>
+<ul><li>A prompt names one of the tickets in the record. Monot injects the record with that prompt. The ticket can be in upper case, such as <code>ABC-12</code>. It can also be in lower case inside a path or a file name, such as <code>docs/handoff-abc-12.md</code>, but only when a record already has the ticket.</li><li>Before the session finishes a turn on the branch, a prompt names one of the paths, PR numbers or commits in the record of the branch. Monot injects the record with that prompt. A path must include its folder, such as <code>src/export.py</code> or <code>@src/export.py</code>. A prompt of 2,000 characters or more does not count, because it is usually pasted text.</li><li>The session finishes one turn on the branch of the record, without a switch to another branch. Monot injects the record with the next prompt.</li><li>A prompt names a ticket that no record of this repo has, and a record of another repo with the same owner has it. For example, a session in <code>github.com/acme/web</code> gets a record of <code>github.com/acme/api</code>. Monot injects that record with the prompt. Its header names the other repo and its folder, because the paths in the record are paths of that repo.</li><li>No other way injects a record, and a prompt of under 2,000 characters names a document (<code>.md</code>, <code>.txt</code>, <code>.rst</code>, <code>.org</code> or <code>.adoc</code>) that the record of another branch also names. That record can be in this repo or in another repo with the same owner. Monot injects the newest such record with the prompt. Its header says that the record belongs to another task.</li></ul>
+<p>The fourth and fifth ways have a risk. When one owner has a public repo and a private repo, a record of the private repo can reach a session of the public repo. Claude could then repeat private text in a commit, a PR or an issue of the public repo. Monot cannot see which repo is public.</p>
+<h2 id="rules-for-records">Rules for records</h2>
+<p>The rest of the rules for handoff records:</p>
+<ul><li>Monot injects each record at most once per context window.</li><li>Claude gets at most about 800 tokens of the record. If the record is longer, Monot cuts it and ends it with <code>[...]</code>.</li><li>The record is plain Markdown. You can add your own section to it by hand. Monot keeps your section when it updates the record.</li><li>If no session updates a record for 7 days, Monot retires the record. It moves the record to <code>handoffs/retired/</code>.</li></ul>
+<h2 id="branches-and-worktrees">Branches and worktrees</h2>
+<p>Monot follows the branch that a worktree is on. So you can use one worktree for many tasks, one after the other:</p>
+<ul><li>When you switch to a new branch, Monot starts a new record for it at the end of the next turn. The record of the old branch does not change.</li><li>When you come back to an old branch, Monot injects its record again. The first three ways above apply: a prompt that names one of its tickets, a prompt that names one of its paths, PR numbers or commits, or one finished turn on the branch.</li><li>A session does not get a record that only it wrote, because its context already holds that work. After <code>/clear</code> or a compaction, the session gets the record again.</li><li>If the record of a branch retired before you come back, Monot starts a new record for the branch.</li><li>Facts and Claude Code's built-in memory belong to the repo, not to a branch. Every branch and every worktree of the repo can recall them.</li><li>A worktree is on one branch at a time. All sessions that are open in the worktree follow that branch. When one session switches the branch, the other sessions move to the new task too.</li></ul>
+<p>A rename keeps the record. If the old branch does not exist when Monot sees the switch, Monot treats the switch as a rename, such as <code>git branch -m</code>. It then moves the old record to the new branch name. Monot sees a switch at the end of the next turn. So delete an old branch only after one turn finishes on the new branch.</p>
+    </article>
+    <nav class="pager" aria-label="previous and next"><a class="prev" href="install.html"><span>← previous</span>Install</a><a class="next" href="recall.html"><span>next →</span>Recalled memories</a></nav>
+  </main>
+  <aside class="toc" aria-label="on this page"><p>on this page</p><a href="#when-monot-injects-a-record">When Monot injects a record</a><a href="#rules-for-records">Rules for records</a><a href="#branches-and-worktrees">Branches and worktrees</a></aside>
+</div>
+<footer class="foot"><div class="wrap">
+  <div class="foot-name"><img src="../assets/monot-symbol.svg" alt="" width="22" height="22"><span>monot is Assamese for “remember”. MIT license.</span></div>
+  <nav aria-label="footer">
+    <a href="../docs/index.html">docs</a>
+    <a href="../docs/install.html">install</a>
+    <a href="../docs/reference.html">reference</a>
+    <a href="https://github.com/rajnandan1/monot">github</a>
+    <a href="https://github.com/rajnandan1/monot/releases">releases</a>
+  </nav>
+</div></footer>
+<div id="live" class="sr-only" aria-live="polite"></div>
+</body>
+</html>

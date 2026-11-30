@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>MCP tools · Monot docs</title>
+<meta name="description" content="Claude can call four tools: recall, remember, forget and stats.">
+<meta property="og:title" content="MCP tools · Monot docs">
+<meta property="og:description" content="Claude can call four tools: recall, remember, forget and stats.">
+<meta property="og:type" content="website">
+<meta name="theme-color" content="#ffffff">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Azeret+Mono:wght@400;500;600&amp;display=swap">
+<link rel="stylesheet" href="../style.css">
+<script src="../site.js" defer></script>
+</head>
+<body class="docs">
+<a class="skip" href="#main">skip to content</a>
+<header class="nav"><div class="wrap">
+  <a class="brand" href="../index.html"><img src="../assets/monot-symbol.svg" alt="" width="26" height="26">monot</a>
+  <nav class="nav-links" aria-label="main">
+    <a href="../docs/index.html" aria-current="page">docs</a>
+    <a href="../index.html#how">how it works</a>
+    <a href="https://github.com/rajnandan1/monot">github ↗</a>
+  </nav>
+  <a class="btn btn-cta" href="../docs/install.html">install</a>
+</div></header>
+<div class="docs-grid">
+  <nav class="side" aria-label="docs"><div class="side-group"><p># start</p><a href="index.html">introduction</a><a href="install.html">install</a></div><div class="side-group"><p># how it works</p><a href="handoff-records.html">handoff records</a><a href="recall.html">recalled memories</a><a href="mcp-tools.html" aria-current="page">mcp tools</a><a href="extraction.html">extraction</a></div><div class="side-group"><p># optional</p><a href="picks.html">picks</a></div><div class="side-group"><p># more</p><a href="reference.html">reference</a></div></nav>
+  <main class="doc" id="main">
+    <details class="side-mobile"><summary>docs menu · mcp tools</summary><nav class="side" aria-label="docs"><div class="side-group"><p># start</p><a href="index.html">introduction</a><a href="install.html">install</a></div><div class="side-group"><p># how it works</p><a href="handoff-records.html">handoff records</a><a href="recall.html">recalled memories</a><a href="mcp-tools.html" aria-current="page">mcp tools</a><a href="extraction.html">extraction</a></div><div class="side-group"><p># optional</p><a href="picks.html">picks</a></div><div class="side-group"><p># more</p><a href="reference.html">reference</a></div></nav></details>
+    <article>
+      <p class="eyebrow"># how it works</p>
+      <h1 id="mcp-tools">MCP tools</h1>
+      <p class="doc-lede">Claude can call four tools: recall, remember, forget and stats.</p>
+<p>The hooks inject very little: one handoff record, and at most 3 one-line memories per prompt. With <a href="picks.html">picks</a> on, a pick adds at most one more memory per prompt. This keeps prompts fast and Claude's context small. But sometimes Claude needs more:</p>
+<ul><li>Claude needs the full text of a memory.</li><li>Claude needs a memory that the gate blocked.</li><li>You want to save a fact now.</li></ul>
+<p>A hook cannot help here, because Claude cannot call a hook. Claude can call an MCP tool.</p>
+<p>The plugin also starts an MCP server, <code>monot mcp</code>. The server is the same binary, and it reads the same <code>~/.monot/</code>. The plugin install configures the server, so you do nothing extra. The server gives Claude four tools:</p>
+<ul><li><code>recall</code> takes an address or some words. With an address, it returns the whole memory. A recall line that Monot cut to 200 characters still carries its address. So Claude calls <code>recall</code> to read the rest. With other words, <code>recall</code> finds the memories that match and skips the gate. It returns 5 memories, or up to 20 if Claude asks for more.</li><li><code>remember</code> stores a new fact. Claude gives the fact a type, a scope and a description. The type is <code>decision</code>, <code>preference</code>, <code>pointer</code>, <code>state</code> or <code>gotcha</code>. The scope is <code>repo</code> or <code>global</code>. The description states the fact with its main identifier in at most 150 characters. A longer description gets an error that gives its length, and Claude writes a shorter one. <code>remember</code> refuses a description or text that holds a secret. <code>remember</code> stores the fact at once. <a href="extraction.html">Extraction</a> also writes facts, after a session ends.</li><li><code>forget</code> deletes one fact that Monot wrote. Claude gives the address of the fact.</li><li><code>stats</code> shows one row of counts per day. Ask Claude how Monot did today or this week, and Claude answers from counts that stay on your machine.</li></ul>
+<p>The tools run only when Claude calls them. You do not call them yourself. Instead, you tell Claude, for example, "remember that the Windows runner kills tests after 60 s". Claude then calls <code>remember</code>.</p>
+<h2 id="allow-the-tools">Allow the tools</h2>
+<p>Claude sees the tools as <code>mcp__plugin_monot_monot__recall</code>, <code>__remember</code>, <code>__forget</code> and <code>__stats</code>. Claude Code has a "don't ask" permission mode. In that mode, Claude Code denies these tools until you allow them. For example, you can allow them in <code>~/.claude/settings.json</code>:</p>
+<div class="code" data-copy-root><div class="code-bar"><span>[ json ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code>{
+  <span class="k">"permissions"</span>: {
+    <span class="k">"allow"</span>: [
+      <span class="s">"mcp__plugin_monot_monot__recall"</span>,
+      <span class="s">"mcp__plugin_monot_monot__remember"</span>,
+      <span class="s">"mcp__plugin_monot_monot__forget"</span>,
+      <span class="s">"mcp__plugin_monot_monot__stats"</span>
+    ]
+  }
+}</code></pre></div>
+    </article>
+    <nav class="pager" aria-label="previous and next"><a class="prev" href="recall.html"><span>← previous</span>Recalled memories</a><a class="next" href="extraction.html"><span>next →</span>Extraction</a></nav>
+  </main>
+  <aside class="toc" aria-label="on this page"><p>on this page</p><a href="#allow-the-tools">Allow the tools</a></aside>
+</div>
+<footer class="foot"><div class="wrap">
+  <div class="foot-name"><img src="../assets/monot-symbol.svg" alt="" width="22" height="22"><span>monot is Assamese for “remember”. MIT license.</span></div>
+  <nav aria-label="footer">
+    <a href="../docs/index.html">docs</a>
+    <a href="../docs/install.html">install</a>
+    <a href="../docs/reference.html">reference</a>
+    <a href="https://github.com/rajnandan1/monot">github</a>
+    <a href="https://github.com/rajnandan1/monot/releases">releases</a>
+  </nav>
+</div></footer>
+<div id="live" class="sr-only" aria-live="polite"></div>
+</body>
+</html>
