@@ -62,8 +62,8 @@ To preview the site, open `website/index.html` in a browser, or run `python3 -m 
 ## Files
 
 - `index.html` is the landing page. `docs/*.html` are the docs pages. `style.css` and `site.js` serve every page.
-- The docs bodies are the README, cut into pages by section, with extra headings for the page lists.
-- `assets/` holds copies of `monot-symbol.svg` and `favicon.svg`. The wordmark, horizontal and stacked logo files still draw OpenRecall, the old name of Monot, so the site sets "monot" as live text beside the symbol.
+- The docs bodies are the README, cut into pages by section. Extra headings give each page its "on this page" list.
+- `assets/` holds copies of `monot-symbol.svg` and `favicon.svg`. The wordmark, horizontal and stacked files in `assets/logo/` draw the name OpenRecall, the project's earlier name, so the site sets "monot" as live text beside the symbol.
 
 ## Colors
 
@@ -99,7 +99,7 @@ Contrast: ink on white is about 17.5:1, fg-muted about 7.6:1, orange on white an
 - Max width 1180px with 24px gutters (16px under 760px).
 - The landing page sits on graph paper: a 22px dot grid and fixed column rules at sixths of the max width. Docs pages are plain white, for reading.
 - Landing order: hero (eyebrow, display, lede, install command, figure 1), "without monot" (figure 2), "how it works" (feature rail with figure 3), "where your data goes" (four stat cells), the orange install band, footer.
-- Docs grid: 220px sidebar, the article, a 200px "on this page" list. The list drops under 1100px. Under 760px the sidebar becomes a "docs menu" disclosure at the top of the article.
+- Docs grid: 220px sidebar, the article, a 200px "on this page" list. The "on this page" list drops under 1100px. Under 760px the sidebar becomes a "docs menu" disclosure at the top of the article.
 
 ## Components
 
