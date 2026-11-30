@@ -851,7 +851,7 @@ def names_plan_provider(toml):
 def pick_cap(toml):
     """`toml`'s `pick_cap`, parsed as Rust parses a u64, else PICK_CAP: a session with this many calls starts no pick job."""
     v = toml_value(toml, "pick_cap") or ""
-    return int(v) if re.fullmatch(r"\+?[0-9]+", v) else PICK_CAP
+    return int(v) if re.fullmatch(r"\+?[0-9]+", v) and int(v) < 2 ** 64 else PICK_CAP
 
 
 def plan_env(env, provider):

@@ -1069,7 +1069,7 @@ class HarnessTest(unittest.TestCase):
     def test_pick_cap_reads_extract_toml_like_settings_load(self):
         toml = 'base_url = "http://127.0.0.1:9"\nmodel = "made-up"\n'
         for line, want in (("", 10), ("pick_cap = 20\n", 20), ('pick_cap = "4"\n', 4), ("pick_cap =\n", 10),
-                           ("pick_cap = lots\n", 10), ("pick_cap = -3\n", 10), ("pick_cap = 1_0\n", 10),
+                           ("pick_cap = lots\n", 10), ("pick_cap = -3\n", 10), ("pick_cap = 1_0\n", 10), ("pick_cap = 18446744073709551616\n", 10), ("pick_cap = 0\n", 0),
                            ("pick_cap = 7\npick_cap = 30\n", 7)):
             self.assertEqual(harness.pick_cap(toml + line), want, line)
 
