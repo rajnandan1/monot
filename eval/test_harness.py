@@ -1007,7 +1007,7 @@ class HarnessTest(unittest.TestCase):
                            ("replaced/rule.2026-01-09T000000Z.md", fact("2026-01-02T00:00:00Z", "Deploy on Mondays."))):
             with open(os.path.join(repo, name), "w") as fh:
                 fh.write(text)
-        tracked = harness.xr_start_store(live, orhome, datetime(2026, 1, 8, tzinfo=timezone.utc))
+        tracked = harness.xr_start_store(live, orhome, datetime(2026, 1, 8, tzinfo=timezone.utc), {})
         copy = os.path.join(orhome, "repos", "github.com", "someone", "app")
         self.assertEqual(sorted(os.listdir(copy)), ["deploy.md", "rule.md"], "born before the start, no replaced/")
         self.assertIn("Deploy on Mondays.", harness.read_text(os.path.join(copy, "rule.md")), "the version at the start")
@@ -1023,6 +1023,72 @@ class HarnessTest(unittest.TestCase):
         harness.xr_expiry(tracked, at(11))
         self.assertEqual(tracked, {}, "a fact the replay rewrote leaves the list")
         self.assertIn("expires: 2026-02-01", harness.read_text(os.path.join(copy, "deploy.md")))
+
+    def test_extraction_replay_of_a_renamed_repo(self):
+        live, orhome = os.path.dirname(harness.EVAL), os.path.join(harness.EVAL, "run", "home", ".monot")
+        fact = lambda source, body, expires="": "---\nname: n\nsource: S %s\n%s---\n\n%s\n" % (
+            source, expires and "expires: %s\n" % expires, body)
+        for repo, name, text in (("new-name", "deploy.md", fact("2026-01-01T00:00:00Z", "Deploy is frozen.", "2026-01-12")),
+                                 ("new-name", "rule.md", fact("2026-01-02T00:00:00Z", "Deploy on Fridays.")),
+                                 ("new-name", "later.md", fact("2026-01-09T00:00:00Z", "Born in the window.")),
+                                 ("new-name", "replaced/rule.2026-01-09T000000Z.md", fact("2026-01-02T00:00:00Z", "Deploy on Mondays.")),
+                                 ("new-name-two", "other.md", fact("2026-01-02T00:00:00Z", "Another repo.")),
+                                 ("kept", "kept.md", fact("2026-01-02T00:00:00Z", "Still here."))):
+            path = os.path.join(live, "repos", "github.com", "someone", repo, name)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as fh:
+                fh.write(text)
+        main = tempfile.mkdtemp()
+        os.makedirs(os.path.join(main, ".git"))
+        with open(os.path.join(main, ".git", "config"), "w") as fh:
+            fh.write('[remote "origin"]\n\turl = git@github.com:someone/new-name.git\n')
+        old = "github.com/someone/old-name"
+        renamed = harness.xr_renamed(live, [(old, None), (old, main), ("github.com/someone/kept", main),
+                                            ("github.com/someone/lost", "/nonexistent/lost"), ("", None)])
+        self.assertEqual(renamed, {old: "github.com/someone/new-name"},
+                         "only an identity with no live folder whose main checkout's origin has one now")
+        start = datetime(2026, 1, 8, tzinfo=timezone.utc)
+        tracked = harness.xr_start_store(live, orhome, start, renamed)
+        copy = os.path.join(orhome, "repos", old)
+        self.assertEqual(sorted(os.listdir(copy)), ["deploy.md", "rule.md"], "born before the start, no other repo's facts")
+        self.assertIn("Deploy on Mondays.", harness.read_text(os.path.join(copy, "rule.md")), "the version at the start")
+        self.assertEqual(os.stat(os.path.join(copy, "rule.md")).st_mtime, datetime(2026, 1, 2, tzinfo=timezone.utc).timestamp())
+        self.assertIn(os.path.join(copy, "deploy.md"), tracked)
+        self.assertTrue(os.path.isfile(os.path.join(orhome, "repos", "github.com", "someone", "new-name", "rule.md")),
+                        "the identity of today keeps its copy")
+        self.assertEqual(sorted(harness.memories_at(dict(repo=old), None, start, orhome)), [old + "/deploy", old + "/rule"],
+                         "the cases find them under the identity the replay runs with")
+        os.makedirs(os.path.join(live, "log"))
+        with open(os.path.join(live, "log", "monot.jsonl"), "w") as fh:
+            fh.write(json.dumps(dict(event="mcp", tool="remember", address=old + "/later",
+                                     at=int(datetime(2026, 1, 9, tzinfo=timezone.utc).timestamp() * 1000))) + "\n")
+        self.assertEqual([(a, p) for _, a, p in harness.xr_remembers(live, start, datetime(2026, 1, 15, tzinfo=timezone.utc), renamed)],
+                         [(old + "/later", os.path.join(live, "repos", "github.com", "someone", "new-name", "later.md"))],
+                         "a remember call under the old identity reads the file under the new one")
+
+    def test_pick_cap_reads_extract_toml_like_settings_load(self):
+        toml = 'base_url = "http://127.0.0.1:9"\nmodel = "made-up"\n'
+        for line, want in (("", 10), ("pick_cap = 20\n", 20), ('pick_cap = "4"\n', 4), ("pick_cap =\n", 10),
+                           ("pick_cap = lots\n", 10), ("pick_cap = -3\n", 10), ("pick_cap = 1_0\n", 10),
+                           ("pick_cap = 7\npick_cap = 30\n", 7)):
+            self.assertEqual(harness.pick_cap(toml + line), want, line)
+
+    def test_the_replay_waits_for_a_pick_below_the_pick_cap(self):
+        orhome = tempfile.mkdtemp()
+        binary = os.path.join(orhome, "monot")
+        with open(binary, "w") as fh:
+            fh.write("#!/bin/sh\ncat >/dev/null\n")
+        os.chmod(binary, 0o755)
+        case = dict(id="C1", session="capped", at="2030-01-01T00:00:00Z", prompt="why do exports fail on empty rows",
+                    repo="", branch="", folder="/nonexistent/app", state=dict(picks=15, ledger=[]))
+        waited = []
+        wait = lambda log, sid: waited.append(sid) or dict(event="pick", session=sid, memory=None, skip="error", cost=0)
+        toml = 'base_url = "http://127.0.0.1:9"\nmodel = "made-up"\n'
+        with unittest.mock.patch.dict(os.environ, MONOT_HOME=orhome), unittest.mock.patch.object(harness, "wait_pick", wait):
+            for text, want in ((toml, []), (toml + "pick_cap = 20\n", ["capped"])):
+                del waited[:]
+                harness.replay_cases(binary, [case], {}, (text, "made-up-key"))
+                self.assertEqual(waited, want, "15 earlier picks against a cap of %d" % harness.pick_cap(text))
 
     def test_extraction_replay_retries_a_failed_session_once(self):
         orhome = os.path.join(harness.EVAL, "home")

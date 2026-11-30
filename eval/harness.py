@@ -59,7 +59,7 @@ GIT_COMMIT = re.compile(r"\bgit(?:\s+-C\s+\S+)?\s+commit\b")
 IDENT = re.compile(r"\b[A-Z]{2,5}-\d{2,5}\b|#\d{2,6}\b|/pull/\d+|\b[\w.-]+/[\w./-]+|`[^`\s]{3,}`|\b[0-9a-f]{7,40}\b|https?://\S+")
 GOAL = 0.67
 PICK_WAIT = 310  # the binary gives one pick call up to 300 s, through curl or the Plan provider
-PICK_CALLS = 10  # src/extract.rs PICK_CAP: a session with this many calls starts no pick job
+PICK_CAP = 10  # src/extract.rs PICK_CAP: the pick cap of an extract.toml with no pick_cap line
 # Spec Appendix A, rows 0 to 13, in the order of appendix-a.jsonl (A00 to A13).
 HAND = ["useful", "useful", "useful", "partly", "partly", "useful", "noise", "noise", "useful", "partly", "noise",
         "noise", "noise", "noise"]
@@ -837,10 +837,21 @@ def pick_home(orhome, toml, key):
             fh.write(key)
 
 
-def names_plan_provider(toml):
-    """Whether `toml` names the Plan provider: its first `provider` line, read the way `Settings::load` reads it."""
+def toml_value(toml, key):
+    """`key`'s value in `toml`, read the way `Settings::load` reads it: the first `key` line, quotes off, None when empty."""
     lines = (l.split("=", 1) for l in toml.splitlines() if "=" in l)
-    return next((v.strip().strip('"') for k, v in lines if k.strip() == "provider"), None) == "claude-code"
+    return next((v.strip().strip('"') for k, v in lines if k.strip() == key), None) or None
+
+
+def names_plan_provider(toml):
+    """Whether `toml` names the Plan provider."""
+    return toml_value(toml, "provider") == "claude-code"
+
+
+def pick_cap(toml):
+    """`toml`'s `pick_cap`, parsed as Rust parses a u64, else PICK_CAP: a session with this many calls starts no pick job."""
+    v = toml_value(toml, "pick_cap") or ""
+    return int(v) if re.fullmatch(r"\+?[0-9]+", v) else PICK_CAP
 
 
 def plan_env(env, provider):
@@ -979,7 +990,7 @@ def replay_cases(binary, cases, mains, provider=None, frozen=None):
                 injected=[fix(a) for a in recall.get("injected", [])], dropped=recall.get("dropped", {}),
                 errors=[e.get("error", "")[:60] for e in events if e.get("event") == "error"], memories=memories,
                 drift=drift))
-            if provider and not results[-1]["skipped"] and c.get("state", {}).get("picks", 0) < PICK_CALLS:
+            if provider and not results[-1]["skipped"] and c.get("state", {}).get("picks", 0) < pick_cap(provider[0]):
                 line = wait_pick(log, c["session"])
                 try:
                     with open(os.path.join(env["MONOT_HOME"], "picks", c["session"], c["id"] + ".json")) as fh:
@@ -2148,13 +2159,15 @@ def xr_plan(live, start, end):
     return sorted(out, key=lambda s: s["time"])
 
 
-def xr_remembers(live, start, end):
-    """The `remember` calls of the window, oldest first: (time, address, live file)."""
+def xr_remembers(live, start, end, renamed):
+    """The `remember` calls of the window, oldest first: (time, address, live file). An address of a `renamed` identity
+    reads its live file under the identity the repo has now."""
     lo, hi = start.timestamp() * 1000, end.timestamp() * 1000
     out = []
     for e in read(os.path.join(live, "log", "monot.jsonl")):
         if e.get("event") == "mcp" and e.get("tool") == "remember" and e.get("address") and lo <= e["at"] <= hi:
-            path = address_path(e["address"], live)
+            ident, name = e["address"].rsplit("/", 1)
+            path = address_path("%s/%s" % (renamed.get(ident, ident), name), live)
             if os.path.exists(path):
                 out.append((datetime.fromtimestamp(e["at"] / 1000, timezone.utc), e["address"], path))
     return sorted(out)
@@ -2169,9 +2182,25 @@ def or_facts(orhome):
     return glob.glob(os.path.join(orhome, "repos", "**", "*.md"), recursive=True) + glob.glob(os.path.join(orhome, "global", "*.md"))
 
 
-def xr_start_store(live, orhome, start):
-    """The live facts as they stood at `start`, copied into `orhome` with their mtime set to their last change.
+def xr_renamed(live, repos):
+    """A renamed repo's identities: each identity of `repos`, (identity, main checkout) pairs, with no folder under the
+    live store's repos/, mapped to the identity its main checkout has now, when that identity has a folder there."""
+    has = lambda i: os.path.isdir(os.path.join(live, "repos", i))
+    out = {}
+    for ident, main in repos:
+        now = ident and main and ident not in out and not has(ident) and identity(main)[1]
+        if now and now != ident and has(now):
+            out[ident] = now
+    return out
+
+
+def xr_start_store(live, orhome, start, renamed):
+    """The live facts as they stood at `start`, copied into `orhome` with their mtime set to their last change; the
+    facts of a repo's identity now also go under each of its `renamed` identities, the ones the replay runs with.
     Returns each state fact's copy as (text with its expires line, text without it, the expires date)."""
+    olds = defaultdict(list)
+    for old, now in renamed.items():
+        olds[now].append(old)
     tracked = {}
     for f in or_facts(live):
         rel = os.path.relpath(f, live)
@@ -2181,15 +2210,16 @@ def xr_start_store(live, orhome, start):
         d = fact_date(version)
         if not d or d >= start:
             continue
-        dst = os.path.join(orhome, rel)
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        shutil.copyfile(version, dst)
-        at = fact_time(version).timestamp()
-        os.utime(dst, (at, at))
-        text = read_text(dst)
-        m = EXPIRES.search(text)
-        if m:
-            tracked[dst] = (text, text.replace(m.group(0), "", 1), m.group(1))
+        repo = os.path.relpath(os.path.dirname(f), os.path.join(live, "repos"))
+        for dst in [os.path.join(orhome, rel)] + [os.path.join(orhome, "repos", old, os.path.basename(f)) for old in olds[repo]]:
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copyfile(version, dst)
+            at = fact_time(version).timestamp()
+            os.utime(dst, (at, at))
+            text = read_text(dst)
+            m = EXPIRES.search(text)
+            if m:
+                tracked[dst] = (text, text.replace(m.group(0), "", 1), m.group(1))
     return tracked
 
 
@@ -2380,9 +2410,10 @@ def xr_report(name, folder, binaries, done, now):
     return lines, o
 
 
-def xr_run(run, binary, folder, labels, plan, remembered, start, label_fn, today):
-    """One run of Extraction replay: the start store, each planned session through `extract --job` in order, the
-    clock fix-ups, the freeze and the replay with picks. Writes `run/summary.json` and returns it."""
+def xr_run(run, binary, folder, labels, plan, remembered, renamed, start, label_fn, today):
+    """One run of Extraction replay: the start store with the `renamed` identities, each planned session through
+    `extract --job` in order, the clock fix-ups, the freeze and the replay with picks. Writes `run/summary.json` and
+    returns it."""
     live = os.path.dirname(EVAL)
     home = os.path.join(run, "home")
     orhome = os.path.join(home, ".monot")
@@ -2391,7 +2422,7 @@ def xr_run(run, binary, folder, labels, plan, remembered, start, label_fn, today
         os.makedirs(os.path.join(orhome, "extract"), exist_ok=True)
         os.makedirs(os.path.join(run, "transcripts"), exist_ok=True)
         with open(tracked_path, "w") as fh:
-            json.dump(xr_start_store(live, orhome, start), fh)
+            json.dump(xr_start_store(live, orhome, start, renamed), fh)
     with open(tracked_path) as fh:
         tracked = {k: tuple(v) for k, v in json.load(fh).items()}
     provider = real_provider()
@@ -2445,8 +2476,11 @@ def extract_replay(name, set_name, ref, chg, label_fn, now=None):
     time, stopped at 2 lower pairs; a run with a summary.json is not run again. Writes report.md, prints the outcome."""
     now = now or datetime.now(timezone.utc)
     live, folder, out = os.path.dirname(EVAL), os.path.join(EVAL, set_name), os.path.join(EVAL, "extract-replay", name)
-    start, end = xr_window(read(os.path.join(folder, "cases.jsonl")))
-    plan, remembered = xr_plan(live, start, end), xr_remembers(live, start, end)
+    cases = read(os.path.join(folder, "cases.jsonl"))
+    start, end = xr_window(cases)
+    plan = xr_plan(live, start, end)
+    renamed = xr_renamed(live, [(s["identity"], s["main"]) for s in plan] + [(c["repo"], c["main"]) for c in cases])
+    remembered = xr_remembers(live, start, end, renamed)
     binaries = dict(ref=os.path.abspath(ref), chg=os.path.abspath(chg))
     labels = os.path.join(out, "labels.jsonl")
     os.makedirs(out, exist_ok=True)
@@ -2464,8 +2498,8 @@ def extract_replay(name, set_name, ref, chg, label_fn, now=None):
             with open(path) as fh:
                 done[n] = json.load(fh)
         else:
-            done[n] = xr_run(os.path.join(out, n), binaries[n[:3]], folder, labels, plan, remembered, start, label_fn,
-                             now.date().isoformat())
+            done[n] = xr_run(os.path.join(out, n), binaries[n[:3]], folder, labels, plan, remembered, renamed, start,
+                             label_fn, now.date().isoformat())
         s = done[n]
         print("%s: useful %d, precision %s, cost $%.2f (extraction $%.2f, picks $%.2f)" % (
             n, s["useful"], s["precision"], s["cost"], s["extract_cost"], s["pick_cost"]), flush=True)
