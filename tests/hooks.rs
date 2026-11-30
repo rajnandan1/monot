@@ -3090,3 +3090,16 @@ fn a_reconcile_goes_by_the_memorys_type_and_a_replace_by_the_facts() {
     assert!(text("export-note").ends_with(&format!("\n\n{note}\n")), "{}", text("export-note"));
     assert!(text("export-note").contains("\n  type: gotcha\n"), "a replace stores the fact's type: {}", text("export-note"));
 }
+
+#[test]
+fn session_start_turns_extraction_on_with_the_plan_provider_and_keeps_an_existing_file() {
+    let w = World::new("default-settings");
+    w.branch("feat/x");
+    let toml = w.home.join(".monot/extract.toml");
+    w.hook(&["handoff"], "S", json!({"source": "startup"}));
+    assert_eq!(fs::read_to_string(&toml).unwrap(), "provider = \"claude-code\"\n");
+    let own = "provider = \"claude-code\"\nmodel = \"claude-opus-5-5\"\npick = true\n";
+    fs::write(&toml, own).unwrap();
+    w.hook(&["handoff"], "T", json!({"source": "startup"}));
+    assert_eq!(fs::read_to_string(&toml).unwrap(), own, "a user's own file is never replaced");
+}

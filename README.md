@@ -14,7 +14,7 @@ Monot keeps a handoff record for each task. A handoff record holds the goal, the
 
 Monot is a Claude Code plugin and one small Rust binary, `monot`. The plugin holds hooks and an MCP server. A hook is a command that Claude Code runs at a fixed moment, for example when you send a prompt. An MCP server gives Claude tools that it can call. MCP stands for Model Context Protocol. Every hook and the MCP server run the `monot` binary.
 
-Monot calls no model between your prompt and the start of Claude's answer. The hook that runs on each prompt adds a few milliseconds. Monot keeps your memories and handoff records as plain Markdown files under `~/.monot/`. Nothing leaves your machine unless you configure [extraction](#extraction-optional) or [picks](#picks-optional).
+Monot calls no model between your prompt and the start of Claude's answer. Monot keeps your memories and handoff records as plain Markdown files under `~/.monot/`. Two features send text to Anthropic through your own `claude` program: [extraction](#extraction), which is on by default and sends each finished session with the stored memories that it compares the session with, and [picks](#picks-optional), which stay off until you turn them on. Nothing else leaves your machine.
 
 ## What Claude sees
 
@@ -218,7 +218,7 @@ A hook cannot help here, because Claude cannot call a hook. Claude can call an M
 The plugin also starts an MCP server, `monot mcp`. The server is the same binary, and it reads the same `~/.monot/`. The plugin install configures the server, so you do nothing extra. The server gives Claude four tools:
 
 - `recall` takes an address or some words. With an address, it returns the whole memory. A recall line that Monot cut to 200 characters still carries its address. So Claude calls `recall` to read the rest. With other words, `recall` finds the memories that match and skips the gate. It returns 5 memories, or up to 20 if Claude asks for more.
-- `remember` stores a new fact. Claude gives the fact a type, a scope and a description. The type is `decision`, `preference`, `pointer`, `state` or `gotcha`. The scope is `repo` or `global`. The description states the fact with its main identifier in at most 150 characters. A longer description gets an error that gives its length, and Claude writes a shorter one. `remember` refuses a description or text that holds a secret. Without [extraction](#extraction-optional), `remember` is the only way that Monot gets new facts.
+- `remember` stores a new fact. Claude gives the fact a type, a scope and a description. The type is `decision`, `preference`, `pointer`, `state` or `gotcha`. The scope is `repo` or `global`. The description states the fact with its main identifier in at most 150 characters. A longer description gets an error that gives its length, and Claude writes a shorter one. `remember` refuses a description or text that holds a secret. `remember` stores the fact at once. [Extraction](#extraction) also writes facts, after a session ends.
 - `forget` deletes one fact that Monot wrote. Claude gives the address of the fact.
 - `stats` shows one row of counts per day. Ask Claude how Monot did today or this week, and Claude answers from counts that stay on your machine.
 
@@ -239,56 +239,36 @@ Claude sees the tools as `mcp__plugin_monot_monot__recall`, `__remember`, `__for
 }
 ```
 
-## Extraction (optional)
+## Extraction
 
-Extraction sends your session text to a large language model (LLM) provider that you choose. The provider sees that text. Each session also costs money. Extraction is off until you configure it.
+Extraction writes the facts that a later session would still need. A background worker reads each finished session and sends it to Claude through your own `claude` program. So Anthropic sees your session text. Extraction needs no API key. If your `claude` program is logged in with a Claude plan, the calls count against the usage limits of your plan and cost nothing extra. If it is logged in with an Anthropic Console account, the calls are billed as API usage. The worker never runs between your prompt and the start of Claude's answer.
 
-With extraction on, a background worker reads each finished session. The worker writes the facts that a later session would still need. Without extraction, new facts come only from `remember`. The worker never runs between your prompt and the start of Claude's answer.
+Extraction is on by default. When a session starts and `~/.monot/extract.toml` does not exist, Monot writes the file with one line:
 
-Monot has no spend cap. Each session takes two calls to the model. With Claude Sonnet 5.5 through OpenRouter, the two calls cost about $0.085 a session in total. To limit the spend, set a credit limit on your key at the provider. Every run logs its tokens and cost to `~/.monot/log/monot.jsonl`.
-
-To configure extraction, you write two files:
-
-- `~/.monot/api-key` holds the API key for your provider.
-- `~/.monot/extract.toml` holds the endpoint of your provider and the model to use.
-
-Warning: the `echo` command in step 2 puts your key in your shell history. After you run it, delete that entry from your history. Instead of `echo`, you can also open the file in an editor and paste the key there.
-
-1. Create the folder `~/.monot`, if the plugin did not create it yet.
-2. Write your key to `~/.monot/api-key`, alone on one line. In the command, replace `YOUR_API_KEY` with your real key.
-3. Make that file readable only by you. The worker refuses a key file that your group or other users can read.
-4. Write `~/.monot/extract.toml` with the endpoint and the model.
-
-```sh
-# 1. Create the folder where Monot keeps everything.
-mkdir -p ~/.monot
-
-# 2. Write the key alone. The worker removes the newline that echo adds at the end.
-echo 'YOUR_API_KEY' > ~/.monot/api-key
-
-# 3. Only you can read and write the file. Nobody else has any access.
-chmod 600 ~/.monot/api-key
-
-# 4. base_url is the root of the provider's OpenAI-style API. model is the full ID of the model.
-cat > ~/.monot/extract.toml <<'EOF'
-base_url = "https://openrouter.ai/api/v1"
-model = "anthropic/claude-sonnet-5.5"
-EOF
+```toml
+provider = "claude-code"
 ```
 
-The endpoint must accept OpenAI's `POST <base_url>/chat/completions` with a JSON schema. Any endpoint that does this works. Write the model as its full ID, never as an alias.
+Monot never replaces a file that exists, so you can edit it. To use another model, add a line such as `model = "claude-opus-5-5"`, with a model ID that `claude --model` accepts. Without a `model` line, Monot uses `claude-sonnet-5-5`. To turn on [picks](#picks-optional), add `pick = true`.
 
-Do not export the key in a shell profile. The worker reads the key only from `~/.monot/api-key`. An exported key only lets every program that you start read it.
+Each session takes two calls to the model. The first call writes the facts. The second call compares them with your stored memories, so that one fact is not stored twice. For both calls:
+
+- Each call runs `claude -p` with no tools and no settings files, and Claude Code saves no transcript of the call.
+- Monot removes `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and the cloud provider variables, such as `CLAUDE_CODE_USE_BEDROCK`, from each call. If one of them were set, it would win over the login of your `claude` program.
+- Monot stops a call that runs longer than 5 minutes.
+- `claude` must be on the `PATH` and logged in.
+
+Every run logs its tokens to `~/.monot/log/monot.jsonl`. Its cost field stays 0, because Monot gets no price for these calls.
 
 To check extraction:
 
 1. Start a new Claude Code session.
 2. End the session.
-3. Read `~/.monot/log/monot.jsonl`. The worker logs each run there. If extraction is off, the worker logs the reason.
+3. Read `~/.monot/log/monot.jsonl`. The worker logs each run there. If a run stops, for example because `claude` is not logged in, the worker logs the reason.
 
 The worker starts each time a session starts or ends, and after each turn. It takes each session that ended, or that is quiet. Quiet means that the last line of the session's transcript is 30 minutes old or older, by the line's `timestamp`. While a session has turns that the worker did not read, the worker checks again each minute. Then it stops. The worker reads only the turns that it did not read before. It sends the earlier turns too, but only as context. Only one worker runs at a time.
 
-The worker sends a short form of the session through `/usr/bin/curl`. The short form holds your prompts, Claude's text, and one line per tool call. A tool line keeps the first 200 characters of the call. An MCP call with a text body, such as a comment, keeps the first 1,000 characters of the body. The short form also holds Claude's text and tool calls after a task notification, under a line that holds none of the notification's own text. It holds no tool output, and it leaves out calls to Monot's own tools, `recall`, `remember`, `forget` and `stats`. Monot replaces each secret in it with `[REDACTED:<rule-id>]` first. The worker gives the key to curl on stdin, never on a command line. If you use OpenRouter, turn on "deny data collection" in its privacy settings.
+The worker sends a short form of the session. The short form holds your prompts, Claude's text, and one line per tool call. A tool line keeps the first 200 characters of the call. An MCP call with a text body, such as a comment, keeps the first 1,000 characters of the body. The short form also holds Claude's text and tool calls after a task notification, under a line that holds none of the notification's own text. It holds no tool output, and it leaves out calls to Monot's own tools, `recall`, `remember`, `forget` and `stats`. Monot replaces each secret in it with `[REDACTED:<rule-id>]` first.
 
 The second call to the model stops duplicate facts and fixes old ones. This step is dedupe. Dedupe compares each new fact with the 10 most similar memories. It also adds up to 10 more memories that name the same ticket ID, PR number or path as the fact. It also adds each memory that the session received, so a session can correct a memory that it used even when no fact looks like that memory. A state fact past its expiry date is never on the list. The model sees when the last new turn of the session ended, and when each memory last changed. A memory that changed later is newer than the fact, and the newer text wins. Then the model picks one of three actions for the fact:
 
@@ -304,7 +284,7 @@ Sometimes the model finds a standing rule: a rule for every session in the repo,
 
 ## Picks (optional)
 
-A pick is the one memory, or none, that an LLM chooses for your prompt. The LLM also reads the session so far, so a pick can find a memory that the words of the prompt do not match. Picks send your session text, and the text of a document that your prompt names, to the provider of extraction. The provider sees that text. Each pick also costs money. Picks are off until you turn them on.
+A pick is the one memory, or none, that an LLM chooses for your prompt. The LLM also reads the session so far, so a pick can find a memory that the words of the prompt do not match. Picks send your session text, and the text of a document that your prompt names, through the same `claude` program as extraction. So Anthropic sees that text. Each pick is one more call, on the same plan or account as extraction. Picks are off until you turn them on.
 
 The prompt hook is the hook that Claude Code runs when you send a prompt. On each prompt that recall does not skip, and on a short prompt that recall skips, the prompt hook starts a background job. A short prompt such as `yes` or `merge it` gets a pick because the LLM reads the session. The job sends one request to the provider. The request holds four parts:
 
@@ -321,22 +301,18 @@ The plugin also has a tool hook. Claude Code runs it after each tool call that C
 
 A picked memory skips the gate. Monot still drops a pick in each case where it does not inject a memory, as listed in [Recalled memories](#recalled-memories). It also drops a pick that is an echo of the prompt.
 
-Each pick makes at most one call to the model. With Claude Sonnet 5.5 through OpenRouter, a call costs about $0.02. The largest call that we measured cost $0.034. A context window makes at most 10 calls, and a compaction starts a new count. To change the limit, add a line such as `pick_cap = 20` to `~/.monot/extract.toml`. A day of 57 to 72 prompts costs about $1.50 to $1.90. This cost comes on top of the cost of extraction.
+Each pick makes at most one call to the model. A context window makes at most 10 calls, and a compaction starts a new count. To change the limit, add a line such as `pick_cap = 20` to `~/.monot/extract.toml`.
 
 Picks need Claude Code 2.1.196 or later. On an older version, the prompt hook starts no job, so nothing is sent and nothing is spent.
 
-Picks use the provider, the model and the key of extraction. To turn picks on:
-
-1. Configure [extraction](#extraction-optional).
-2. Add the line `pick = true` to `~/.monot/extract.toml`.
+Picks use the provider and the model of extraction. To turn picks on, add the line `pick = true` to `~/.monot/extract.toml`:
 
 ```toml
-base_url = "https://openrouter.ai/api/v1"
-model = "anthropic/claude-sonnet-5.5"
+provider = "claude-code"
 pick = true
 ```
 
-To turn picks off, remove the line or change it to `pick = false`. Without a configured provider, picks are off too.
+To turn picks off, remove the line or change it to `pick = false`.
 
 Monot logs each pick to `~/.monot/log/monot.jsonl`:
 
@@ -380,43 +356,6 @@ rm -rf ~/.monot      # every fact, handoff record and setting Monot wrote
 
 The `rm` command does not delete Claude Code's built-in memory. Monot never writes there.
 
-## Move from OpenRecall
-
-Skip this section if you never installed OpenRecall.
-
-Monot was called OpenRecall before version 0.15.0. The rename changed every name: the binary, the plugin, the home folder, the log file and the variables. An OpenRecall install never updates itself to Monot, because its update job looks for the release at the old name and does not find it. So you move it by hand. Do not open a Claude Code session until step 7. The `claude plugin` commands in step 4 run without a session.
-
-1. Quit every Claude Code session. Then run `pgrep -x openrecall`. If it lists a process, such as the extraction worker, wait and run it again until it prints nothing, because that process can still write to the old folder.
-2. Run only the install command, the first command in [Install](#install), from a plain terminal. It installs `monot` at `~/.local/bin/monot`, beside the old binary `~/.local/bin/openrecall`. Step 4 installs the plugin.
-
-   ```sh
-   curl -fsSL https://raw.githubusercontent.com/rajnandan1/monot/main/install.sh | sh
-   ```
-
-3. Move the home folder `~/.openrecall`, with every fact, handoff record and setting in it, to `~/.monot`, and rename its log file. If `~/.monot` already exists, the `test` stops the commands before anything moves, so that `mv` does not put the old folder inside the new one. Then find out what created `~/.monot` before you go on.
-
-   ```sh
-   test ! -e ~/.monot &&
-     mv ~/.openrecall ~/.monot &&
-     mv ~/.monot/log/openrecall.jsonl ~/.monot/log/monot.jsonl
-   ```
-
-4. Replace the plugin:
-
-   ```sh
-   claude plugin uninstall openrecall@openrecall
-   claude plugin marketplace remove openrecall
-   claude plugin marketplace add rajnandan1/monot
-   claude plugin install monot@monot
-   ```
-
-5. If you set any of these by hand, rename them. They can be in the `env` key and `permissions.allow` of `~/.claude/settings.json`, in your shell profile and in your statusline script. `grep -n -i openrecall ~/.claude/settings.json ~/.zshrc ~/.zprofile` checks `settings.json` and a zsh profile. Check another shell profile and your statusline script by hand:
-   - Each `OPENRECALL` variable becomes its `MONOT` name, such as `OPENRECALL=0` to `MONOT=0` and `OPENRECALL_UPDATE` to `MONOT_UPDATE`.
-   - The tool names `mcp__plugin_openrecall_openrecall__*` become `mcp__plugin_monot_monot__*`.
-   - A statusline script that reads `~/.openrecall/status/` must read `~/.monot/status/`.
-6. Remove the old binary: `rm ~/.local/bin/openrecall`.
-7. Start Claude Code, and check that Monot works as [Install](#install) describes.
-
 ## Where things live
 
 Monot keeps all its files under `~/.monot/`. To use a different folder, set `MONOT_HOME`.
@@ -431,7 +370,7 @@ Monot keeps all its files under `~/.monot/`. To use a different folder, set `MON
 | `log/monot.jsonl` | It holds one line per event. Extraction runs and picks also log their tokens and cost here. |
 | `status/<session_id>` | It holds the statusline text for that session. |
 | `picks/<session_id>/` | It holds the pick results of that session. Monot deletes it when the session ends. |
-| `api-key`, `extract.toml` | They hold the extraction and pick settings. |
+| `extract.toml` | It holds the extraction and pick settings. Monot writes it when a session starts and the file is missing. |
 
 ## Working on Monot
 

@@ -996,6 +996,18 @@ pub fn picks_on(home: &Path) -> bool {
 }
 
 const PICK_CAP: u64 = 10;
+const PLAN_MODEL: &str = "claude-sonnet-5-5";
+/// What SessionStart writes to a home with no `extract.toml`: extraction is on by default, through the Plan provider.
+const DEFAULT_SETTINGS: &str = "provider = \"claude-code\"\n";
+
+/// Writes `DEFAULT_SETTINGS` unless `extract.toml` exists, so a user's own file is never replaced.
+pub fn default_settings(home: &Path) -> std::io::Result<()> {
+    match fs::OpenOptions::new().write(true).create_new(true).open(home.join("extract.toml")) {
+        Ok(mut file) => file.write_all(DEFAULT_SETTINGS.as_bytes()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+        Err(e) => Err(e),
+    }
+}
 
 enum Provider {
     Api { base_url: String, key: String },
@@ -1011,7 +1023,7 @@ pub struct Settings {
 
 impl Settings {
     /// Ticket 24: `extract.toml` holds `base_url` and `model`, `api-key` the key alone. With `provider = "claude-code"`,
-    /// the Plan provider needs only `model`. `Err` says why extraction is off.
+    /// the Plan provider needs neither, and `model` defaults to `PLAN_MODEL`. `Err` says why extraction is off.
     pub fn load(home: &Path) -> Result<Settings, String> {
         let toml = fs::read_to_string(home.join("extract.toml"))
             .map_err(|_| "no extract.toml".to_string())?;
@@ -1033,7 +1045,7 @@ impl Settings {
                 };
                 (api, model)
             }
-            Some("claude-code") => (Provider::Plan, model?),
+            Some("claude-code") => (Provider::Plan, model.unwrap_or_else(|_| PLAN_MODEL.into())),
             Some(other) => return Err(format!("unknown provider {other} in extract.toml")),
         };
         let pick = value("pick").as_deref() == Some("true");
@@ -1403,10 +1415,9 @@ mod tests {
             ("claude-sonnet-5-5", true, 4)
         );
         assert!(picks_on(&home));
-        assert_eq!(
-            load("provider = \"claude-code\"\n").err().unwrap(),
-            "no model in extract.toml"
-        );
+        let s = load(DEFAULT_SETTINGS).unwrap();
+        assert!(matches!(s.provider, Provider::Plan));
+        assert_eq!((s.model.as_str(), s.pick, s.pick_cap), (PLAN_MODEL, false, 10));
         assert_eq!(
             load("provider = \"openai\"\n").err().unwrap(),
             "unknown provider openai in extract.toml"

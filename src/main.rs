@@ -109,6 +109,7 @@ fn handoff() -> Result<()> {
     if source == "resume" {
         extract::mark_ended(&sid, false)?;
     }
+    extract::default_settings(&home())?;
     detach(&["extract", "--job"], Stdio::null())?;
     detach(&["update", "--job"], Stdio::null())?;
     detach(&["stats", "--job"], Stdio::null())?;
