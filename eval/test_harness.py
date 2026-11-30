@@ -142,13 +142,16 @@ class HarnessTest(unittest.TestCase):
         self.assertNotIn("picks on", report)
         home = os.path.dirname(harness.EVAL)
         with open(os.path.join(home, "extract.toml"), "w") as fh:
-            fh.write('base_url = "http://127.0.0.1:9"\nmodel = "made-up"\n')
-        with open(os.path.join(home, "api-key"), "w") as fh:
-            fh.write("made-up-key")
-        report = self.report(harness.BINARY, picks=True)
+            fh.write('provider = "claude-code"\nmodel = "made-up"\n')
+        fake = tempfile.mkdtemp()
+        with open(os.path.join(fake, "claude"), "w") as fh:
+            fh.write("#!/bin/sh\nexit 1\n")
+        os.chmod(os.path.join(fake, "claude"), 0o755)
+        with unittest.mock.patch.dict(os.environ, PATH=fake + ":/usr/bin:/bin"):
+            report = self.report(harness.BINARY, picks=True)
         for row in ("process start included, with picks on: each prompt starts "
                     "the pick job, against a made-up provider that cannot answer: p50",
-                    "Picks with a memory: 0; dropped: none; injected: 0.", "Errors: 4 (4 × curl exit 7).",
+                    "Picks with a memory: 0; dropped: none; injected: 0.", "Errors: 4 (4 × claude exit 1).",
                     "Cost of the pick lines: $0.00.",
                     "searched cases, process start included, with picks on: p50"):
             self.assertIn(row, report)
@@ -506,19 +509,20 @@ class HarnessTest(unittest.TestCase):
         self.assertFalse(any(r["errors"] for r in results))
 
     def provider(self, name_of):
-        """A made-up provider that picks the memory `name_of(request text)` names: the extract.toml text, and the
-        requests it got."""
+        """A made-up model behind the Plan provider: a fake `claude` first on PATH asks this test's server, which picks
+        the memory `name_of(request text)` names. Returns the extract.toml text and the requests it got."""
         sent = []
 
-        class Provider(http.server.BaseHTTPRequestHandler):
+        class Model(http.server.BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
 
             def do_POST(self):
-                text = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["messages"][1]["content"]
+                text = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["stdin"]
                 sent.append(text)
                 ids = re.findall(r"^- (m\d+): %s:" % name_of(text), text, re.M)
-                reply = json.dumps(dict(choices=[dict(finish_reason="stop", message=dict(content=json.dumps(dict(ids=ids))))],
-                                        usage=dict(prompt_tokens=900, completion_tokens=12, cost=0.01))).encode()
+                printed = dict(type="result", is_error=False, result=json.dumps(dict(ids=ids)), structured_output=dict(ids=ids),
+                               usage=dict(input_tokens=900, output_tokens=12))
+                reply = json.dumps(dict(exit=0, stdout=json.dumps(printed))).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(reply)))
@@ -529,13 +533,23 @@ class HarnessTest(unittest.TestCase):
             def log_message(self, *args):
                 pass
 
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Model)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         self.addCleanup(setattr, harness, "PICK_WAIT", harness.PICK_WAIT)
         harness.PICK_WAIT = 30
-        return 'base_url = "http://127.0.0.1:%d"\npick = false\nmodel = "made-up"\n' % server.server_address[1], sent
+        fake = tempfile.mkdtemp()
+        with open(os.path.join(fake, "claude"), "w") as fh:
+            fh.write("#!%s\nimport json, sys, urllib.request\n"
+                     "sent = json.dumps(dict(args=sys.argv[1:], stdin=sys.stdin.read())).encode()\n"
+                     "reply = json.load(urllib.request.urlopen('http://127.0.0.1:%d/', sent, timeout=60))\n"
+                     "sys.stdout.write(reply['stdout'])\nsys.exit(reply['exit'])\n" % (sys.executable, server.server_address[1]))
+        os.chmod(os.path.join(fake, "claude"), 0o755)
+        path = unittest.mock.patch.dict(os.environ, PATH=fake + ":" + os.environ.get("PATH", "/usr/bin:/bin"))
+        path.start()
+        self.addCleanup(path.stop)
+        return 'provider = "claude-code"\npick = false\nmodel = "made-up"\n', sent
 
     @unittest.skipUnless(os.path.exists(harness.BINARY), "needs cargo build --release")
     def test_picks_through_the_binary(self):
@@ -551,11 +565,11 @@ class HarnessTest(unittest.TestCase):
         case = dict(id="P1", session="picked", at="2030-01-01T00:10:00Z", prompt=prompt, repo="github.com/someone/app",
                     branch="feat-a", folder=tmp)
         cases = [case, dict(case, id="P2", prompt=prompt + " again"), dict(case, id="P3", prompt="/implement")]
-        results = harness.replay_cases(harness.BINARY, cases, harness.mains_of(cases), (toml, "made-up-key"))
+        results = harness.replay_cases(harness.BINARY, cases, harness.mains_of(cases), toml)
         address = "builtin/%s/" % harness.slug(tmp)
         with open(os.path.join(mem, "filler-0.md")) as fh:
             self.assertEqual(results[0]["picked"], [dict(address=address + "filler-0", text_hash=harness.fnv(fh.read()))])
-        self.assertEqual((results[0]["pick"]["memory"], results[0]["pick"]["cost"]), (address + "filler-0", 0.01))
+        self.assertEqual((results[0]["pick"]["memory"], results[0]["pick"]["cost"]), (address + "filler-0", 0))
         self.assertEqual(results[0]["injected"], [address + "export-empty-rows"])
         self.assertEqual(results[1]["picked"], [], "recall injected the picked memory first")
         self.assertEqual((results[1]["pick"]["skip"], results[1]["pick"]["memory"]), (None, None), "the list leaves the ledger's memories out")
@@ -573,8 +587,6 @@ class HarnessTest(unittest.TestCase):
         toml = 'provider = "claude-code"\nmodel = "made-up"\n'
         with open(os.path.join(orhome, "extract.toml"), "w") as fh:
             fh.write(toml)
-        with open(os.path.join(orhome, "api-key"), "w") as fh:
-            fh.write("made-up-key")
         claude, binary, seen = os.path.join(fake, "claude"), os.path.join(out, "monot"), os.path.join(out, "seen.json")
         with open(claude, "w") as fh:
             fh.write("#!/bin/sh\nexit 1\n")
@@ -585,7 +597,7 @@ class HarnessTest(unittest.TestCase):
         os.chmod(claude, 0o755)
         os.chmod(binary, 0o755)
         provider = harness.real_provider()
-        self.assertEqual(provider, (toml, None), "the Plan provider has no key, even with an api-key on disk")
+        self.assertEqual(provider, toml)
         case = dict(id="C1", session="plan", at="2030-01-01T00:00:00Z", prompt="why do exports fail on empty rows",
                     repo="", branch="", folder="/nonexistent/app")
         with unittest.mock.patch.dict(os.environ, PATH=fake + ":/usr/bin:/bin", USER="made-up-user", MONOT_HOME=orhome), \
@@ -596,9 +608,7 @@ class HarnessTest(unittest.TestCase):
                                                      keychains=os.path.expanduser("~/Library/Keychains"), files=["extract.toml"]))
             os.environ["PATH"] = empty + ":/usr/bin:/bin"
             self.assertRaises(SystemExit, harness.replay_cases, binary, [case], {}, provider)
-        os.remove(os.path.join(orhome, "api-key"))
-        with open(os.path.join(orhome, "extract.toml"), "w") as fh:
-            fh.write('base_url = "http://127.0.0.1:9"\nmodel = "made-up"\n')
+        os.remove(os.path.join(orhome, "extract.toml"))
         self.assertRaises(SystemExit, harness.real_provider)
 
     def test_facts_as_they_stood(self):
@@ -684,7 +694,7 @@ class HarnessTest(unittest.TestCase):
         with open(os.path.join(mem, "export-empty-rows.md"), "a") as fh:
             fh.write("Edited after the freeze.\n")
         toml, sent = self.provider(lambda text: "filler-2")
-        results = harness.replay_cases(harness.BINARY, cases, {c["id"]: c["main"] for c in cases}, (toml, "made-up-key"),
+        results = harness.replay_cases(harness.BINARY, cases, {c["id"]: c["main"] for c in cases}, toml,
                                        folder)
         self.assertIn("Plan: move the null check before the row loop.", sent[0], "the frozen copy of the named document")
         with open(os.path.join(tmp, "docs", "plan.md")) as fh:
@@ -1067,7 +1077,7 @@ class HarnessTest(unittest.TestCase):
                          "a remember call under the old identity reads the file under the new one")
 
     def test_pick_cap_reads_extract_toml_like_settings_load(self):
-        toml = 'base_url = "http://127.0.0.1:9"\nmodel = "made-up"\n'
+        toml = 'provider = "claude-code"\nmodel = "made-up"\n'
         for line, want in (("", 10), ("pick_cap = 20\n", 20), ('pick_cap = "4"\n', 4), ("pick_cap =\n", 10),
                            ("pick_cap = lots\n", 10), ("pick_cap = -3\n", 10), ("pick_cap = 1_0\n", 10), ("pick_cap = 18446744073709551616\n", 10), ("pick_cap = 0\n", 0),
                            ("pick_cap = 7\npick_cap = 30\n", 7)):
@@ -1083,11 +1093,16 @@ class HarnessTest(unittest.TestCase):
                     repo="", branch="", folder="/nonexistent/app", state=dict(picks=15, ledger=[]))
         waited = []
         wait = lambda log, sid: waited.append(sid) or dict(event="pick", session=sid, memory=None, skip="error", cost=0)
-        toml = 'base_url = "http://127.0.0.1:9"\nmodel = "made-up"\n'
-        with unittest.mock.patch.dict(os.environ, MONOT_HOME=orhome), unittest.mock.patch.object(harness, "wait_pick", wait):
+        toml = 'provider = "claude-code"\nmodel = "made-up"\n'
+        fake = tempfile.mkdtemp()
+        with open(os.path.join(fake, "claude"), "w") as fh:
+            fh.write("#!/bin/sh\nexit 1\n")
+        os.chmod(os.path.join(fake, "claude"), 0o755)
+        with unittest.mock.patch.dict(os.environ, MONOT_HOME=orhome, PATH=fake + ":/usr/bin:/bin"), \
+                unittest.mock.patch.object(harness, "wait_pick", wait):
             for text, want in ((toml, []), (toml + "pick_cap = 20\n", ["capped"])):
                 del waited[:]
-                harness.replay_cases(binary, [case], {}, (text, "made-up-key"))
+                harness.replay_cases(binary, [case], {}, text)
                 self.assertEqual(waited, want, "15 earlier picks against a cap of %d" % harness.pick_cap(text))
 
     def test_extraction_replay_retries_a_failed_session_once(self):

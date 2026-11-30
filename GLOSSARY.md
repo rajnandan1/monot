@@ -225,15 +225,11 @@ The part of dedupe that rewrites each other memory of the repo that a new fact m
 _Avoid_: strike (that is a failed extraction run), update, sync
 
 **Provider**:
-The LLM service that extraction and picks send session text to. The Plan provider is the default: SessionStart writes `provider = "claude-code"` to `extract.toml` when the file is missing, and never replaces a file that exists.
+The LLM service that extraction and picks send session text to. Monot has one, the Plan provider: SessionStart writes `provider = "claude-code"` to `extract.toml` when the file is missing, and never replaces a file that exists.
 _Avoid_: vendor, backend, model (one provider serves many models)
 
-**API provider**:
-A provider that Monot reaches at an OpenAI-style endpoint with a key that the user stores in the home. OpenRouter is one. The README no longer documents it; the tests and the eval harness use it as a made-up provider.
-_Avoid_: curl provider, HTTP provider, OpenRouter (that is one API provider)
-
 **Plan provider**:
-The provider reached through the user's own Claude Code program and the user's Claude plan (a Pro, Max or Ultra subscription), so the home stores no key.
+The provider reached through the user's own `claude` program and the account it is logged in to, usually a Claude plan, so the home stores no key.
 _Avoid_: Claude Code provider (Anthropic does not permit "Claude Code" as a name), claude -p provider, subscription provider, local provider
 
 **Quiet**:
