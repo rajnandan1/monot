@@ -353,7 +353,7 @@ The plugin also has a tool hook. Claude Code runs it after each tool call that C
 
 A picked memory skips the gate. Monot still drops a pick in each case where it does not inject a memory, as listed in [Recalled memories](#recalled-memories). It also drops a pick that is an echo of the prompt.
 
-Each pick makes at most one call to the model. A prompt has one pick job at a time. Claude Code counts a message that you send while Claude is still answering as part of the same prompt. So if the pick job for that prompt is still at work, Monot starts no second call for the message. A context window makes at most 10 calls. A compaction starts a new count. In a compaction, Claude Code replaces the earlier part of the conversation with a summary. To change the limit, add a line such as `pick_cap = 20` to `~/.monot/extract.toml`.
+Each pick makes at most one call to the model. A prompt has one pick job at a time. Claude Code counts a message that you send while Claude is still answering as part of the same prompt. So if the pick job for that prompt is still at work, Monot starts no second call, and that message gets no pick of its own. A context window makes at most 10 calls. A compaction starts a new count. In a compaction, Claude Code replaces the earlier part of the conversation with a summary. To change the limit, add a line such as `pick_cap = 20` to `~/.monot/extract.toml`.
 
 Picks need Claude Code 2.1.196 or later. On an older version, the prompt hook starts no job, so nothing is sent and nothing is spent.
 
@@ -368,7 +368,7 @@ To turn picks off, remove the line or change it to `pick = false`. To turn Monot
 
 Monot logs each pick to `~/.monot/log/monot.jsonl`:
 
-- A `pick` line holds the tokens of the call, the picked memory, and a `cost` field that is always 0, so it does not show what your account is billed. It also holds two counts: `memories` is the number of memories that recall searches for this repo, and `listed` is the number that went into the request. `named_docs`, `named_chars` and `named_sent` show how many documents the job read, and their characters before and after the cut. If Monot made no call or dropped the pick, the line also gives the reason in its `skip` field. The reason is `running` when another job for the same prompt was still at work, and `unpublished` when the job could not hand its pick to the tool hook, for example because the answer had already ended.
+- A `pick` line holds the tokens of the call, the picked memory, and a `cost` field that is always 0, so it does not show what your account is billed. It also holds two counts: `memories` is the number of memories that recall searches for this repo, and `listed` is the number that went into the request. `named_docs`, `named_chars` and `named_sent` show how many documents the job read, and their characters before and after the cut. If Monot made no call or dropped the pick, the line also gives the reason in its `skip` field. Two of these reasons are about the job itself. The reason is `running` when another job for the same prompt was still at work. It is `unpublished` when the job chose a memory but could not hand it to the tool hook. That happens most often when the answer ended while the job was at work, and then the log also holds a `pick_drop` line with the reason `late`.
 - A `deliver` line shows that a pick reached Claude.
 - A `pick_drop` line shows that a pick did not reach Claude. Its `reason` field holds one of three values:
   - `no_tool_call`: the pick was ready, but the answer ended with no tool call after that.
