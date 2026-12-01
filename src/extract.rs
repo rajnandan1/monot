@@ -174,7 +174,9 @@ pub fn work() -> crate::Result<()> {
         return Ok(());
     }
     let settings = || {
-        Settings::load(&crate::home()).inspect_err(|why| crate::log(json!({"event": "extract", "off": why})))
+        Settings::load(&crate::home())
+            .and_then(|s| if s.extract { Ok(s) } else { Err("extract = false in extract.toml".into()) })
+            .inspect_err(|why| crate::log(json!({"event": "extract", "off": why})))
     };
     if settings().is_err() {
         return Ok(());
@@ -1010,13 +1012,14 @@ pub fn default_settings(home: &Path) -> std::io::Result<()> {
 
 pub struct Settings {
     pub model: String,
+    pub extract: bool,
     pub pick: bool,
     pub pick_cap: u64,
 }
 
 impl Settings {
-    /// Ticket 24: `extract.toml` names the Plan provider and may set `model`, `pick` and `pick_cap`; `model` defaults
-    /// to `PLAN_MODEL`. `Err` says why extraction is off.
+    /// Ticket 24: `extract.toml` names the Plan provider and may set `model`, `extract`, `pick` and `pick_cap`;
+    /// `model` defaults to `PLAN_MODEL`. `Err` says why Monot calls no model; `extract = false` stops the worker only.
     pub fn load(home: &Path) -> Result<Settings, String> {
         let toml = fs::read_to_string(home.join("extract.toml"))
             .map_err(|_| "no extract.toml".to_string())?;
@@ -1035,10 +1038,12 @@ impl Settings {
             Some(_) => PLAN_MODEL.into(),
             None => value("model").unwrap_or_else(|| PLAN_MODEL.into()),
         };
+        let extract = value("extract").as_deref() != Some("false");
         let pick = value("pick").as_deref() == Some("true");
         let pick_cap = value("pick_cap").and_then(|v| v.parse().ok()).unwrap_or(PICK_CAP);
         Ok(Settings {
             model,
+            extract,
             pick,
             pick_cap,
         })
@@ -1255,7 +1260,11 @@ mod tests {
         assert_eq!((s.model.as_str(), s.pick, s.pick_cap), (PLAN_MODEL, true, PICK_CAP));
         let s = load("provider = \"claude-code\"\nmodel = \"claude-opus-5-5\"\npick = true\npick_cap = 4\n").unwrap();
         assert_eq!((s.model.as_str(), s.pick, s.pick_cap), ("claude-opus-5-5", true, 4));
-        assert!(picks_on(&home));
+        assert!(picks_on(&home) && s.extract, "no extract line leaves extraction on");
+        assert!(load("extract = true\n").unwrap().extract);
+        let off = load("extract = false\npick = true\n").unwrap();
+        assert_eq!((off.extract, off.pick), (false, true), "extract = false leaves picks on");
+        assert!(load("pick = false\n").unwrap().extract, "pick = false leaves extraction on");
         assert_eq!(load("pick = true\n").unwrap().model, PLAN_MODEL, "no provider line is the Plan provider");
         let old = load("base_url = \"https://openrouter.ai/api/v1\"\nmodel = \"anthropic/claude-sonnet-5.5\"\npick = true\n").unwrap();
         assert_eq!((old.model.as_str(), old.pick), (PLAN_MODEL, true), "an API file from before 0.16.0 runs on the Plan provider");

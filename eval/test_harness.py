@@ -1076,6 +1076,12 @@ class HarnessTest(unittest.TestCase):
                          [(old + "/later", os.path.join(live, "repos", "github.com", "someone", "new-name", "later.md"))],
                          "a remember call under the old identity reads the file under the new one")
 
+    def test_a_case_home_turns_picks_on_and_keeps_extraction_on(self):
+        with tempfile.TemporaryDirectory() as orhome:
+            harness.pick_home(orhome, "model = \"made-up\"\nextract = false\npick = false\n")
+            with open(os.path.join(orhome, "extract.toml")) as fh:
+                self.assertEqual(fh.read(), "model = \"made-up\"\npick = true\n")
+
     def test_pick_cap_reads_extract_toml_like_settings_load(self):
         toml = 'provider = "claude-code"\nmodel = "made-up"\n'
         for line, want in (("", 10), ("pick_cap = 20\n", 20), ('pick_cap = "4"\n', 4), ("pick_cap =\n", 10),

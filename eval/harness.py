@@ -826,9 +826,10 @@ def mains_of(cases):
 
 
 def pick_home(orhome, toml):
-    """Picks on in a scratch home: `toml` as extract.toml with its `pick` line set to true."""
+    """Picks on in a scratch home: `toml` as extract.toml with `pick` set to true and no `extract` line, so a user
+    who turned extraction off still replays it."""
     os.makedirs(orhome, exist_ok=True)
-    lines = [l for l in toml.splitlines() if l.partition("=")[0].strip() != "pick"]
+    lines = [l for l in toml.splitlines() if l.partition("=")[0].strip() not in ("pick", "extract")]
     with open(os.path.join(orhome, "extract.toml"), "w") as fh:
         fh.write("\n".join(lines + ["pick = true"]) + "\n")
 

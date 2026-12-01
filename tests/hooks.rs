@@ -2243,6 +2243,29 @@ fn the_worker_sends_nothing_after_extraction_is_turned_off() {
 }
 
 #[test]
+fn extract_false_stops_the_worker_and_leaves_picks_on() {
+    let w = World::new("extract-false");
+    w.branch("feat/x");
+    let repo = w.home.join(".monot/repos/github.com/someone/app");
+    w.memory(&repo, "walrus-header", "decision", "", "The walrus export puts the header row first", "The header row comes first.");
+    let p = Provider::start(vec![answer(json!({"ids": []}))]);
+    picks_on(&w, &p);
+    let toml = w.home.join(".monot/extract.toml");
+    fs::write(&toml, fs::read_to_string(&toml).unwrap() + "extract = false\n").unwrap();
+    queue(&w, "A", &[ago(50, user("Ship the first one")), ago(50, said("Done.", None))], json!({}));
+    w.run(&["extract", "--job"], "");
+    assert_eq!(p.requests().len(), 0, "no transcript goes out with extract = false");
+    let off = log_of(&w, "extract");
+    assert!(off.iter().any(|e| e["off"] == "extract = false in extract.toml"), "{off:?}");
+
+    transcript(&w, "S", &[]);
+    prompt(&w, "S", "p1", "what changed in the walrus export header since yesterday");
+    assert_eq!(pick_line(&w, "p1")["skip"], Value::Null);
+    assert_eq!(p.requests().len(), 1);
+    assert_eq!(p.requests()[0].1["messages"][0]["content"], PICK_SYSTEM, "the one call is the pick");
+}
+
+#[test]
 fn a_run_of_only_task_notification_turns_with_text_still_runs() {
     let w = World::new("extract-notification");
     w.branch("feat/x");
