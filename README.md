@@ -432,6 +432,10 @@ python3 eval/test_harness.py     # Runs the tests of the eval harness itself.
 
 `GLOSSARY.md` defines the words that this README uses, such as handoff record, pointer, gate and extraction.
 
+## Sponsor
+
+You can support the work on Monot through [GitHub Sponsors](https://github.com/sponsors/rajnandan1).
+
 ## License
 
 Monot uses the MIT license. The text is in `LICENSE`. `third_party/gitleaks/` holds the default rules of gitleaks v8.30.1. These rules also use the MIT license. Its text is in the same folder.

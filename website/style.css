@@ -394,6 +394,7 @@ h1, h2, h3 { font-weight: 500; margin: 0; text-wrap: balance; }
   .cell:nth-child(n) { border-left: 0; }
   .cell:nth-child(even) { border-left: 1px solid var(--border); }
   .cell:nth-child(n + 3) { border-top: 1px solid var(--border); }
+  .nav-links a.nav-sponsor { display: none; }
 }
 
 @media (max-width: 760px) {
