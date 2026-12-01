@@ -14,7 +14,7 @@ Monot keeps a handoff record for each task. A handoff record holds the goal, the
 
 Monot is a Claude Code plugin and one small Rust binary, `monot`. The plugin holds hooks and an MCP server. A hook is a command that Claude Code runs at a fixed moment, for example when you send a prompt. An MCP server gives Claude tools that it can call. MCP stands for Model Context Protocol. Every hook and the MCP server run the `monot` binary.
 
-Monot calls no model between your prompt and the start of Claude's answer. Monot keeps your memories and handoff records as plain Markdown files under `~/.monot/`. Two features send text to Anthropic through your own `claude` program, the command that runs Claude Code. [Extraction](#extraction) is on by default. It sends each finished session. It also sends the stored memories that are most like the new facts, so that Monot does not store one fact twice. [Picks](#picks) are on by default too. A pick sends the session so far and your prompt, so that an LLM can choose one more memory for the prompt. Nothing else leaves your machine.
+Monot calls no model between your prompt and the start of Claude's answer. Monot keeps your memories and handoff records as plain Markdown files under `~/.monot/`. Two features send text to Anthropic through your own `claude` program, the command that runs Claude Code. [Extraction](#extraction) is on by default. It sends the short form of each finished session: your prompts, Claude's text and one line per tool call. It also sends the stored memories that are most like the new facts, so that Monot does not store one fact twice. [Picks](#picks) are on by default too. A pick sends the short form of the session so far, your prompt, and the name and description of each memory that it can choose from, so that an LLM can choose one more memory for the prompt. When your prompt has 10 words or fewer besides file paths and names a document, such as a `.md` file, the pick also sends the text of that document. One more part of Monot goes online: on a release build, the [update check](#update) asks github.com for the latest release and runs `claude plugin update`, when a session starts and at most once in 24 hours. The update check sends no prompt, memory or session text. `extract = false` and `pick = false` do not stop it, but `MONOT_UPDATE=0` does. Nothing else leaves your machine.
 
 ## What Claude sees
 
@@ -134,7 +134,7 @@ Monot injects a handoff record only when the new session shows which task it is 
 - A prompt names one of the tickets in the record. Monot injects the record with that prompt. The ticket can be in upper case, such as `ABC-12`. It can also be in lower case inside a path or a file name, such as `docs/handoff-abc-12.md`, but only when a record already has the ticket.
 - Before the session finishes a turn on the branch, a prompt names one of the paths, PR numbers or commits in the record of the branch. Monot injects the record with that prompt. A path must include its folder, such as `src/export.py` or `@src/export.py`. A prompt of 2,000 characters or more does not count, because it is usually pasted text.
 - The session finishes one turn on the branch of the record, without a switch to another branch. Monot injects the record with the next prompt.
-- A prompt names a ticket that no record of this repo has, and a record of another repo with the same owner has it. For example, a session in `github.com/acme/web` gets a record of `github.com/acme/api`. Monot injects that record with the prompt. Its header names the other repo and its folder, because the paths in the record are paths of that repo.
+- A prompt names a ticket that no eligible record of this repo has, and an eligible record of another repo with the same owner has it. A record is eligible when this context window did not get it yet, it is not retired, and it is not a record that only this session wrote. For example, a session in `github.com/acme/web` gets a record of `github.com/acme/api`. Monot injects that record with the prompt. Its header names the other repo and its folder, because the paths in the record are paths of that repo.
 - No other way injects a record, and a prompt of under 2,000 characters names a document (`.md`, `.txt`, `.rst`, `.org` or `.adoc`) that the record of another branch also names. That record can be in this repo or in another repo with the same owner. Monot injects the newest such record with the prompt. Its header says that the record belongs to another task.
 
 The fourth and fifth ways have a risk. When one owner has a public repo and a private repo, a record of the private repo can reach a session of the public repo. Claude could then repeat private text in a commit, a PR or an issue of the public repo. Monot cannot see which repo is public.
@@ -190,7 +190,7 @@ If no memory passes the gate, Monot injects nothing. Monot also does not inject 
 
 The score does not grow when the index grows. So one threshold works at every index size.
 
-Each injected memory is one line: `- <type> <date> <address>: <text>`. The address is a stable ID for the memory, such as `github.com/acme/exporter/windows-runner-timeout`. Claude can use the address to read the full memory or to forget it. The text is the whole memory if it fits in the space that the other lines leave in the 400 tokens. If not, the text is the memory's description, cut to at most 200 characters. When those 200 characters leave room, the line ends with `(also names: …)`: the paths, ticket IDs and other identifiers of the memory that the description lacks. This line is the recall line. A pick and a `recall` search show a memory in the same form.
+Each injected memory is one line: `- <type> <date> <address>: <text>`. The address is a stable ID for the memory, such as `github.com/acme/exporter/windows-runner-timeout`. Claude can use the address to read the full memory. For a fact that Monot wrote, Claude can also use the address to forget it. An address that starts with `builtin/` is a file of Claude Code's built-in memory, and `forget` refuses it: you edit or delete that file yourself. The text is the whole memory if it fits in the space that the other lines leave in the 400 tokens. If not, the text is the memory's description, cut to at most 200 characters. When those 200 characters leave room, the line ends with `(also names: …)`: the paths, ticket IDs and other identifiers of the memory that the description lacks. This line is the recall line. A pick and a `recall` search show a memory in the same form.
 
 These limits are not settings. They are constants in `src/index.rs`:
 
@@ -297,9 +297,13 @@ Extraction writes the facts that a later session would still need. A background 
 
 Extraction is on by default and needs no setup. Monot writes `extract.toml` when it is missing, and extraction runs unless the file holds the line `extract = false`. To turn extraction off, add that line. To use another model, add a line such as `model = "claude-opus-5-5"`, with a model ID that `claude --model` accepts. Without a `model` line, Monot uses `claude-sonnet-5-5`. The [Picks](#picks) section says how to turn picks off.
 
+A file from before 0.16.0 can have a `base_url` line, which named a model API, and no `provider` line. Monot keeps such a file, but it ignores `base_url`: extraction and picks now send your text through your `claude` program to Anthropic, not to that API. In such a file Monot also ignores `model`, because its model ID is the API's, and uses `claude-sonnet-5-5`. To choose a model there, add the line `provider = "claude-code"`, or delete the `base_url` line.
+
 When Monot writes `extract.toml`, it marks the sessions that already wait for extraction as read, so a session that ended before then is not sent. If such a session continues later, the worker sends its earlier turns as context and asks for facts only from the new turns.
 
-Each time the worker reads a session, it makes up to two calls to the model. The first call writes the facts. The second call compares them with your stored memories, so that one fact is not stored twice. Monot skips the second call when there is nothing to compare: there is no new fact, or no stored memory to compare a fact with. When the reply to a call is not in the form that Monot asked for, Monot sends that call once more. For each call:
+Monot marks sessions as read only when it writes a missing `extract.toml`. While your file holds `extract = false`, Monot still adds each session in a git repo to the list of sessions that wait for extraction. When you delete that line, the worker sends those sessions too.
+
+Each time the worker reads a session, it makes up to two calls to the model, or up to 4 calls with retries. The first call writes the facts. The second call compares them with your stored memories, so that one fact is not stored twice. Monot skips the second call when there is nothing to compare: there is no new fact, or no stored memory to compare a fact with. When the reply to a call is not in the form that Monot asked for, Monot sends that call once more. So one read makes at most 4 calls in all. For each call:
 
 - Each call runs `claude -p` with no tools and no settings files, and Claude Code saves no transcript of the call.
 - Monot removes `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and the cloud provider variables, such as `CLAUDE_CODE_USE_BEDROCK`, from each call. If one of them were set, it would win over the login of your `claude` program.
@@ -397,12 +401,12 @@ To disable Monot for one session, start Claude with `MONOT=0 claude`. This stops
 
 Monot always skips headless sessions. A headless session is one that `claude -p` starts, with no person who types. The MCP tools still work in a headless session, because they run only when Claude calls them.
 
-To remove Monot completely, run the three commands below. The last command deletes every fact, handoff record and setting that Monot wrote. You cannot undo it.
+To remove Monot completely, run the three commands below. The last command deletes every fact, handoff record and setting that Monot wrote, in `MONOT_HOME` if you set it, else in `~/.monot`. You cannot undo it.
 
 ```sh
 claude plugin uninstall monot@monot
 rm ~/.local/bin/monot
-rm -rf ~/.monot      # every fact, handoff record and setting Monot wrote
+rm -rf "${MONOT_HOME:-$HOME/.monot}"      # every fact, handoff record and setting Monot wrote
 ```
 
 The `rm` command does not delete Claude Code's built-in memory. Monot never writes there.
@@ -427,8 +431,11 @@ Monot keeps all its files under `~/.monot/`. To use a different folder, set `MON
 
 ```sh
 cargo test                       # Runs the unit tests and the hook tests of the binary.
+cargo build --release            # Builds target/release/monot, which the harness tests run.
 python3 eval/test_harness.py     # Runs the tests of the eval harness itself.
 ```
+
+Run `cargo build --release` before the harness tests. Without `target/release/monot`, the harness reports the tests that need the binary as skipped.
 
 `GLOSSARY.md` defines the words that this README uses, such as handoff record, pointer, gate and extraction.
 

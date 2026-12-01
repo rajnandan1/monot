@@ -70,14 +70,16 @@ monot=$(cat "${MONOT_HOME:-$HOME/.monot}/status/$sid" 2&gt;/dev/null)</code></pr
 <h2 id="disable-or-remove-monot">Disable or remove Monot</h2>
 <p>To disable Monot for one session, start Claude with <code>MONOT=0 claude</code>. This stops every Monot hook for that session. Monot adds no memory or handoff record to Claude's context, writes no handoff record, starts no pick and does not add the session to the list of sessions that wait for extraction. The MCP tools still answer when Claude calls them, so Claude can still read, store and delete memories. If you resume an earlier session this way and that session is already on that list, a worker that another session starts can still extract it, new turns included.</p>
 <p>Monot always skips headless sessions. A headless session is one that <code>claude -p</code> starts, with no person who types. The MCP tools still work in a headless session, because they run only when Claude calls them.</p>
-<p>To remove Monot completely, run the three commands below. The last command deletes every fact, handoff record and setting that Monot wrote. You cannot undo it.</p>
+<p>To remove Monot completely, run the three commands below. The last command deletes every fact, handoff record and setting that Monot wrote, in <code>MONOT_HOME</code> if you set it, else in <code>~/.monot</code>. You cannot undo it.</p>
 <div class="code" data-copy-root><div class="code-bar"><span>[ sh ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code>claude plugin uninstall monot@monot
 rm ~/.local/bin/monot
-rm -rf ~/.monot      <span class="c"># every fact, handoff record and setting Monot wrote</span></code></pre></div>
+rm -rf "${MONOT_HOME:-$HOME/.monot}"      <span class="c"># every fact, handoff record and setting Monot wrote</span></code></pre></div>
 <p>The <code>rm</code> command does not delete Claude Code's built-in memory. Monot never writes there.</p>
 <h2 id="working-on-monot">Working on Monot</h2>
 <div class="code" data-copy-root><div class="code-bar"><span>[ sh ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code>cargo test                       <span class="c"># Runs the unit tests and the hook tests of the binary.</span>
+cargo build --release            <span class="c"># Builds target/release/monot, which the harness tests run.</span>
 python3 eval/test_harness.py     <span class="c"># Runs the tests of the eval harness itself.</span></code></pre></div>
+<p>Run <code>cargo build --release</code> before the harness tests. Without <code>target/release/monot</code>, the harness reports the tests that need the binary as skipped.</p>
 <p><a href="https://github.com/rajnandan1/monot/blob/main/GLOSSARY.md">GLOSSARY.md</a> defines the words that these docs use, such as handoff record, pointer, gate and extraction.</p>
 <h2 id="sponsor">Sponsor</h2>
 <p>You can support the work on Monot through <a href="https://github.com/sponsors/rajnandan1">GitHub Sponsors</a>.</p>

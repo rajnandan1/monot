@@ -174,6 +174,7 @@ h1, h2, h3 { font-weight: 500; margin: 0; text-wrap: balance; }
 .copy-b { opacity: 0; filter: blur(2px); transform: scale(0.9); color: var(--ok); }
 .copy[data-copied] .copy-a { opacity: 0; filter: blur(2px); transform: scale(0.9); }
 .copy[data-copied] .copy-b { opacity: 1; filter: blur(0); transform: none; }
+.copy[data-failed] .copy-b { color: var(--fg); }
 
 /* figures */
 .fig { margin: 0; border: 1px solid var(--border); background: var(--bg-2); min-width: 0; }
@@ -422,6 +423,10 @@ h1, h2, h3 { font-weight: 500; margin: 0; text-wrap: balance; }
   .cell + .cell { border-top: 1px solid var(--border); }
   .section, .band { padding: 56px 0; }
   .doc h1 { font-size: 28px; }
+}
+
+@media (max-width: 400px) {
+  .nav-cc { display: none; }
 }
 
 /* page grid: at 1100px and wider, sections split at the middle column rule and boxes reach the outer rules */

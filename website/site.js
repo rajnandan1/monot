@@ -4,18 +4,21 @@
     let timer;
     button.addEventListener('click', async () => {
       const code = button.closest('[data-copy-root]').querySelector('code');
+      let copied = true;
       try {
         await navigator.clipboard.writeText(code.textContent);
       } catch {
-        return;
+        copied = false;
       }
+      button.querySelector('.copy-b').textContent = copied ? 'copied' : 'failed: copy by hand';
+      button.toggleAttribute('data-failed', !copied);
       button.dataset.copied = '';
-      if (live) live.textContent = 'copied';
+      if (live) live.textContent = copied ? 'copied' : 'copy failed: select the text and copy it by hand';
       clearTimeout(timer);
       timer = setTimeout(() => {
         delete button.dataset.copied;
         if (live) live.textContent = '';
-      }, 1600);
+      }, copied ? 1600 : 4000);
     });
   }
 
