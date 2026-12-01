@@ -283,7 +283,7 @@ A context window, which the `pick_cap` comment names, is all the text that Claud
 
 Extraction writes the facts that a later session would still need. A background worker reads each finished session and sends it to Claude through your own `claude` program. So Anthropic sees your session text. Extraction needs no API key. If your `claude` program is logged in with a Claude plan, the calls count against the usage limits of your plan and cost nothing extra. If it is logged in with an Anthropic Console account, the calls are billed as API usage. The worker never runs between your prompt and the start of Claude's answer.
 
-Extraction is on by default: the file that Monot writes when `extract.toml` is missing names the provider, so extraction runs with no setup. To use another model, add a line such as `model = "claude-opus-5-5"`, with a model ID that `claude --model` accepts. Without a `model` line, Monot uses `claude-sonnet-5-5`. To turn [picks](#picks) off, change `pick = true` to `pick = false`.
+Extraction is on by default: the file that Monot writes when `extract.toml` is missing names the provider, so extraction runs with no setup. To use another model, add a line such as `model = "claude-opus-5-5"`, with a model ID that `claude --model` accepts. Without a `model` line, Monot uses `claude-sonnet-5-5`. The [Picks](#picks) section says how to turn picks off.
 
 Each session takes two calls to the model. The first call writes the facts. The second call compares them with your stored memories, so that one fact is not stored twice. For both calls:
 
@@ -318,7 +318,7 @@ Sometimes the model finds a standing rule: a rule for every session in the repo,
 
 ### Picks
 
-A pick is the one memory, or none, that an LLM (a large language model, such as Claude) chooses for your prompt. The LLM also reads the session so far, so a pick can find a memory that the words of the prompt do not match. Picks send your session text, and the text of a document that your prompt names, through the same `claude` program as extraction. So Anthropic sees that text. Each pick is one more call, on the same plan or account as extraction. Picks are on by default. Each pick is one more `claude -p` call per prompt. It runs in the background, and it counts against the usage limits of your Claude plan, or is billed as API usage with an Anthropic Console login. A context window makes at most `pick_cap` pick calls.
+A pick is the one memory, or none, that an LLM (a large language model, such as Claude) chooses for your prompt. The LLM also reads the session so far, so a pick can find a memory that the words of the prompt do not match. Picks send your session text, and the text of a document that your prompt names, through the same `claude` program as extraction. So Anthropic sees that text. Picks are on by default. Each pick is one more `claude -p` call per prompt, on the same plan or account as extraction. It runs in the background, and it counts against the usage limits of your Claude plan, or is billed as API usage with an Anthropic Console login. A context window makes at most `pick_cap` pick calls.
 
 The prompt hook is the hook that Claude Code runs when you send a prompt. On each prompt that recall does not skip, and on a short prompt that recall skips, the prompt hook starts a background job. A short prompt such as `yes` or `merge it` gets a pick because the LLM reads the session. The job sends one request to the provider. The request holds four parts:
 
@@ -339,7 +339,7 @@ Each pick makes at most one call to the model. A context window makes at most 10
 
 Picks need Claude Code 2.1.196 or later. On an older version, the prompt hook starts no job, so nothing is sent and nothing is spent.
 
-Picks use the provider and the model of extraction. The file that Monot writes turns picks on with the line `pick = true`. If your `~/.monot/extract.toml` has no such line, for example because you wrote the file before picks were on by default, add it:
+Picks use the provider and the model of extraction. The file that Monot writes turns picks on with the line `pick = true`. If your `~/.monot/extract.toml` has no such line, picks are off. To turn them on, add the line:
 
 ```toml
 provider = "claude-code"
