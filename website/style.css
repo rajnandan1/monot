@@ -9,22 +9,24 @@
   --graphite-700: #535250;
   --graphite-800: #3b3a38;
   --graphite-900: #1f1e1c;
-  --bg: #ffffff;
-  --bg-2: var(--graphite-50);
-  --fg: var(--graphite-900);
-  --fg-muted: var(--graphite-700);
-  --fg-dim: var(--graphite-400);
-  --accent: #c2410c;
+  --bg: var(--graphite-900);
+  --bg-2: color-mix(in srgb, var(--graphite-900) 60%, var(--graphite-800));
+  --fg: var(--graphite-50);
+  --fg-muted: var(--graphite-300);
+  --fg-dim: var(--graphite-500);
+  --ink: var(--graphite-900);
+  --brand: #c2410c;
+  --accent: #fb923c;
   --accent-2: #ea580c;
   --accent-fg: #ffffff;
   --cta: #fdba74;
   --cta-hover: #fb923c;
   --key: #fff7ed;
   --night: var(--graphite-900);
-  --ok: #3f6b3f;
-  --border: color-mix(in srgb, var(--night) 16%, transparent);
-  --line: color-mix(in srgb, var(--night) 7%, transparent);
-  --wash: color-mix(in srgb, var(--night) 5%, transparent);
+  --ok: #86b386;
+  --border: color-mix(in srgb, var(--graphite-50) 16%, transparent);
+  --line: color-mix(in srgb, var(--graphite-50) 7%, transparent);
+  --wash: color-mix(in srgb, var(--graphite-50) 5%, transparent);
   --font: "Azeret Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
   --max: 1180px;
   --gutter: 24px;
@@ -36,7 +38,7 @@
 *, *::before, *::after { box-sizing: border-box; }
 
 html {
-  color-scheme: light;
+  color-scheme: dark;
   -webkit-text-size-adjust: 100%;
   -webkit-tap-highlight-color: transparent;
   scroll-padding-top: calc(var(--nav-h) + 24px);
@@ -74,7 +76,7 @@ button { font: inherit; color: inherit; }
 button, a, [role="tab"] { touch-action: manipulation; }
 button, [role="tab"] { -webkit-user-select: none; user-select: none; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-::selection { background: var(--cta); color: var(--fg); }
+::selection { background: var(--cta); color: var(--ink); }
 
 .sr-only {
   position: absolute; width: 1px; height: 1px; overflow: hidden;
@@ -89,7 +91,7 @@ button, [role="tab"] { -webkit-user-select: none; user-select: none; }
 .wrap { max-width: var(--max); margin: 0 auto; padding: 0 var(--gutter); }
 
 /* nav */
-.nav { position: sticky; top: 0; z-index: 10; background: var(--bg); }
+.nav { position: sticky; top: 0; z-index: 10; background: var(--bg-2); }
 .nav::after {
   content: ""; position: absolute; left: 0; right: 0; bottom: -3px; height: 3px;
   background: radial-gradient(circle, var(--border) 1px, transparent 1.1px) 0 50% / 7px 3px repeat-x;
@@ -117,7 +119,7 @@ button, [role="tab"] { -webkit-user-select: none; user-select: none; }
 .btn:active { transform: scale(0.97); }
 .btn-primary { background: var(--fg); color: var(--bg); }
 .btn-ghost { border-color: var(--border); }
-.btn-cta { background: var(--cta); color: var(--fg); }
+.btn-cta { background: var(--cta); color: var(--ink); }
 .btn-white { background: var(--bg); color: var(--accent); }
 
 /* hero */
@@ -140,7 +142,7 @@ h1, h2, h3 { font-weight: 500; margin: 0; text-wrap: balance; }
   .hero-grid .display { font-size: var(--display); letter-spacing: -1.5px; }
   .hero-grid .lede { max-width: none; }
   .hero-install { display: flex; flex-direction: column; max-width: none; margin-top: 0; padding-top: calc(12px * 1.65 + 18px + 0.182 * var(--display)); }
-  .hero-install .install-panel pre { height: 140px; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .hero-install .install-panel pre { height: calc(5 * 1.7 * 12.5px + 32px); overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 }
 .install { min-width: 0; }
 .install-tabs { display: flex; flex-wrap: wrap; }
@@ -152,7 +154,7 @@ h1, h2, h3 { font-weight: 500; margin: 0; text-wrap: balance; }
 .install .code pre { font-size: 12.5px; }
 .install .wrap-pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 .band .install { color: var(--fg); }
-.band .install-tab { border-color: color-mix(in srgb, #ffffff 45%, transparent); background: var(--accent); color: var(--accent-fg); }
+.band .install-tab { border-color: color-mix(in srgb, #ffffff 45%, transparent); background: var(--brand); color: var(--accent-fg); }
 .band .install-tab[aria-selected="true"] { background: var(--bg-2); color: var(--accent); }
 
 /* copy button */
@@ -281,7 +283,7 @@ h1, h2, h3 { font-weight: 500; margin: 0; text-wrap: balance; }
 /* orange band */
 .band {
   padding: 72px 0; color: var(--accent-fg);
-  background: radial-gradient(circle at 1px 1px, color-mix(in srgb, #ffffff 22%, transparent) 1px, transparent 0) 0 0 / 22px 22px, var(--accent);
+  background: radial-gradient(circle at 1px 1px, color-mix(in srgb, #ffffff 22%, transparent) 1px, transparent 0) 0 0 / 22px 22px, var(--brand);
 }
 .band .wrap { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 48px; align-items: start; }
 .band .h2 { color: var(--accent-fg); }
@@ -345,13 +347,13 @@ h1, h2, h3 { font-weight: 500; margin: 0; text-wrap: balance; }
 
 @media (hover: hover) and (pointer: fine) {
   .nav-links a:hover, .foot a:hover, .side a:hover, .toc a:hover { color: var(--accent); }
-  .btn-primary:hover { background: var(--accent); }
+  .btn-primary:hover { background: var(--accent); color: var(--ink); }
   .btn-ghost:hover { border-color: var(--accent); color: var(--accent); }
   .btn-cta:hover { background: var(--cta-hover); }
-  .btn-white:hover { background: var(--cta); color: var(--fg); }
+  .btn-white:hover { background: var(--cta); color: var(--ink); }
   .copy:hover { border-color: var(--accent); color: var(--accent); }
   .install-tab:hover { color: var(--accent); }
-  .band .install-tab:hover { color: var(--accent-fg); background: color-mix(in srgb, var(--accent) 85%, var(--night)); }
+  .band .install-tab:hover { color: var(--accent-fg); background: color-mix(in srgb, var(--brand) 85%, var(--night)); }
   .band .install-tab[aria-selected="true"]:hover { color: var(--accent); background: var(--bg-2); }
   .rail-tab:hover { background: linear-gradient(var(--wash), var(--wash)), var(--bg); }
   .rail-tab[aria-selected="true"]:hover { background: linear-gradient(var(--line), var(--line)), var(--bg); }
@@ -420,4 +422,7 @@ h1, h2, h3 { font-weight: 500; margin: 0; text-wrap: balance; }
   .rail { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .band .wrap { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0; }
   .band .wrap > div:first-child { padding-right: 48px; }
+}
+@media (min-width: 1180px) {
+  .hero-install .install-panel pre { height: calc(4 * 1.7 * 12.5px + 32px); }
 }
