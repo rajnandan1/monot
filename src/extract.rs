@@ -1001,12 +1001,34 @@ const PLAN_MODEL: &str = "claude-sonnet-5-5";
 /// What SessionStart writes to a home with no `extract.toml`: extraction is on by default, through the Plan provider.
 const DEFAULT_SETTINGS: &str = "provider = \"claude-code\"\npick = true\npick_cap = 10\n";
 
-/// Writes `DEFAULT_SETTINGS` unless `extract.toml` exists, so a user's own file is never replaced.
+/// Writes `DEFAULT_SETTINGS` unless `extract.toml` exists, so a user's own file is never replaced. The queue is
+/// marked as read first: a worker that finds no file sends nothing, so none sends an old turn in between.
 pub fn default_settings(home: &Path) -> std::io::Result<()> {
-    match fs::OpenOptions::new().write(true).create_new(true).open(home.join("extract.toml")) {
+    let path = home.join("extract.toml");
+    if path.symlink_metadata().is_ok() {
+        return Ok(());
+    }
+    skip_queued(&home.join("extract"));
+    match fs::OpenOptions::new().write(true).create_new(true).open(path) {
         Ok(mut file) => file.write_all(DEFAULT_SETTINGS.as_bytes()),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
         Err(e) => Err(e),
+    }
+}
+
+/// Moves each queued session's cursor to the end of its transcript. The entry stays, so a later turn is extracted.
+fn skip_queued(dir: &Path) {
+    for item in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = item.path();
+        if path.extension().is_none_or(|x| x != "json") {
+            continue;
+        }
+        let Some(mut e) = load(&path) else { continue };
+        let Ok(meta) = fs::metadata(&e.transcript) else { continue };
+        e.cursor = e.cursor.max(meta.len());
+        if let Err(err) = save(&path, &e) {
+            crate::log(json!({"event": "error", "cmd": "handoff", "error": err.to_string()}));
+        }
     }
 }
 

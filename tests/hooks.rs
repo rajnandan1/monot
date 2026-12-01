@@ -3141,3 +3141,45 @@ fn session_start_turns_extraction_on_with_the_plan_provider_and_keeps_an_existin
     w.hook(&["handoff"], "T", json!({"source": "startup"}));
     assert_eq!(fs::read_to_string(&toml).unwrap(), own, "a user's own file is never replaced");
 }
+
+#[test]
+fn writing_the_default_file_skips_the_queued_turns_and_extracts_later_ones() {
+    let w = World::new("default-backlog");
+    w.branch("feat/x");
+    let none = || answer(json!({"facts": [], "claude_md_rules": []}));
+    let p = Provider::start(vec![none(), none()]);
+    p.install(&w);
+    let transcript = queue(&w, "A", &[ago(50, user("Ship the old one")), ago(50, said("Done.", None))], json!({}));
+    let old = fs::metadata(&transcript).unwrap().len();
+    let entry = || -> Value { serde_json::from_str(&fs::read_to_string(w.home.join(".monot/extract/A.json")).unwrap()).unwrap() };
+
+    start(&w, "S");
+    assert_eq!(entry()["cursor"], old, "the hook moves the cursor before it returns");
+    w.run(&["extract", "--job"], "");
+    worker_done(&w);
+    assert_eq!(p.requests().len(), 0, "no call for the old turns");
+
+    let more: String = [ago(40, user("Ship the new one")), ago(40, said("Shipped.", None))].iter().map(|l| format!("{l}\n")).collect();
+    fs::OpenOptions::new().append(true).open(&transcript).unwrap().write_all(more.as_bytes()).unwrap();
+    w.run(&["extract", "--job"], "");
+    assert_eq!(runs(&w, "A", 1)[0]["from"], old);
+    let reqs = p.requests();
+    assert_eq!(reqs.len(), 1);
+    let sent = reqs[0].1["messages"][1]["content"].as_str().unwrap();
+    let (context, new) = sent.split_once("\n=== NEW TURNS ===\n").expect("the old turns are context only");
+    assert!(context.contains("Ship the old one") && new.contains("Ship the new one") && !new.contains("Ship the old one"), "{sent}");
+}
+
+#[test]
+fn an_existing_extract_toml_leaves_the_queue_untouched() {
+    let w = World::new("default-existing");
+    w.branch("feat/x");
+    let p = Provider::start(vec![answer(json!({"facts": [], "claude_md_rules": []}))]);
+    extraction_on(&w, &p);
+    queue(&w, "A", &[ago(50, user("Ship the old one")), ago(50, said("Done.", None))], json!({}));
+
+    start(&w, "S");
+    assert_eq!(runs(&w, "A", 1)[0]["from"], 0, "the queued turns are still sent");
+    worker_done(&w);
+    assert_eq!(p.requests().len(), 1);
+}

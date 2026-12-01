@@ -139,7 +139,7 @@ A rule that stops Monot for a session or a prompt. It is either a session skip o
 _Avoid_: blacklist, exclusion, filter
 
 **Session skip**:
-A skip rule that turns off every hook and every write for a whole session, such as a headless session. Nothing is recorded, not even the skip.
+A skip rule that turns off every hook for a whole session, such as a headless session, so no hook writes anything, not even a record of the skip. The MCP tools still answer when Claude calls them: `remember` and `forget` change memory files, and each call is logged.
 _Avoid_: disabled session, opt-out
 
 **Prompt skip**:
@@ -237,7 +237,7 @@ A session whose transcript's last line with a timestamp is at least 30 minutes o
 _Avoid_: idle, finished, stale
 
 **Cursor**:
-How far extraction has read a session's transcript. The next run sends the whole session again, with the part before the cursor marked as context, and asks only for facts from the turns past it.
+How far extraction has read a session's transcript. Writing the default settings file moves it to the end of each queued transcript, so those turns count as read. The next run sends the whole session again, with the part before the cursor marked as context, and asks only for facts from the turns past it.
 _Avoid_: offset, checkpoint, watermark
 
 **Strike**:
