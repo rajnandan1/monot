@@ -7,11 +7,10 @@ use serde_json::{Value, json};
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Command, ExitStatus};
 use std::time::{Duration, SystemTime};
 
 const QUIET: Duration = Duration::from_secs(30 * 60);
@@ -175,7 +174,9 @@ pub fn work() -> crate::Result<()> {
         return Ok(());
     }
     let settings = || {
-        Settings::load(&crate::home()).inspect_err(|why| crate::log(json!({"event": "extract", "off": why})))
+        Settings::load(&crate::home())
+            .and_then(|s| if s.extract { Ok(s) } else { Err("extract = false in extract.toml".into()) })
+            .inspect_err(|why| crate::log(json!({"event": "extract", "off": why})))
     };
     if settings().is_err() {
         return Ok(());
@@ -996,22 +997,65 @@ pub fn picks_on(home: &Path) -> bool {
 }
 
 const PICK_CAP: u64 = 10;
+const PLAN_MODEL: &str = "claude-sonnet-5-5";
+/// What SessionStart writes to a home with no `extract.toml`: extraction is on by default, through the Plan provider.
+const DEFAULT_SETTINGS: &str = "provider = \"claude-code\"\npick = true\npick_cap = 10\n";
 
-enum Provider {
-    Api { base_url: String, key: String },
-    Plan,
+/// Writes `DEFAULT_SETTINGS` unless `extract.toml` exists, so a user's own file is never replaced. The queue is
+/// marked as read first: a worker that finds no file sends nothing, so none sends an old turn in between.
+pub fn default_settings(home: &Path) -> std::io::Result<()> {
+    let path = home.join("extract.toml");
+    let lock = fs::File::create(home.join("extract.toml.lock"))?;
+    lock.lock()?;
+    if path.symlink_metadata().is_ok() {
+        return Ok(());
+    }
+    skip_queued(&home.join("extract"))?;
+    // A hard link publishes the whole file or nothing, and never replaces one.
+    let tmp = home.join("extract.toml.tmp");
+    fs::write(&tmp, DEFAULT_SETTINGS)?;
+    let linked = fs::hard_link(&tmp, &path);
+    fs::remove_file(&tmp)?;
+    match linked {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Moves each queued session's cursor to the end of its transcript. The entry stays, so a later turn is extracted.
+/// Every entry is tried, and the first entry that cannot be saved is the error.
+fn skip_queued(dir: &Path) -> std::io::Result<()> {
+    let mut saved = Ok(());
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    for item in entries {
+        let path = item?.path();
+        if path.extension().is_none_or(|x| x != "json") {
+            continue;
+        }
+        let Some(mut e) = load(&path) else { continue };
+        let Ok(meta) = fs::metadata(&e.transcript) else { continue };
+        e.cursor = e.cursor.max(meta.len());
+        if let Err(err) = save(&path, &e) {
+            saved = saved.and(Err(std::io::Error::other(format!("{}: {err}", path.display()))));
+        }
+    }
+    saved
 }
 
 pub struct Settings {
-    provider: Provider,
     pub model: String,
+    pub extract: bool,
     pub pick: bool,
     pub pick_cap: u64,
 }
 
 impl Settings {
-    /// Ticket 24: `extract.toml` holds `base_url` and `model`, `api-key` the key alone. With `provider = "claude-code"`,
-    /// the Plan provider needs only `model`. `Err` says why extraction is off.
+    /// Ticket 24: `extract.toml` names the Plan provider and may set `model`, `extract`, `pick` and `pick_cap`;
+    /// `model` defaults to `PLAN_MODEL`. `Err` says why Monot calls no model; `extract = false` stops the worker only.
     pub fn load(home: &Path) -> Result<Settings, String> {
         let toml = fs::read_to_string(home.join("extract.toml"))
             .map_err(|_| "no extract.toml".to_string())?;
@@ -1022,51 +1066,29 @@ impl Settings {
                 .map(|(_, v)| v.trim().trim_matches('"').to_string())
                 .filter(|v| !v.is_empty())
         };
-        let model = value("model").ok_or("no model in extract.toml");
-        let (provider, model) = match value("provider").as_deref() {
-            None => {
-                let base_url = value("base_url").ok_or("no base_url in extract.toml")?;
-                let model = model?;
-                let api = Provider::Api {
-                    base_url: base_url.trim_end_matches('/').into(),
-                    key: api_key(home)?,
-                };
-                (api, model)
-            }
-            Some("claude-code") => (Provider::Plan, model?),
-            Some(other) => return Err(format!("unknown provider {other} in extract.toml")),
+        if let Some(other) = value("provider").filter(|p| p != "claude-code") {
+            return Err(format!("unknown provider {other} in extract.toml"));
+        }
+        // A file from before 0.16.0 names an API endpoint and no provider, and its model ID is the API's.
+        let model = match (value("provider"), value("base_url")) {
+            (None, Some(_)) => PLAN_MODEL.into(),
+            _ => value("model").unwrap_or_else(|| PLAN_MODEL.into()),
         };
+        let extract = value("extract").as_deref() != Some("false");
         let pick = value("pick").as_deref() == Some("true");
         let pick_cap = value("pick_cap").and_then(|v| v.parse().ok()).unwrap_or(PICK_CAP);
         Ok(Settings {
-            provider,
             model,
+            extract,
             pick,
             pick_cap,
         })
     }
 }
 
-fn api_key(home: &Path) -> Result<String, String> {
-    let path = home.join("api-key");
-    let mode = fs::metadata(&path)
-        .map_err(|_| "no api-key")?
-        .permissions()
-        .mode();
-    if mode & 0o077 != 0 {
-        return Err("api-key is readable by group or others: chmod 600 it".into());
-    }
-    let key = fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    let key = key.trim();
-    if key.is_empty() || !key.chars().all(|c| c.is_ascii_graphic()) {
-        return Err("api-key is not one key on one line".into());
-    }
-    Ok(key.into())
-}
-
 #[derive(Default)]
 pub struct Usage {
-    /// The upstream a router served the call from, when it says (OpenRouter's `provider`), or "plan" for the Plan provider.
+    /// "plan": the Plan provider is the only provider.
     provider: String,
     pub tokens_in: u64,
     pub tokens_out: u64,
@@ -1075,19 +1097,6 @@ pub struct Usage {
 }
 
 impl Usage {
-    fn add(&mut self, reply: &Value) {
-        let used = &reply["usage"];
-        if let Some(provider) = reply["provider"].as_str() {
-            self.provider = provider.into();
-        }
-        self.tokens_in += used["prompt_tokens"].as_u64().unwrap_or(0);
-        self.tokens_out += used["completion_tokens"].as_u64().unwrap_or(0);
-        self.reasoning += used["completion_tokens_details"]["reasoning_tokens"]
-            .as_u64()
-            .unwrap_or(0);
-        self.cost += used["cost"].as_f64().unwrap_or(0.0);
-    }
-
     /// `total_cost_usd` is Claude Code's estimate at list prices, not what the plan bills.
     fn add_plan(&mut self, reply: &Value) {
         let used = &reply["usage"];
@@ -1128,80 +1137,11 @@ fn ask<T>(
     Err(Fail::Strike("invalid json".into()))
 }
 
-/// One `claude -p` call for the Plan provider, else one `POST <base_url>/chat/completions` through macOS curl. The key goes
-/// in curl's config on stdin, never in `ps`; the body goes in a 0600 file, because stdin cannot carry both (ticket 24).
+/// One `claude -p` call through the Plan provider.
 pub fn post(s: &Settings, body: &Value, usage: &mut Usage) -> Result<String, Fail> {
     let dir = crate::home().join("extract");
     fs::create_dir_all(&dir)?;
-    let Provider::Api { base_url, key } = &s.provider else {
-        return plan(&s.model, body, &dir, usage);
-    };
-    let tmp = dir.join(format!("request.{}", std::process::id()));
-    fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&tmp)?
-        .write_all(body.to_string().as_bytes())?;
-    let config = format!(
-        "url = \"{}/chat/completions\"\nheader = \"Authorization: Bearer {}\"\n\
-         header = \"Content-Type: application/json\"\ndata-binary = \"@{}\"\nmax-time = {}\n\
-         silent\nshow-error\nwrite-out = \"\\n%{{http_code}}\"\n",
-        quote(base_url),
-        quote(key),
-        quote(&tmp.to_string_lossy()),
-        DEADLINE.as_secs()
-    );
-    let run = || -> std::io::Result<std::process::Output> {
-        let mut child = Command::new("/usr/bin/curl")
-            .args(["-q", "-K", "-"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()?;
-        child
-            .stdin
-            .take()
-            .ok_or_else(|| std::io::Error::other("no stdin"))?
-            .write_all(config.as_bytes())?;
-        child.wait_with_output()
-    };
-    let out = run();
-    let _ = fs::remove_file(&tmp);
-    let out = out?;
-    classify(out.status.code(), &String::from_utf8_lossy(&out.stdout), usage)
-}
-
-/// curl's result as ticket 24's classes: the reply's content, a strike, or a stop. The usage of every reply goes into
-/// `usage`, since a cut reply is billed too.
-fn classify(exit: Option<i32>, stdout: &str, usage: &mut Usage) -> Result<String, Fail> {
-    if exit != Some(0) {
-        return Err(Fail::Stop(format!("curl exit {}", exit.unwrap_or(-1))));
-    }
-    let (raw, status) = stdout.rsplit_once('\n').unwrap_or(("", stdout));
-    let reply: Value = serde_json::from_str(raw).unwrap_or(Value::Null);
-    usage.add(&reply);
-    let error = &reply["error"];
-    let code = error["metadata"]["error_type"]
-        .as_str()
-        .or(error["code"].as_str())
-        .unwrap_or("");
-    match status.trim() {
-        "200" => {}
-        "400" if code == "context_length_exceeded" => {
-            return Err(Fail::Strike("context length".into()));
-        }
-        other => return Err(Fail::Stop(format!("http {other} {code}").trim_end().into())),
-    }
-    let choice = &reply["choices"][0];
-    match choice["finish_reason"].as_str() {
-        Some("stop") => Ok(choice["message"]["content"].as_str().unwrap_or("").into()),
-        Some("length") => Err(Fail::Strike("length".into())),
-        // A filtered session would otherwise stop every run after it for good.
-        Some("content_filter") => Err(Fail::Strike("content filter".into())),
-        other => Err(Fail::Stop(format!("finish {}", other.unwrap_or("none")))),
-    }
+    plan(&s.model, body, &dir, usage)
 }
 
 const DEADLINE: Duration = Duration::from_secs(300);
@@ -1310,11 +1250,6 @@ fn plan_stop(status: ExitStatus, reply: &Value) -> String {
     text
 }
 
-/// A double-quoted value in a curl config file, where `\` escapes.
-fn quote(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1341,6 +1276,19 @@ mod tests {
     }
 
     #[test]
+    fn an_unlistable_queue_writes_no_default_settings() {
+        let home = std::env::temp_dir().join(format!("monot-default-settings-{}", std::process::id()));
+        fs::create_dir_all(&home).unwrap();
+        fs::write(home.join("extract"), "").unwrap();
+        assert!(default_settings(&home).is_err() && !home.join("extract.toml").exists());
+        fs::remove_file(home.join("extract")).unwrap();
+        default_settings(&home).unwrap();
+        assert_eq!(fs::read_to_string(home.join("extract.toml")).unwrap(), DEFAULT_SETTINGS);
+        assert!(!home.join("extract.toml.tmp").exists());
+        fs::remove_dir_all(home).unwrap();
+    }
+
+    #[test]
     fn schemas_are_strict() {
         for schema in [EXTRACT_SCHEMA, MERGE_SCHEMA] {
             assert!(strict(&serde_json::from_str(schema).unwrap()));
@@ -1349,7 +1297,32 @@ mod tests {
     }
 
     #[test]
-    fn settings_choose_the_api_provider_or_the_plan_provider() {
+    fn default_settings_wait_for_every_queued_cursor() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = std::env::temp_dir().join(format!("monot-defaults-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let queue = home.join("extract");
+        fs::create_dir_all(&queue).unwrap();
+        let transcript = home.join("t.jsonl");
+        fs::write(&transcript, "{}\n{}\n").unwrap();
+        let entry = queue.join("s1.json");
+        let queued = Entry {
+            transcript: transcript.display().to_string(),
+            ..Default::default()
+        };
+        save(&entry, &queued).unwrap();
+        fs::set_permissions(&queue, fs::Permissions::from_mode(0o555)).unwrap();
+        assert!(default_settings(&home).is_err(), "a cursor that cannot be saved stops the write");
+        assert!(!home.join("extract.toml").exists());
+        fs::set_permissions(&queue, fs::Permissions::from_mode(0o755)).unwrap();
+        default_settings(&home).unwrap();
+        assert_eq!(fs::read_to_string(home.join("extract.toml")).unwrap(), DEFAULT_SETTINGS);
+        assert_eq!(load(&entry).unwrap().cursor, 6);
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn settings_load_the_plan_provider() {
         let home = std::env::temp_dir().join(format!("monot-settings-{}", std::process::id()));
         let _ = fs::remove_dir_all(&home);
         fs::create_dir_all(&home).unwrap();
@@ -1357,61 +1330,27 @@ mod tests {
             fs::write(home.join("extract.toml"), toml).unwrap();
             Settings::load(&home)
         };
-        let api = "base_url = \"http://127.0.0.1:9/v1/\"\nmodel = \"test/model\"\npick = true\n";
-        assert_eq!(load(api).err().unwrap(), "no api-key");
-        assert_eq!(
-            load("pick = true\n").err().unwrap(),
-            "no base_url in extract.toml"
-        );
-        assert_eq!(
-            load("base_url = \"http://127.0.0.1:9/v1/\"\n")
-                .err()
-                .unwrap(),
-            "no model in extract.toml",
-            "model before api-key"
-        );
-        fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(home.join("api-key"))
-            .unwrap()
-            .write_all(b"sk-test\n")
-            .unwrap();
-        let s = load(api).unwrap();
-        assert!(
-            matches!(&s.provider, Provider::Api { base_url, key } if base_url == "http://127.0.0.1:9/v1" && key == "sk-test")
-        );
-        assert_eq!(
-            (s.model.as_str(), s.pick, s.pick_cap),
-            ("test/model", true, 10)
-        );
-        let s = load(&format!("provider = \"\"\n{api}")).unwrap();
-        assert!(
-            matches!(s.provider, Provider::Api { .. }),
-            "an empty provider is no provider line"
-        );
-        fs::remove_file(home.join("api-key")).unwrap();
-
-        let s = load("provider = \"claude-code\"\nmodel = \"claude-sonnet-5-5\"\npick = true\npick_cap = 4\n").unwrap();
-        assert!(
-            matches!(s.provider, Provider::Plan),
-            "no base_url and no api-key"
-        );
-        assert_eq!(
-            (s.model.as_str(), s.pick, s.pick_cap),
-            ("claude-sonnet-5-5", true, 4)
-        );
-        assert!(picks_on(&home));
-        assert_eq!(
-            load("provider = \"claude-code\"\n").err().unwrap(),
-            "no model in extract.toml"
-        );
+        let s = load(DEFAULT_SETTINGS).unwrap();
+        assert_eq!((s.model.as_str(), s.pick, s.pick_cap), (PLAN_MODEL, true, PICK_CAP));
+        let s = load("provider = \"claude-code\"\nmodel = \"claude-opus-5-5\"\npick = true\npick_cap = 4\n").unwrap();
+        assert_eq!((s.model.as_str(), s.pick, s.pick_cap), ("claude-opus-5-5", true, 4));
+        assert!(picks_on(&home) && s.extract, "no extract line leaves extraction on");
+        assert!(load("extract = true\n").unwrap().extract);
+        let off = load("extract = false\npick = true\n").unwrap();
+        assert_eq!((off.extract, off.pick), (false, true), "extract = false leaves picks on");
+        assert!(load("pick = false\n").unwrap().extract, "pick = false leaves extraction on");
+        assert_eq!(load("pick = true\n").unwrap().model, PLAN_MODEL, "no provider line is the Plan provider");
+        let old = load("base_url = \"https://openrouter.ai/api/v1\"\nmodel = \"anthropic/claude-sonnet-5.5\"\npick = true\n").unwrap();
+        assert_eq!((old.model.as_str(), old.pick), (PLAN_MODEL, true), "an API file from before 0.16.0 runs on the Plan provider");
+        let moved = load("provider = \"claude-code\"\nbase_url = \"https://openrouter.ai/api/v1\"\nmodel = \"claude-opus-5-5\"\n").unwrap();
+        assert_eq!(moved.model, "claude-opus-5-5", "a provider line keeps its model next to an old base_url");
         assert_eq!(
             load("provider = \"openai\"\n").err().unwrap(),
             "unknown provider openai in extract.toml"
         );
         assert!(!picks_on(&home));
+        fs::remove_file(home.join("extract.toml")).unwrap();
+        assert_eq!(Settings::load(&home).err().unwrap(), "no extract.toml");
         fs::remove_dir_all(&home).unwrap();
     }
 
@@ -1652,58 +1591,6 @@ mod tests {
                 "cannot start claude: No such file or directory (os error 2)".into()
             ))
         );
-    }
-
-    #[test]
-    fn replies_are_classified() {
-        let mut usage = Usage::default();
-        let ok = r#"{"choices": [{"finish_reason": "stop", "message": {"content": "{}"}}], "usage": {"cost": 0.01}}"#;
-        assert_eq!(classify(Some(0), &format!("{ok}\n200"), &mut usage).unwrap(), "{}");
-        assert_eq!(usage.cost, 0.01);
-        let mut usage = Usage::default();
-        let cut = r#"{"choices": [{"finish_reason": "length"}], "usage": {"completion_tokens": 500, "cost": 0.02}}"#;
-        assert_eq!(
-            classify(Some(0), &format!("{cut}\n200"), &mut usage).unwrap_err(),
-            Fail::Strike("length".into())
-        );
-        assert_eq!((usage.tokens_out, usage.cost), (500, 0.02), "a cut reply is billed too");
-        let classified = |exit: Option<i32>, stdout: &str| classify(exit, stdout, &mut Usage::default());
-        let finish = |r: &str| {
-            classified(
-                Some(0),
-                &format!("{{\"choices\": [{{\"finish_reason\": \"{r}\"}}]}}\n200"),
-            )
-        };
-        assert_eq!(
-            finish("content_filter").unwrap_err(),
-            Fail::Strike("content filter".into())
-        );
-        assert_eq!(
-            finish("error").unwrap_err(),
-            Fail::Stop("finish error".into())
-        );
-        for context in [
-            r#"{"error": {"code": 400, "metadata": {"error_type": "context_length_exceeded"}}}"#,
-            r#"{"error": {"code": "context_length_exceeded"}}"#,
-        ] {
-            assert_eq!(
-                classified(Some(0), &format!("{context}\n400")).unwrap_err(),
-                Fail::Strike("context length".into())
-            );
-        }
-        assert_eq!(
-            classified(Some(0), "{\"error\": {\"code\": \"invalid_api_key\"}}\n401").unwrap_err(),
-            Fail::Stop("http 401 invalid_api_key".into())
-        );
-        assert_eq!(
-            classified(Some(0), "{}\n400").unwrap_err(),
-            Fail::Stop("http 400".into())
-        );
-        assert_eq!(
-            classified(Some(28), "").unwrap_err(),
-            Fail::Stop("curl exit 28".into())
-        );
-        assert_eq!(quote(r#"a"b\c"#), r#"a\"b\\c"#);
     }
 
     #[test]

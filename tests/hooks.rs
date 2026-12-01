@@ -32,6 +32,7 @@ impl World {
             "[remote \"origin\"]\n\turl = git@github.com:someone/app.git\n",
         )
         .unwrap();
+        let path = Some(PathBuf::from(format!("{}:/usr/bin:/bin", root.join("bin").display())));
         World {
             home: root.join("home"),
             root,
@@ -39,7 +40,7 @@ impl World {
             entrypoint: "cli",
             plugin: None,
             poll: false,
-            path: None,
+            path,
         }
     }
 
@@ -1533,8 +1534,9 @@ fn the_stats_tool_returns_a_lock_file_error_at_once_then_the_old_rows() {
     m.close();
 }
 
-/// A stand-in for an OpenAI-compatible provider on localhost: answers each request with the next canned reply and
-/// keeps each request's headers and body.
+/// A stand-in for the model behind the Plan provider: a fake `claude` on the world's PATH forwards each call here. Each
+/// call gets the next canned reply, written in the OpenAI shape of `answer` and turned into what `claude -p` prints;
+/// each call is kept as its HTTP head and an OpenAI-shaped request: `model`, `effort`, `schema` and `messages`.
 struct Provider {
     port: u16,
     seen: Arc<Mutex<Vec<(String, Value)>>>,
@@ -1564,24 +1566,60 @@ impl Provider {
                     if line.trim().is_empty() {
                         break;
                     }
-                    let low = line.to_ascii_lowercase();
-                    if let Some(n) = low.strip_prefix("content-length:") {
+                    if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
                         len = n.trim().parse().unwrap();
-                    }
-                    if low.starts_with("expect: 100-continue") {
-                        stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").unwrap();
                     }
                     head += &line;
                 }
                 let mut body = vec![0; len];
                 reader.read_exact(&mut body).unwrap();
-                kept.lock().unwrap().push((head, serde_json::from_slice(&body).unwrap()));
+                let call: Value = serde_json::from_slice(&body).unwrap();
+                let args: Vec<String> = serde_json::from_value(call["args"].clone()).unwrap();
+                let arg = |flag: &str| args.iter().position(|a| a == flag).map(|i| args[i + 1].clone());
+                let schema = arg("--json-schema").map(|s| serde_json::from_str::<Value>(&s).unwrap());
+                kept.lock().unwrap().push((head, json!({"model": arg("--model"), "effort": arg("--effort"), "schema": schema,
+                    "messages": [{"role": "system", "content": arg("--system-prompt")}, {"role": "user", "content": call["stdin"]}]})));
                 before(i);
-                let text = reply.to_string();
-                write!(stream, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len()).unwrap();
+                let printed = Provider::printed(status, &reply, schema.is_some());
+                let text = printed.to_string();
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len()).unwrap();
             }
         });
         Provider { port, seen }
+    }
+
+    /// What `claude -p --output-format json` prints for a canned reply, and its exit code.
+    fn printed(status: u16, reply: &Value, schema: bool) -> Value {
+        let used = &reply["usage"];
+        let usage = json!({"input_tokens": used["prompt_tokens"], "output_tokens": used["completion_tokens"]});
+        let thinking = json!({"test/model": {"thinkingTokens": used["completion_tokens_details"]["reasoning_tokens"]}});
+        let content = reply["choices"][0]["message"]["content"].as_str().unwrap_or("");
+        let structured = schema.then(|| serde_json::from_str::<Value>(content).ok()).flatten();
+        if status == 200 && reply["choices"][0]["finish_reason"] == "stop" && (!schema || structured.is_some()) {
+            let out = json!({"type": "result", "is_error": false, "result": content, "structured_output": structured, "usage": usage, "modelUsage": thinking});
+            return json!({"exit": 0, "stdout": out.to_string()});
+        }
+        let reason = if reply["error"]["metadata"]["error_type"] == "context_length_exceeded" {
+            "prompt_too_long"
+        } else if status == 200 {
+            "structured_output_retry_exhausted"
+        } else {
+            "api_error"
+        };
+        let status = if status == 200 { Value::Null } else { json!(status) };
+        let out = json!({"type": "result", "is_error": true, "terminal_reason": reason, "api_error_status": status, "usage": usage});
+        json!({"exit": 1, "stdout": out.to_string()})
+    }
+
+    /// The fake `claude` in the world's bin, pointed at this stand-in.
+    fn install(&self, w: &World) {
+        let claude = w.root.join("bin/claude");
+        put(&claude, &format!("#!/usr/bin/python3\nimport json, sys, urllib.request\n\
+            sent = json.dumps({{'args': sys.argv[1:], 'stdin': sys.stdin.read()}}).encode()\n\
+            reply = json.load(urllib.request.urlopen('http://127.0.0.1:{}/', sent, timeout=60))\n\
+            sys.stdout.write(reply['stdout'])\nsys.exit(reply['exit'])\n", self.port));
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
     }
 
     fn requests(&self) -> Vec<(String, Value)> {
@@ -1641,20 +1679,13 @@ fn extraction_writes_dedupes_and_moves_the_cursor() {
         answer(json!({"facts": [], "claude_md_rules": []})),
         (400, json!({"error": {"code": 400, "message": "too long", "metadata": {"error_type": "context_length_exceeded"}}})),
     ]);
-    fs::write(home.join("extract.toml"), format!("base_url = \"http://127.0.0.1:{}/v1/\"\nmodel = \"test/model\"\n", p.port)).unwrap();
-    let key = home.join("api-key");
-    fs::write(&key, "sk-test-123\n").unwrap();
+    extraction_on(&w, &p);
 
     let edit = json!({"type": "tool_use", "id": "t1", "name": "Edit", "input": {"file_path": w.folder.join("src/export.py")}});
     w.turn("S1", &[user(&format!("Build ABC-12 so exports stop failing on empty rows; CI uses {token}")), said("Fixed src/export.py; PR #345 is open.", Some(edit))], "");
     let entry = home.join("extract/S1.json");
     assert!(entry.exists(), "capture queues the session");
 
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(&key, fs::Permissions::from_mode(0o644)).unwrap();
-    w.run(&["extract", "--job"], "");
-    assert!(fs::read_to_string(&log).unwrap().contains("\"off\":\"api-key is readable by group or others: chmod 600 it\""));
-    fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
     w.run(&["extract", "--job"], "");
     assert!(p.requests().is_empty(), "a live session is left alone until it ends or goes quiet");
 
@@ -1662,9 +1693,8 @@ fn extraction_writes_dedupes_and_moves_the_cursor() {
     let text = wait_for(&log, "\"event\":\"extract\",\"from\":0");
     let reqs = p.requests();
     assert_eq!(reqs.len(), 2);
-    assert!(reqs[0].0.starts_with("POST /v1/chat/completions ") && reqs[0].0.contains("Authorization: Bearer sk-test-123\r\n"));
     let body = &reqs[0].1;
-    assert_eq!((body["model"].as_str(), body["response_format"]["json_schema"]["strict"].as_bool()), (Some("test/model"), Some(true)));
+    assert_eq!((&body["model"], &body["effort"], &body["schema"]), (&json!("test/model"), &json!("xhigh"), &Value::Null));
     let input = body["messages"][1]["content"].as_str().unwrap();
     assert!(input.starts_with("Repository: github.com/someone/app\nSession date: 20") && input.contains("\n\nTranscript:\n[user] Build ABC-12"), "{input}");
     assert!(input.contains("[REDACTED:github-pat]") && !input.contains(&token) && input.contains("[tool] Edit ") && !input.contains("NEW TURNS"));
@@ -1689,7 +1719,7 @@ fn extraction_writes_dedupes_and_moves_the_cursor() {
         "\"action\":\"dropped\",\"address\":\"github.com/someone/app/cargo-fmt-rule\"",
         "\"secret_rules\":[\"github-pat\",\"github-pat\"]",
         "\"normalized\":1",
-        "\"cost\":0.02",
+        "\"provider\":\"plan\"",
         "\"action\":\"replace\",\"address\":\"github.com/someone/app/export-empty-rows\"",
         "\"action\":\"new\",\"address\":\"github.com/someone/app/pr-345-review\"",
         "\"rule\":\"github-pat\",\"section\":\"extract\"",
@@ -1746,10 +1776,7 @@ fn dedupe_sees_a_built_in_memory_past_the_top_five_and_past_its_start() {
             "body": "The search tool has no score gate and k defaults to 5, so weak matches fill the slots."}], "claude_md_rules": []})),
         answer(json!({"decisions": [{"fact": 0, "action": "skip", "address": "", "description": "", "body": ""}]})),
     ]);
-    fs::write(home.join("extract.toml"), format!("base_url = \"http://127.0.0.1:{}/v1\"\nmodel = \"test/model\"\n", p.port)).unwrap();
-    fs::write(home.join("api-key"), "sk-test-123\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(home.join("api-key"), fs::Permissions::from_mode(0o600)).unwrap();
+    extraction_on(&w, &p);
     w.turn("S1", &[user("Why does the search tool return weak matches for a short query?"), said("It has no gate.", None)], "");
     w.hook(&["extract"], "S1", json!({"hook_event_name": "SessionEnd"}));
     let log = wait_for(&home.join("log/monot.jsonl"), "\"event\":\"extract\",\"from\":0");
@@ -2082,11 +2109,8 @@ fn a_memory_an_earlier_run_wrote_at_its_wall_clock_time_is_not_remembered_withou
 
 /// Extraction on through the provider stand-in.
 fn extraction_on(w: &World, p: &Provider) {
-    let home = w.home.join(".monot");
-    put(&home.join("extract.toml"), &format!("base_url = \"http://127.0.0.1:{}/v1\"\nmodel = \"test/model\"\n", p.port));
-    put(&home.join("api-key"), "sk-test-123\n");
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(home.join("api-key"), fs::Permissions::from_mode(0o600)).unwrap();
+    put(&w.home.join(".monot/extract.toml"), "provider = \"claude-code\"\nmodel = \"test/model\"\n");
+    p.install(w);
 }
 
 /// A transcript line with a `timestamp` `mins` minutes ago.
@@ -2219,6 +2243,29 @@ fn the_worker_sends_nothing_after_extraction_is_turned_off() {
 }
 
 #[test]
+fn extract_false_stops_the_worker_and_leaves_picks_on() {
+    let w = World::new("extract-false");
+    w.branch("feat/x");
+    let repo = w.home.join(".monot/repos/github.com/someone/app");
+    w.memory(&repo, "walrus-header", "decision", "", "The walrus export puts the header row first", "The header row comes first.");
+    let p = Provider::start(vec![answer(json!({"ids": []}))]);
+    picks_on(&w, &p);
+    let toml = w.home.join(".monot/extract.toml");
+    fs::write(&toml, fs::read_to_string(&toml).unwrap() + "extract = false\n").unwrap();
+    queue(&w, "A", &[ago(50, user("Ship the first one")), ago(50, said("Done.", None))], json!({}));
+    w.run(&["extract", "--job"], "");
+    assert_eq!(p.requests().len(), 0, "no transcript goes out with extract = false");
+    let off = log_of(&w, "extract");
+    assert!(off.iter().any(|e| e["off"] == "extract = false in extract.toml"), "{off:?}");
+
+    transcript(&w, "S", &[]);
+    prompt(&w, "S", "p1", "what changed in the walrus export header since yesterday");
+    assert_eq!(pick_line(&w, "p1")["skip"], Value::Null);
+    assert_eq!(p.requests().len(), 1);
+    assert_eq!(p.requests()[0].1["messages"][0]["content"], PICK_SYSTEM, "the one call is the pick");
+}
+
+#[test]
 fn a_run_of_only_task_notification_turns_with_text_still_runs() {
     let w = World::new("extract-notification");
     w.branch("feat/x");
@@ -2239,12 +2286,8 @@ const PICK_SYSTEM: &str = "You pick memories for a coding assistant (Claude Code
 
 /// Picks on through the provider stand-in: extraction's settings plus `pick = true`.
 fn picks_on(w: &World, p: &Provider) {
-    let home = w.home.join(".monot");
-    fs::create_dir_all(&home).unwrap();
-    fs::write(home.join("extract.toml"), format!("base_url = \"http://127.0.0.1:{}/v1\"\nmodel = \"test/model\"\npick = true\n", p.port)).unwrap();
-    fs::write(home.join("api-key"), "sk-test-123\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(home.join("api-key"), fs::Permissions::from_mode(0o600)).unwrap();
+    put(&w.home.join(".monot/extract.toml"), "provider = \"claude-code\"\nmodel = \"test/model\"\npick = true\n");
+    p.install(w);
 }
 
 /// The prompt hook with a `prompt_id` and the session's transcript.
@@ -2307,7 +2350,7 @@ fn a_pick_that_passes_writes_its_result_for_the_tool_hook() {
     let address = "github.com/someone/app/bravo-walrus-header";
     assert_eq!(
         (&line["session"], &line["memory"], &line["skip"], &line["tokens_in"], &line["tokens_out"], &line["cost"]),
-        (&json!("S"), &json!(address), &Value::Null, &json!(1000), &json!(200), &json!(0.01)),
+        (&json!("S"), &json!(address), &Value::Null, &json!(1000), &json!(200), &json!(0.0)),
         "only the first id counts: {line}"
     );
     assert_eq!((&line["memories"], &line["listed"]), (&json!(3), &json!(3)), "{line}");
@@ -2325,11 +2368,10 @@ fn a_pick_that_passes_writes_its_result_for_the_tool_hook() {
     let reqs = p.requests();
     assert_eq!(reqs.len(), 1);
     let body = &reqs[0].1;
-    assert_eq!((&body["model"], &body["max_tokens"], &body["reasoning"]), (&json!("test/model"), &json!(500), &json!({"effort": "low"})));
+    assert_eq!((&body["model"], &body["effort"]), (&json!("test/model"), &json!("medium")));
     assert_eq!(
-        body["response_format"],
-        json!({"type": "json_schema", "json_schema": {"name": "pick", "strict": true, "schema":
-            {"type": "object", "properties": {"ids": {"type": "array", "items": {"type": "string"}}}, "required": ["ids"], "additionalProperties": false}}})
+        body["schema"],
+        json!({"type": "object", "properties": {"ids": {"type": "array", "items": {"type": "string"}}}, "required": ["ids"], "additionalProperties": false})
     );
     assert_eq!(body["messages"][0], json!({"role": "system", "content": PICK_SYSTEM}));
     let sent = body["messages"][1]["content"].as_str().unwrap();
@@ -2618,9 +2660,9 @@ fn a_prompt_makes_at_most_one_call_and_a_session_ten() {
     let repo = w.home.join(".monot/repos/github.com/someone/app");
     w.memory(&repo, "walrus-header", "decision", "", "The walrus export puts the header row first", "The header row comes first.");
     let not_json = (200, json!({"choices": [{"finish_reason": "stop", "message": {"content": "m1, I think"}}]}));
-    let cut = (200, json!({"choices": [{"finish_reason": "length", "message": {"content": ""}}],
-                           "usage": {"prompt_tokens": 900, "completion_tokens": 500, "cost": 0.02}}));
-    let mut replies = vec![(500, json!({"error": {"code": "server_error"}})), not_json, cut, answer(json!({"ids": ["m9"]}))];
+    let too_long = (400, json!({"error": {"code": 400, "metadata": {"error_type": "context_length_exceeded"}},
+                                "usage": {"prompt_tokens": 900, "completion_tokens": 0}}));
+    let mut replies = vec![(500, json!({"error": {"code": "server_error"}})), not_json, too_long, answer(json!({"ids": ["m9"]}))];
     replies.extend((0..7).map(|_| answer(json!({"ids": []}))));
     let p = Provider::start(replies);
     picks_on(&w, &p);
@@ -2631,9 +2673,9 @@ fn a_prompt_makes_at_most_one_call_and_a_session_ten() {
         let line = pick_line(&w, &id);
         assert_eq!(p.requests().len(), n, "one call for prompt {n}, never a retry: {line}");
         let want = match n {
-            1 => json!({"skip": "error", "error": "http 500 server_error", "memory": null}),
+            1 => json!({"skip": "error", "error": "claude exit 1 500 api_error", "memory": null}),
             2 => json!({"skip": "error", "error": "invalid json", "memory": null}),
-            3 => json!({"skip": "error", "error": "length", "memory": null, "tokens_in": 900, "tokens_out": 500, "cost": 0.02}),
+            3 => json!({"skip": "error", "error": "context length", "memory": null, "tokens_in": 900, "tokens_out": 0, "cost": 0.0}),
             _ => json!({"skip": null, "memory": null}),
         };
         for (k, v) in want.as_object().unwrap() {
@@ -2732,10 +2774,6 @@ fn nothing_starts_with_picks_off_or_without_a_plain_prompt_id() {
         prompt(&w, "S", &format!("off{n}"), ask);
     }
     fs::write(home.join("extract.toml"), &toml).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(home.join("api-key"), fs::Permissions::from_mode(0o644)).unwrap();
-    prompt(&w, "S", "off2", ask);
-    fs::set_permissions(home.join("api-key"), fs::Permissions::from_mode(0o600)).unwrap();
     w.hook(&["recall"], "S", json!({"prompt": ask}));
     prompt(&w, "S", "../off3", ask);
     prompt(&w, "S", "off4", "<task-notification>done</task-notification>");
@@ -3089,4 +3127,59 @@ fn a_reconcile_goes_by_the_memorys_type_and_a_replace_by_the_facts() {
     assert!(text("export-rule").ends_with(&format!("\n\n{rule}\n")), "{}", text("export-rule"));
     assert!(text("export-note").ends_with(&format!("\n\n{note}\n")), "{}", text("export-note"));
     assert!(text("export-note").contains("\n  type: gotcha\n"), "a replace stores the fact's type: {}", text("export-note"));
+}
+
+#[test]
+fn session_start_turns_extraction_on_with_the_plan_provider_and_keeps_an_existing_file() {
+    let w = World::new("default-settings");
+    w.branch("feat/x");
+    let toml = w.home.join(".monot/extract.toml");
+    w.hook(&["handoff"], "S", json!({"source": "startup"}));
+    assert_eq!(fs::read_to_string(&toml).unwrap(), "provider = \"claude-code\"\npick = true\npick_cap = 10\n");
+    let own = "provider = \"claude-code\"\nmodel = \"claude-opus-5-5\"\npick = true\n";
+    fs::write(&toml, own).unwrap();
+    w.hook(&["handoff"], "T", json!({"source": "startup"}));
+    assert_eq!(fs::read_to_string(&toml).unwrap(), own, "a user's own file is never replaced");
+}
+
+#[test]
+fn writing_the_default_file_skips_the_queued_turns_and_extracts_later_ones() {
+    let w = World::new("default-backlog");
+    w.branch("feat/x");
+    let none = || answer(json!({"facts": [], "claude_md_rules": []}));
+    let p = Provider::start(vec![none(), none()]);
+    p.install(&w);
+    let transcript = queue(&w, "A", &[ago(50, user("Ship the old one")), ago(50, said("Done.", None))], json!({}));
+    let old = fs::metadata(&transcript).unwrap().len();
+    let entry = || -> Value { serde_json::from_str(&fs::read_to_string(w.home.join(".monot/extract/A.json")).unwrap()).unwrap() };
+
+    start(&w, "S");
+    assert_eq!(entry()["cursor"], old, "the hook moves the cursor before it returns");
+    w.run(&["extract", "--job"], "");
+    worker_done(&w);
+    assert_eq!(p.requests().len(), 0, "no call for the old turns");
+
+    let more: String = [ago(40, user("Ship the new one")), ago(40, said("Shipped.", None))].iter().map(|l| format!("{l}\n")).collect();
+    fs::OpenOptions::new().append(true).open(&transcript).unwrap().write_all(more.as_bytes()).unwrap();
+    w.run(&["extract", "--job"], "");
+    assert_eq!(runs(&w, "A", 1)[0]["from"], old);
+    let reqs = p.requests();
+    assert_eq!(reqs.len(), 1);
+    let sent = reqs[0].1["messages"][1]["content"].as_str().unwrap();
+    let (context, new) = sent.split_once("\n=== NEW TURNS ===\n").expect("the old turns are context only");
+    assert!(context.contains("Ship the old one") && new.contains("Ship the new one") && !new.contains("Ship the old one"), "{sent}");
+}
+
+#[test]
+fn an_existing_extract_toml_leaves_the_queue_untouched() {
+    let w = World::new("default-existing");
+    w.branch("feat/x");
+    let p = Provider::start(vec![answer(json!({"facts": [], "claude_md_rules": []}))]);
+    extraction_on(&w, &p);
+    queue(&w, "A", &[ago(50, user("Ship the old one")), ago(50, said("Done.", None))], json!({}));
+
+    start(&w, "S");
+    assert_eq!(runs(&w, "A", 1)[0]["from"], 0, "the queued turns are still sent");
+    worker_done(&w);
+    assert_eq!(p.requests().len(), 1);
 }

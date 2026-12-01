@@ -139,7 +139,7 @@ A rule that stops Monot for a session or a prompt. It is either a session skip o
 _Avoid_: blacklist, exclusion, filter
 
 **Session skip**:
-A skip rule that turns off every hook and every write for a whole session, such as a headless session. Nothing is recorded, not even the skip.
+A skip rule that turns off every hook for a whole session, such as a headless session, so no hook writes anything, not even a record of the skip. The MCP tools still answer when Claude calls them: `remember` and `forget` change memory files, and each call is logged.
 _Avoid_: disabled session, opt-out
 
 **Prompt skip**:
@@ -199,7 +199,7 @@ Handing recalled memories to Claude as extra context.
 _Avoid_: digest, push (only when contrasting with pull)
 
 **Pick**:
-The one memory, or none, that an LLM chooses for a prompt in a background job that the prompt hook starts, off the prompt path. It reaches Claude with the result of the turn's first tool call that finds it ready, never inside a subagent, and a turn with no tool call drops it. A picked memory skips the gate. Picks are off until the user turns them on.
+The one memory, or none, that an LLM chooses for a prompt in a background job that the prompt hook starts, off the prompt path. It reaches Claude with the result of the turn's first tool call that finds it ready, never inside a subagent, and a turn with no tool call drops it. A picked memory skips the gate. Picks are on only when `extract.toml` holds `pick = true`. The file that Monot writes holds that line, so a new install has picks on, and `pick = false` turns them off.
 _Avoid_: prefetch, rerank, suggestion (that is a line for CLAUDE.md)
 
 **Session ledger**:
@@ -225,15 +225,11 @@ The part of dedupe that rewrites each other memory of the repo that a new fact m
 _Avoid_: strike (that is a failed extraction run), update, sync
 
 **Provider**:
-The LLM service that extraction and picks send session text to, chosen by the user. Monot has no default provider; with none set, extraction and picks are off.
+The LLM service that extraction and picks send session text to. Monot has one, the Plan provider: SessionStart writes `provider = "claude-code"` to `extract.toml` when the file is missing, and never replaces a file that exists.
 _Avoid_: vendor, backend, model (one provider serves many models)
 
-**API provider**:
-A provider that Monot reaches at an OpenAI-style endpoint with a key that the user stores in the home. OpenRouter is one.
-_Avoid_: curl provider, HTTP provider, OpenRouter (that is one API provider)
-
 **Plan provider**:
-The provider reached through the user's own Claude Code program and the user's Claude plan (a Pro, Max or Ultra subscription), so the home stores no key.
+The provider reached through the user's own `claude` program and the account it is logged in to, usually a Claude plan, so the home stores no key.
 _Avoid_: Claude Code provider (Anthropic does not permit "Claude Code" as a name), claude -p provider, subscription provider, local provider
 
 **Quiet**:
@@ -241,7 +237,7 @@ A session whose transcript's last line with a timestamp is at least 30 minutes o
 _Avoid_: idle, finished, stale
 
 **Cursor**:
-How far extraction has read a session's transcript. The next run sends the whole session again, with the part before the cursor marked as context, and asks only for facts from the turns past it.
+How far extraction has read a session's transcript. Writing the default settings file moves it to the end of each queued transcript, so those turns count as read. The next run sends the whole session again, with the part before the cursor marked as context, and asks only for facts from the turns past it.
 _Avoid_: offset, checkpoint, watermark
 
 **Strike**:

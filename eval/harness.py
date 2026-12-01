@@ -14,7 +14,7 @@ Reads Claude Code transcripts under ~/.claude/projects and writes only under ~/.
 {"id", "session", "at"} line per spec Appendix A prompt, `at` being the prompt line's timestamp.
 The report replays every session through the monot binary (default: target/release/monot) in a
 scratch world, then every frozen case for level 2, labeled by Jev through judge.py; without a binary it prints the
-baseline alone. `--picks` also runs the pick job with the provider of extract.toml, about $1.60 a run.
+baseline alone. `--picks` also runs the pick job with the extract.toml settings, through the Plan provider.
 A case set (ticket 06) is every searched real prompt of the live recall log in a window, each with frozen copies of
 what its replay reads; FOLDER is under ~/.monot/eval/ and SINCE and UNTIL are ISO times.
 A replay case (spec 3.12) runs N times, each on a fresh scratch home, and prints each pass question's share of runs;
@@ -58,7 +58,7 @@ EDITS = {"Edit", "Write", "NotebookEdit", "MultiEdit"}
 GIT_COMMIT = re.compile(r"\bgit(?:\s+-C\s+\S+)?\s+commit\b")
 IDENT = re.compile(r"\b[A-Z]{2,5}-\d{2,5}\b|#\d{2,6}\b|/pull/\d+|\b[\w.-]+/[\w./-]+|`[^`\s]{3,}`|\b[0-9a-f]{7,40}\b|https?://\S+")
 GOAL = 0.67
-PICK_WAIT = 310  # the binary gives one pick call up to 300 s, through curl or the Plan provider
+PICK_WAIT = 310  # the binary gives one pick call up to 300 s, through the Plan provider
 PICK_CAP = 10  # src/extract.rs PICK_CAP: the pick cap of an extract.toml with no pick_cap line
 # Spec Appendix A, rows 0 to 13, in the order of appendix-a.jsonl (A00 to A13).
 HAND = ["useful", "useful", "useful", "partly", "partly", "useful", "noise", "noise", "useful", "partly", "noise",
@@ -412,7 +412,7 @@ def replay(binary, sessions, snapshot=(), picks=False):
     env = dict(HOME=home, MONOT_HOME=os.path.join(home, ".monot"), CLAUDE_CODE_ENTRYPOINT="cli",
                PATH="/usr/bin:/bin")
     if picks:
-        pick_home(env["MONOT_HOME"], 'base_url = "http://127.0.0.1:9"\nmodel = "made-up"\n', "made-up-key")
+        pick_home(env["MONOT_HOME"], 'provider = "claude-code"\nmodel = "made-up"\n')
     known, worlds, state = {}, {}, {}
     for s in sessions:
         known[s["repo"]] = known.get(s["repo"]) or identity(s["cwd"])[1]
@@ -825,16 +825,13 @@ def mains_of(cases):
     return out
 
 
-def pick_home(orhome, toml, key):
-    """Picks on in a scratch home: `toml` as extract.toml with its `pick` line set to true, `key` as a mode 600
-    api-key unless it is None."""
+def pick_home(orhome, toml):
+    """Picks on in a scratch home: `toml` as extract.toml with `pick` set to true and no `extract` line, so a user
+    who turned extraction off still replays it."""
     os.makedirs(orhome, exist_ok=True)
-    lines = [l for l in toml.splitlines() if l.partition("=")[0].strip() != "pick"]
+    lines = [l for l in toml.splitlines() if l.partition("=")[0].strip() not in ("pick", "extract")]
     with open(os.path.join(orhome, "extract.toml"), "w") as fh:
         fh.write("\n".join(lines + ["pick = true"]) + "\n")
-    if key is not None:
-        with os.fdopen(os.open(os.path.join(orhome, "api-key"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as fh:
-            fh.write(key)
 
 
 def toml_value(toml, key):
@@ -844,8 +841,8 @@ def toml_value(toml, key):
 
 
 def names_plan_provider(toml):
-    """Whether `toml` names the Plan provider."""
-    return toml_value(toml, "provider") == "claude-code"
+    """Whether `toml` runs on the Plan provider, as `Settings::load` reads it: no provider line, or "claude-code"."""
+    return toml_value(toml, "provider") in (None, "claude-code")
 
 
 def pick_cap(toml):
@@ -857,7 +854,7 @@ def pick_cap(toml):
 def plan_env(env, provider):
     """A case home's `env` with what the Plan provider's `claude` needs when `provider` names it: the real Keychains
     linked into the scratch HOME, USER, and the folder of `claude` on the harness's own PATH first on PATH."""
-    if not provider or not names_plan_provider(provider[0]):
+    if provider is None or not names_plan_provider(provider):
         return env
     claude = shutil.which("claude")
     if not claude:
@@ -870,18 +867,13 @@ def plan_env(env, provider):
 
 
 def real_provider():
-    """The user's extract.toml text and api-key, for the case homes of a `--picks` run (spec 5.2); no key (None) for
-    the Plan provider."""
+    """The user's extract.toml text, for the case homes of a `--picks` run (spec 5.2)."""
     orhome = os.path.dirname(EVAL)
     try:
         with open(os.path.join(orhome, "extract.toml")) as toml:
-            text = toml.read()
-        if names_plan_provider(text):
-            return text, None
-        with open(os.path.join(orhome, "api-key")) as key:
-            return text, key.read()
+            return toml.read()
     except OSError:
-        sys.exit("--picks needs extract.toml and api-key in %s" % orhome)
+        sys.exit("--picks needs extract.toml in %s" % orhome)
 
 
 def transcript_before(c, dst):
@@ -911,8 +903,8 @@ def replay_cases(binary, cases, mains, provider=None, frozen=None):
     """Ticket 16: each case through `monot recall` in its own stand-in world: a folder whose `.git` holds the
     case's origin and branch, the case's worktree (else the repo's main checkout) linked in so the path check sees
     today's tree, and a scratch home with the case's memories (memories_at) where the binary looks for them. Returns
-    one result per case: candidates, injections, drops, timing. `provider`, the extract.toml text and api-key (None for
-    the Plan provider), turns picks on (spec 5.2).
+    one result per case: candidates, injections, drops, timing. `provider`, the extract.toml text, turns picks on
+    (spec 5.2).
     `frozen`, a case set's folder (freeze_set), replays from its copies: the memories, the session's ledger and pick
     calls, the transcript and the named documents."""
     tmp = scratch()
@@ -962,8 +954,8 @@ def replay_cases(binary, cases, mains, provider=None, frozen=None):
                     else:
                         place(home if kind == "home" else folder, typed[2:] if kind == "home" else typed,
                               os.path.join(frozen, "blobs", h))
-            if provider:
-                pick_home(env["MONOT_HOME"], *provider)
+            if provider is not None:
+                pick_home(env["MONOT_HOME"], provider)
                 ask.update(prompt_id=c["id"], transcript_path=os.path.join(tmp, "t%d.jsonl" % i))
                 if frozen:
                     copy_turns(dict(path=os.path.join(frozen, c["transcript"])), dict(copy=ask["transcript_path"], pos=0, done=0),
@@ -990,7 +982,7 @@ def replay_cases(binary, cases, mains, provider=None, frozen=None):
                 injected=[fix(a) for a in recall.get("injected", [])], dropped=recall.get("dropped", {}),
                 errors=[e.get("error", "")[:60] for e in events if e.get("event") == "error"], memories=memories,
                 drift=drift))
-            if provider and not results[-1]["skipped"] and c.get("state", {}).get("picks", 0) < pick_cap(provider[0]):
+            if provider is not None and not results[-1]["skipped"] and c.get("state", {}).get("picks", 0) < pick_cap(provider):
                 line = wait_pick(log, c["session"])
                 try:
                     with open(os.path.join(env["MONOT_HOME"], "picks", c["session"], c["id"] + ".json")) as fh:
@@ -2066,8 +2058,8 @@ def replay_case(folder, runs=None, binary=BINARY, says=None, dedupe_fn=None):
                 entry.update(transcript=os.path.join(project, os.path.basename(entry["transcript"])), main=work)
                 with open(path, "w") as fh:
                     json.dump(entry, fh)
-            if provider:
-                pick_home(orhome, *provider)
+            if provider is not None:
+                pick_home(orhome, provider)
             env = plan_env(dict(HOME=home, MONOT_HOME=orhome, CLAUDE_CODE_ENTRYPOINT="cli", CLAUDE_PROJECT_DIR=work,
                                 PATH="/usr/bin:/bin", MONOT_POLL="0"), provider)
             for step in c["steps"]:
@@ -2426,7 +2418,7 @@ def xr_run(run, binary, folder, labels, plan, remembered, renamed, start, label_
     with open(tracked_path) as fh:
         tracked = {k: tuple(v) for k, v in json.load(fh).items()}
     provider = real_provider()
-    pick_home(orhome, *provider)
+    pick_home(orhome, provider)
     env = plan_env(dict(HOME=home, MONOT_HOME=orhome, MONOT_POLL="0", PATH="/usr/bin:/bin"), provider)
     job = lambda: subprocess.run([binary, "extract", "--job"], env=env, capture_output=True)
     mains = {s["main"] for s in plan if s["main"]}

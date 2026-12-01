@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Configuration · Monot docs</title>
+<meta name="description" content="This page shows the default extract.toml and every key that Monot reads, then explains extraction and picks.">
+<link rel="canonical" href="https://monot.dev/docs/configuration.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Monot">
+<meta property="og:title" content="Configuration · Monot docs">
+<meta property="og:description" content="This page shows the default extract.toml and every key that Monot reads, then explains extraction and picks.">
+<meta property="og:url" content="https://monot.dev/docs/configuration.html">
+<meta property="og:image" content="https://monot.dev/assets/og/docs-configuration.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The Monot docs page Configuration: extract.toml: extraction and picks.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Configuration · Monot docs">
+<meta name="twitter:description" content="This page shows the default extract.toml and every key that Monot reads, then explains extraction and picks.">
+<meta name="twitter:image" content="https://monot.dev/assets/og/docs-configuration.png">
+<meta name="theme-color" content="#1f1e1c">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Azeret+Mono:wght@400;500;600&amp;display=swap">
+<link rel="stylesheet" href="../style.css">
+<script src="../site.js" defer></script>
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-XY8P7ZVPV5"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+  gtag('config', 'G-XY8P7ZVPV5');
+</script>
+</head>
+<body class="docs">
+<a class="skip" href="#main">skip to content</a>
+<header class="nav"><div class="wrap">
+  <a class="brand" href="../index.html"><img src="../assets/monot-symbol.svg" alt="" width="26" height="26">monot</a>
+  <span class="nav-cc">for <span class="cc-badge"><img src="../assets/claude-code-logo.svg" alt="Claude Code" width="80" height="11"></span></span>
+  <nav class="nav-links" aria-label="main">
+    <a href="../docs/index.html" aria-current="page">docs</a>
+    <a href="../index.html#how">how it works</a>
+    <a class="nav-sponsor" href="https://github.com/sponsors/rajnandan1">sponsor <span aria-hidden="true">♥︎</span></a>
+    <a href="https://github.com/rajnandan1/monot">github ↗<span class="stars" data-stars></span></a>
+  </nav>
+  <a class="btn btn-cta" href="../docs/install.html">install</a>
+</div></header>
+<div class="docs-grid">
+  <nav class="side" aria-label="docs"><div class="side-group"><p># start</p><a href="index.html">introduction</a><a href="install.html">install</a></div><div class="side-group"><p># how it works</p><a href="handoff-records.html">handoff records</a><a href="recall.html">recalled memories</a><a href="mcp-tools.html">mcp tools</a><a href="extraction-and-picks.html">extraction and picks</a></div><div class="side-group"><p># configure</p><a href="configuration.html" aria-current="page">configuration</a></div><div class="side-group"><p># more</p><a href="reference.html">reference</a></div></nav>
+  <main class="doc" id="main">
+    <details class="side-mobile"><summary>docs menu · configuration</summary><nav class="side" aria-label="docs"><div class="side-group"><p># start</p><a href="index.html">introduction</a><a href="install.html">install</a></div><div class="side-group"><p># how it works</p><a href="handoff-records.html">handoff records</a><a href="recall.html">recalled memories</a><a href="mcp-tools.html">mcp tools</a><a href="extraction-and-picks.html">extraction and picks</a></div><div class="side-group"><p># configure</p><a href="configuration.html" aria-current="page">configuration</a></div><div class="side-group"><p># more</p><a href="reference.html">reference</a></div></nav></details>
+    <article>
+      <p class="eyebrow"># configure</p>
+      <h1 id="configuration">Configuration</h1>
+      <p class="doc-lede">This page shows the default extract.toml and every key that Monot reads, then explains extraction and picks.</p>
+<p>Monot reads its settings from <code>~/.monot/extract.toml</code>. The settings control <a href="#extraction">extraction</a>, the background worker that writes facts after a session ends, and <a href="#picks">picks</a>, one extra memory that an LLM chooses for each prompt. The provider is the program that Monot sends its model calls through. The only provider is <code>claude-code</code>: your own <code>claude</code> program. When a session starts and <code>~/.monot/extract.toml</code> does not exist, Monot writes the file with the three lines below. With this file, extraction and picks are both on. No line in it turns extraction on: extraction is on because the file has no <code>extract = false</code> line.</p>
+<div class="code" data-copy-root><div class="code-bar"><span>[ toml ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code><span class="k">provider</span> = <span class="s">"claude-code"</span>
+<span class="k">pick</span> = true
+<span class="k">pick_cap</span> = 10</code></pre></div>
+<h2 id="every-key">Every key</h2>
+<p>Monot never replaces a file that exists, so you can edit it. The file below sets every key that Monot reads, each with an example value:</p>
+<div class="code" data-copy-root><div class="code-bar"><span>[ toml ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code><span class="c"># The provider is your own claude program. It is the only provider.</span>
+<span class="k">provider</span> = <span class="s">"claude-code"</span>
+<span class="c"># A model ID that claude --model accepts. Without this line, Monot uses claude-sonnet-5-5.</span>
+<span class="k">model</span> = <span class="s">"claude-opus-5-5"</span>
+<span class="c"># Extraction is on with or without this line. Change true to false to turn extraction off.</span>
+<span class="k">extract</span> = true
+<span class="c"># Turns picks on. The file that Monot writes has this line. In a file with no pick line, picks are off.</span>
+<span class="k">pick</span> = true
+<span class="c"># The most pick calls in one context window. Without this line, the limit is 10.</span>
+<span class="k">pick_cap</span> = 10</code></pre></div>
+<p>A context window, which the <code>pick_cap</code> comment names, is all the text that Claude sees at one time. Put each comment on a line of its own, with <code>#</code> as the first character. Monot does not read a comment at the end of a line as a comment. For example, Monot reads <code>pick = true  # on</code> as a value other than <code>true</code>, so picks stay off. It reads <code>extract = false  # off</code> as a value other than <code>false</code>, so extraction stays on.</p>
+<p>You can turn off each feature that calls a model, or Monot's hooks:</p>
+<ul><li>To turn extraction off for good, add the line <code>extract = false</code> to <code>~/.monot/extract.toml</code>. Picks keep their own setting. Do not delete the file: Monot writes it again, with extraction on, when the next session starts, and it then skips the sessions that wait for extraction. While extraction is off, Monot still adds each session to the list of sessions that wait for extraction. To turn extraction on again, remove that line or change it to <code>extract = true</code>. The worker then also extracts the sessions that joined the list while extraction was off, if Claude Code still has their transcripts. Each of them costs the same <code>claude -p</code> calls as any other session.</li><li>To turn picks off, set <code>pick = false</code> in the same file. Extraction keeps its own setting.</li><li>To turn Monot's hooks off for one session, start Claude with <code>MONOT=0 claude</code>. <a href="reference.html#disable-or-remove-monot">Disable or remove Monot</a> says what still works.</li></ul>
+<h2 id="extraction">Extraction</h2>
+<p>Extraction writes the facts that a later session would still need. A background worker reads each finished session and sends it to Claude through your own <code>claude</code> program. So Anthropic sees your session text. Extraction needs no API key. It needs the <code>claude</code> program on your <code>PATH</code>, logged in. If your <code>claude</code> program is logged in with a Claude plan, the calls count against the usage limits of your plan and cost nothing extra. If it is logged in with an Anthropic Console account, the calls are billed as API usage. Claude's answer never waits for the worker.</p>
+<p>Extraction is on by default and needs no setup. Monot writes <code>extract.toml</code> when it is missing, and extraction runs unless the file holds the line <code>extract = false</code>. To turn extraction off, add that line. To use another model, add a line such as <code>model = "claude-opus-5-5"</code>, with a model ID that <code>claude --model</code> accepts. Without a <code>model</code> line, Monot uses <code>claude-sonnet-5-5</code>. The <a href="#picks">Picks</a> section says how to turn picks off.</p>
+<p>If your <code>extract.toml</code> has a <code>base_url</code> line and no <code>provider</code> line, it is a file from before version 0.16.0, when <code>base_url</code> named a model API. Monot keeps the file but ignores <code>base_url</code>: extraction and picks send your text through your <code>claude</code> program to Anthropic, not to that API. Monot also ignores the file's <code>model</code> line, because that model ID is the API's, and uses <code>claude-sonnet-5-5</code>. To choose a model there, add the line <code>provider = "claude-code"</code>, or delete the <code>base_url</code> line.</p>
+<p>When Monot writes <code>extract.toml</code>, it marks the sessions that already wait for extraction as read, so a session that ended before then is not sent. If such a session continues later, the worker sends its earlier turns as context and asks for facts only from the new turns. If Monot cannot mark every waiting session, it does not write the file, and the next session start tries again. The sessions that it already marked stay marked.</p>
+<p>Monot marks sessions as read only when it writes a missing <code>extract.toml</code>. While your file holds <code>extract = false</code>, Monot still adds each session in a git repo to the list of sessions that wait for extraction, one file per session in <code>~/.monot/extract/</code>. When you delete that line, the worker sends those sessions too.</p>
+<h3 id="how-the-calls-run">How the calls run</h3>
+<p>Each time the worker reads a session, it makes up to two calls to the model. The first call writes the facts. The second call compares them with your stored memories, so that one fact is not stored twice. Monot skips the second call when there is nothing to compare: there is no new fact, or no stored memory to compare a fact with. When the reply to a call is not in the form that Monot asked for, Monot sends that call once more. So one read makes at most 4 calls in all. For each call:</p>
+<ul><li>Each call runs <code>claude -p</code> with no tools and no settings files, and Claude Code saves no transcript of the call.</li><li>Monot removes <code>ANTHROPIC_API_KEY</code>, <code>ANTHROPIC_AUTH_TOKEN</code> and the cloud provider variables, such as <code>CLAUDE_CODE_USE_BEDROCK</code>, from each call. If one of them were set, it would win over the login of your <code>claude</code> program.</li><li>Monot stops a call that runs longer than 5 minutes. The session then gets a strike, a failed try that Monot counts, and the worker logs a line whose <code>strike</code> field is <code>deadline</code>. A later run of the worker tries the session again. A second reply in the wrong form also gives the session a strike. After 3 strikes in a row, Monot marks the session as failed and does not read it again.</li></ul>
+<p>A successful run that calls the model logs its tokens to <code>~/.monot/log/monot.jsonl</code>. The <code>cost</code> field is 0 for every call, because Monot gets no price for these calls. It is 0 also when your login is an Anthropic Console account, which is billed. So the log does not show what your account is billed.</p>
+<h3 id="check-extraction">Check extraction</h3>
+<p>The worker reads a session only once the session ends, or once its transcript has had no new line for 30 minutes. These steps show one run:</p>
+<ol><li>Start a new Claude Code session in a git repo.</li><li>Send one prompt and wait for the answer.</li><li>End the session.</li><li>In <code>~/.monot/log/monot.jsonl</code>, find the newest line whose <code>event</code> field is <code>extract</code>. It appears when the run ends, and it is about your session when no other session waits for extraction. A successful run has a <code>to</code> field on this line: how many bytes of the session's transcript the worker has read. A line with a <code>strike</code> or <code>stop</code> field says why a run failed, for example because <code>claude</code> is not logged in. A line with an <code>off</code> field says why extraction is off, and it names no session.</li></ol>
+<h3 id="how-the-worker-runs">How the worker runs</h3>
+<p>The worker starts each time a session starts or ends, and after each turn. It takes each session that ended, or that is quiet. Quiet means that the last line of the session's transcript is 30 minutes old or older, by the line's <code>timestamp</code>. While a session has turns that the worker did not read, the worker checks again each minute. When no such turns are left, the worker stops. The worker reads only the turns that it did not read before. It sends the earlier turns too, but only as context. Only one worker runs at a time.</p>
+<p>The worker sends a short form of the session. The short form holds your prompts, Claude's text, and one line per tool call. A tool line keeps the first 200 characters of the call. An MCP call with a text body, such as a comment, keeps the first 1,000 characters of the body. The short form also holds Claude's text and tool calls after a task notification. A task notification is the message that Claude Code sends to itself when background work finishes. The text and tool calls go under a line that holds none of the notification's own text. The short form holds no tool output, and it leaves out calls to Monot's own tools, <code>recall</code>, <code>remember</code>, <code>forget</code> and <code>stats</code>. Monot replaces each secret in it with <code>[REDACTED:&lt;rule-id&gt;]</code> first.</p>
+<h3 id="dedupe">Dedupe</h3>
+<p>The second call to the model stops duplicate facts and fixes old ones. This step is dedupe. Dedupe compares each new fact with the 10 most similar memories. It also adds up to 10 more memories that name the same ticket ID, PR number or path as the fact. It also adds each memory that the session received, so a session can correct a memory that it used even when no fact looks like that memory. A state fact past its expiry date is never on the list. The model sees when the last new turn of the session ended, and when each memory last changed. A memory that changed later is newer than the fact, and the newer text wins. Then the model picks one of three actions for the fact:</p>
+<ul><li><code>new</code> writes the fact as a new memory.</li><li><code>skip</code> drops the fact as a repeat, and names the memory that already states it.</li><li><code>replace</code> rewrites an old fact in its own file, with a merged text.</li></ul>
+<p>The model can also give a fourth action, <code>reconcile</code>, for each other memory that the fact makes out of date. For example, a memory says that a ticket is open, and the new fact says that it is closed. <code>reconcile</code> rewrites only the out-of-date part of that memory, and the memory keeps its type. A fact that you stored with <code>remember</code> reconciles other memories at the next run of the session.</p>
+<p>Monot keeps the old text of each <code>replace</code> and <code>reconcile</code> in <code>replaced/</code>. To undo a wrong rewrite, copy that file back by hand. The <code>dedupe</code> line in the log names the file. Dedupe never changes a built-in memory or a global memory.</p>
+<h3 id="standing-rules">Standing rules</h3>
+<p>Sometimes the model finds a standing rule: a rule for every session in the repo, such as a coding standard. Extraction writes such rules to <code class="long">~/.monot/repos/&lt;host&gt;/&lt;owner&gt;/&lt;repo&gt;/claude-md-suggestions.md</code>. You copy the rules that you want into CLAUDE.md by hand. Monot never recalls that file.</p>
+<h2 id="picks">Picks</h2>
+<p>A pick is the one memory, or none, that an LLM (a large language model, such as Claude) chooses for your prompt. The LLM also reads the session so far, so a pick can find a memory that the words of the prompt do not match. Picks send your session text, and the text of a document that your prompt names, through the same <code>claude</code> program as extraction. So Anthropic sees that text. The file that Monot writes contains <code>pick = true</code>, and picks are on only when that line is there. Each pick is one more <code>claude -p</code> call per prompt, on the same plan or account as extraction. It runs in the background, and it counts against the usage limits of your Claude plan, or is billed as API usage with an Anthropic Console login. A context window makes at most <code>pick_cap</code> pick calls.</p>
+<h3 id="what-a-pick-sends">What a pick sends</h3>
+<p>The prompt hook is the hook that Claude Code runs when you send a prompt. On each prompt that recall does not skip, and on a short prompt that recall skips, the prompt hook starts a background job. A short prompt such as <code>yes</code> or <code>merge it</code> gets a pick because the LLM reads the session. The job sends one request to the provider. The request holds four parts:</p>
+<ul><li>The memories that recall searches for this repo, one line each, with its name and its description. The list leaves out each memory that this context window already got. The context window is all the text that Claude sees at one time. When there are 50 memories or fewer, the request holds all of them. When there are more, it holds the 50 that best match the words of your prompt and of the newest turn.</li><li>The text of each document that your prompt names, when the prompt has 10 words or fewer besides the paths: a <code>.md</code>, <code>.txt</code>, <code>.rst</code>, <code>.org</code> or <code>.adoc</code> file of 256 KB or less. Monot replaces each secret in it with <code>[REDACTED:&lt;rule-id&gt;]</code> first. Then it cuts the texts to 8,000 characters in total.</li><li>The short form of the session, newest turn first: your prompts, Claude's text, and one line per tool call, with no tool output. It is the short form that extraction sends, without task notifications, and every tool line keeps only the first 200 characters. Monot replaces each secret in it with <code>[REDACTED:&lt;rule-id&gt;]</code> first.</li><li>Your prompt.</li></ul>
+<p>The request holds at most 32,000 characters. Monot cuts the oldest turns first. If the memory list and the prompt alone are too long, Monot sends nothing. The documents get only the room that the memory list and the prompt leave.</p>
+<h3 id="when-claude-gets-the-pick">When Claude gets the pick</h3>
+<p>The prompt hook does not wait for the job. Claude starts its answer while the job runs. So the call to the provider never delays the start of Claude's answer.</p>
+<p>The plugin also has a tool hook. Claude Code runs it after each tool call that Claude makes. A pick reaches Claude during the answer to your prompt, with the result of the first tool call that finds the pick ready. Monot drops the pick when the answer makes no tool call after the pick is ready, or when the answer ends before the pick is ready. Monot never gives a pick to a subagent, which is a helper agent that Claude starts for one part of the work.</p>
+<p>A picked memory skips the gate. Monot still drops a pick in each case where it does not inject a memory, as listed in <a href="recall.html">Recalled memories</a>. It also drops a pick that is an echo of the prompt.</p>
+<h3 id="limits">Limits</h3>
+<p>Each pick makes at most one call to the model. A context window makes at most 10 calls. A compaction starts a new count. In a compaction, Claude Code replaces the earlier part of the conversation with a summary. To change the limit, add a line such as <code>pick_cap = 20</code> to <code>~/.monot/extract.toml</code>.</p>
+<h3 id="turn-picks-on-or-off">Turn picks on or off</h3>
+<p>Picks need Claude Code 2.1.196 or later. On an older version, the prompt hook starts no job, so nothing is sent and nothing is spent.</p>
+<p>Picks use the provider and the model of extraction. To turn picks on when your <code>~/.monot/extract.toml</code> has no <code>pick = true</code> line, add that line, as in this file:</p>
+<div class="code" data-copy-root><div class="code-bar"><span>[ toml ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code><span class="k">provider</span> = <span class="s">"claude-code"</span>
+<span class="k">pick</span> = true</code></pre></div>
+<p>To turn picks off, remove the line or change it to <code>pick = false</code>. To turn Monot's hooks off for one session, start Claude with <code>MONOT=0 claude</code>.</p>
+<h3 id="logs">Logs</h3>
+<p>Monot logs each pick to <code>~/.monot/log/monot.jsonl</code>:</p>
+<ul><li>A <code>pick</code> line holds the tokens of the call, the picked memory, and a <code>cost</code> field that is always 0, so it does not show what your account is billed. It also holds two counts: <code>memories</code> is the number of memories that recall searches for this repo, and <code>listed</code> is the number that went into the request. <code>named_docs</code>, <code>named_chars</code> and <code>named_sent</code> show how many documents the job read, and their characters before and after the cut. If Monot made no call or dropped the pick, the line also gives the reason.</li><li>A <code>deliver</code> line shows that a pick reached Claude.</li><li>A <code>pick_drop</code> line shows that a pick did not reach Claude. Its <code>reason</code> field holds one of three values:
+<ul><li><code>no_tool_call</code>: the pick was ready, but the answer ended with no tool call after that.</li><li><code>late</code>: the answer ended while the background job was still at work.</li><li><code>ledger</code>: this context window already got the memory.</li></ul></li></ul>
+    </article>
+    <nav class="pager" aria-label="previous and next"><a class="prev" href="extraction-and-picks.html"><span>← previous</span>Extraction and picks</a><a class="next" href="reference.html"><span>next →</span>Reference</a></nav>
+  </main>
+  <aside class="toc" aria-label="on this page"><p>on this page</p><a href="#every-key">Every key</a><a href="#extraction">Extraction</a><a href="#picks">Picks</a></aside>
+</div>
+<footer class="foot"><div class="wrap">
+  <div class="foot-name"><img src="../assets/monot-symbol.svg" alt="" width="22" height="22"><span>monot is Assamese for “remember”. MIT license.</span></div>
+  <nav aria-label="footer">
+    <a href="../docs/index.html">docs</a>
+    <a href="../docs/install.html">install</a>
+    <a href="../docs/reference.html">reference</a>
+    <a href="https://github.com/rajnandan1/monot">github</a>
+    <a href="https://github.com/rajnandan1/monot/releases">releases</a>
+    <a href="https://github.com/sponsors/rajnandan1">sponsor <span aria-hidden="true">♥︎</span></a>
+  </nav>
+  <p class="foot-tm">Claude and Claude Code are trademarks of Anthropic. Monot is not affiliated with or endorsed by Anthropic.</p>
+</div></footer>
+<div id="live" class="sr-only" aria-live="polite"></div>
+</body>
+</html>

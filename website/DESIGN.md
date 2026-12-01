@@ -1,282 +1,149 @@
 ---
 version: "alpha"
-name: "Fambly"
-description: "Warm-white paper, flat sticker mascots, beige 12px panels, black pill buttons, drawn phones and colour-coded tick lists."
+name: "Monot"
+description: "Lowercase mono on dark graphite graph paper: hairline figure frames, dotted grids, square buttons, a light orange as ink and one apricot call to action."
+scheme: "dark"
 colors:
-  primary: "#171717"
-  on-primary: "#ffffff"
-  surface: "#ffffff"
-  surface-container: "#fbfaf9"
-  on-surface: "#121212"
-  on-surface-variant: "#848281"
-  outline: "#efedea"
-  heading: "#343433"
-  body: "#474645"
-  pill: "#f6f4ef"
-  pill-hover: "#eae6dd"
-  stone: "#f2ebe0"
-  blue: "#3784f4"
-  app-blue: "#018dff"
-  sky: "#62bfff"
-  green: "#34c759"
-  orange: "#ff5310"
-  gold: "#ca9230"
-  yellow: "#ffbe4c"
-  pink: "#f966ac"
-  purple: "#9553f9"
-  red: "#ff3d17"
+  primary: "#fb923c"
+  on-primary: "#1f1e1c"
+  brand: "#c2410c"
+  surface: "#1f1e1c"
+  surface-container: "#2a2927"
+  on-surface: "#f8f7f4"
+  on-surface-variant: "#bfbdbb"
+  fg-dim: "#878683"
+  cta: "#fdba74"
+  cta-hover: "#fb923c"
+  key: "#fff7ed"
+  night: "#1f1e1c"
+  ok: "#86b386"
 typography:
   headline-display:
-    fontFamily: "Plus Jakarta Sans"
-    fontSize: 68px
+    fontFamily: "Azeret Mono"
+    fontSize: 56px
     fontWeight: 500
-    lineHeight: 1.1
-    letterSpacing: -0.045em
+    lineHeight: 1.05
+    letterSpacing: -2px
   headline-lg:
-    fontFamily: "Plus Jakarta Sans"
-    fontSize: 44px
+    fontFamily: "Azeret Mono"
+    fontSize: 34px
     fontWeight: 500
-    lineHeight: 48px
-    letterSpacing: -0.045em
+    lineHeight: 1.25
+    letterSpacing: -1.5px
   body-md:
-    fontFamily: "Inter"
-    fontSize: 17px
+    fontFamily: "Azeret Mono"
+    fontSize: 13px
+    fontWeight: 500
+    lineHeight: 1.65
+  body-docs:
+    fontFamily: "Azeret Mono"
+    fontSize: 14px
     fontWeight: 400
-    lineHeight: 26px
-    letterSpacing: -0.01em
+    lineHeight: 1.75
   label-md:
-    fontFamily: "Inter"
-    fontSize: 15px
+    fontFamily: "Azeret Mono"
+    fontSize: 12px
     fontWeight: 600
-    letterSpacing: -0.01em
 rounded:
-  sm: 6px
-  md: 12px
-  lg: 12px
-  full: 32px
+  none: 0px
 spacing:
   unit: 4px
-  section: 96px
-  max-width: 1024px
+  section: 72px
+  max-width: 1180px
 ---
 
-# Fambly
+# Monot
 
-> A friendly phone money app on warm-white paper: flat sticker mascots flank a centred headline, everything else lives in beige 12px panels next to drawn phones.
+> An engineering notebook for a memory plugin: lowercase monospace on dark graphite graph paper, every product visual drawn as a numbered figure in a hairline frame, a light orange as the one ink colour, and one apricot install button.
 
-Source: https://flavors.design/f/fambly
+Monot is a Claude Code plugin that gives a new session the state of the last session on the same branch, plus a few matching memories.
 
-## Overview
+Terms used below: the *hero* is the first screen of the landing page; the *install band* is the full-width orange section near the end; the *column rules* are the six faint vertical lines at sixths of the 1180px column (a *k/6 rule* is the line k sixths of the way across from the column's left edge: the *middle rule* is the 3/6 rule, and the *4/6 rule* is one sixth to its right); the *feature rail* is the tab list in "how it works"; a *numbered figure* is a framed product picture labelled `fig. N`; the *primary button* is the light "read the docs" button and the *install button* is the apricot "install" button in the nav.
 
-The consumer-crypto wallet that decided money should feel like a sticker book.
-White page, a 1024px column, and a hero whose headline sits between two big
-clusters of soft clay-rendered mascots on pure white (a blue flower-blob with
-a square face, a sleepy green bean, a red cloud, gold coins, a heart, a pink
-piggy bank), shipped as real images, not vector art. Below that
-the page turns calm and product-page quiet: beige `#fbfaf9` panels at 12px radius
-holding drawn phones and UI fragments, 44px tight headlines, and small
-colour-coded eyebrows and tick lists that give each section its own hue
-(green, orange, blue, gold). The emotion is "relieved": finance without
-dread. It is not a dark crypto dashboard, not glassmorphism, not a gradient
-startup page; nothing glows, nothing is neon.
+This is the design of the site in `website/`. It uses the "Wrap" flavor (https://flavors.design/f/wrap). The colours come from the Monot logo in the repo's `assets/logo/` folder: orange `#C2410C` and warm ink `#1C1917`. The motion rules follow Emil Kowalski's design engineering skills (github.com/emilkowalski/skills).
+
+To preview the site, open `website/index.html` in a browser, or run `python3 -m http.server -d website` and open http://localhost:8000. There is no build step.
+
+## Files
+
+- `index.html` is the landing page. `docs/*.html` are the docs pages. `style.css` and `site.js` serve every page.
+- The docs bodies are the README, cut into pages by section. Extra headings give each page its "on this page" list.
+- `assets/` holds copies of `monot-symbol.svg` and `favicon.svg`. The wordmark, horizontal and stacked files in `assets/logo/` draw the name OpenRecall, the project's earlier name, so the site sets "monot" as live text beside the symbol.
 
 ## Colors
 
-| Role       | Value     | Notes |
-| ---------- | --------- | ----- |
-| bg         | `#ffffff` | page |
-| bg-2       | `#fbfaf9` | beige panels, stats band, final CTA band |
-| fg         | `#121212` | section headlines, card titles |
-| heading    | `#343433` | hero h1, nav labels, wordmark |
-| body       | `#474645` | paragraphs |
-| fg-muted   | `#848281` | captions, footer links, "Watch the demo" |
-| accent     | `#171717` | primary pill button |
-| accent-fg  | `#ffffff` | text on accent |
-| border     | `#efedea` | 1px section rules, inset card rings |
-| pill       | `#f6f4ef` | secondary pill ("Log In", "Watch the Video") |
-| pill-hover | `#eae6dd` | secondary pill hover |
-| stone      | `#f2ebe0` | sticker backdrops, soft discs |
-| blue       | `#3784f4` | Secure / details eyebrows |
-| app-blue   | `#018dff` | app-UI blue, "Download the app" link |
-| sky        | `#62bfff` | mascot body, shields |
-| green      | `#34c759` | Simple eyebrow + ticks |
-| orange     | `#ff5310` | Readable eyebrow, FAQ +, "See More FAQs" |
-| gold       | `#ca9230` | coin shadow, gold eyebrow |
-| yellow     | `#ffbe4c` | coins, stars |
-| pink       | `#f966ac` | app icon tint |
-| purple     | `#9553f9` | app icon tint |
-| red        | `#ff3d17` | hearts, red mascot |
+The site is dark: `color-scheme: dark` and `<meta name="theme-color" content="#1f1e1c">` on every page. The table uses the CSS variable names from `style.css`; the front matter uses the DESIGN.md role names for the same values: primary is accent, on-primary is ink, brand is brand, surface is bg, surface-container is bg-2, on-surface is fg, on-surface-variant is fg-muted, fg-dim, cta, cta-hover, key, night and ok keep their names. `night` (graphite-900) is used only to darken the hover of the install tabs on the orange band. The neutrals come from the Graphite scale, `--graphite-50` to `--graphite-900` in `:root` (#f8f7f4, #ecebe8, #d9d7d4, #bfbdbb, #a3a19f, #878683, #6d6c69, #535250, #3b3a38, #1f1e1c). The burnt orange `#c2410c` of the Monot logo fails WCAG AA (4.5:1 for text, 3:1 for large text) as text on graphite-900 (about 3.2:1), so it fills only the install band and the logo; orange text uses the lighter `#fb923c`.
 
-Scheme: light. Contrast rule: body `#474645` on white ≥ 9:1; muted `#848281` only for 13–15px captions.
-Color rules: the page is achromatic; saturated colour appears only in stickers, app icons and one hue per section (eyebrow + its tick list share it). Primary buttons are always near-black, never coloured. No gradients except the tiny demo-video thumbnail.
+| Role | Value | Use |
+| --- | --- | --- |
+| bg | `#1f1e1c` (graphite-900) | the page, under the dot grid; the footer |
+| bg-2 | `#2a2927` (60% graphite-900, 40% graphite-800) | the nav, figure panels, code blocks, inline code, the selected tab |
+| fg | `#f8f7f4` (graphite-50) | headlines, body text, the primary button fill |
+| fg-muted | `#bfbdbb` (graphite-300) | ledes, notes, figure bars, code comments, unselected tabs |
+| fg-dim | `#878683` (graphite-500) | decoration only, never text |
+| ink | `#1f1e1c` (graphite-900) | text on light fills: the primary button, the install button, selections |
+| accent | `#fb923c` | eyebrows, numbers, links, figure keys, code keys, the typing caret, focus rings |
+| brand | `#c2410c` | the install band fill and the logo; never text on the dark page |
+| accent-fg | `#ffffff` | text on the band |
+| cta | `#fdba74` | the install button; the band button hovers to it |
+| cta-hover | `#fb923c` | install button hover |
+| key | `#fff7ed` | the eyebrow on the band |
+| ok | `#86b386` | strings in code, the "copied" label |
+| border | `color-mix(in srgb, var(--graphite-50) 16%, transparent)` | every frame and rule |
+| line | `color-mix(in srgb, var(--graphite-50) 7%, transparent)` | dot grids, column rules, row lines, the selected rail tab |
+
+Contrast: fg on bg is about 15.6:1 and on bg-2 about 13.5:1; fg-muted 8.9:1 and 7.7:1; accent 7.4:1 and 6.4:1; ok 7.0:1 and 6.1:1; ink on cta about 9.9:1 and on accent 7.4:1; white on the band 5.2:1. Text on the band is pure white, because a translucent white falls below AA there.
 
 ## Typography
 
-- Display: `"Plus Jakarta Sans", -apple-system, sans-serif` — weight 500 only, tracking `-0.045em` (the reference's custom grotesk sits at -0.02em; Jakarta is wider so it needs more), sentence case with a full stop.
-- Body: `"Inter", -apple-system, sans-serif` — 17px/26px weight 500 for the hero sub, 19px/27px for section ledes, 15px/22px at 70% for card copy.
-- Labels: Inter 15px weight 600, `-0.01em`, coloured, sentence case ("Simple", "Readable") — never uppercase.
-- Scale: 11 / 13 / 14 / 15 / 17 / 19 / 24 / 44 / 68
-- Load: `<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@500;600&family=Inter:wght@400;500;600&display=swap">`
-- Rules: headlines are 2 lines max, end with a period, never bold. Tick-list items are 17px/500 in the section hue. Buttons are Inter 500, tracking `-0.03em`.
-
-Plus Jakarta Sans stands in for the reference's proprietary house face: both are geometric grotesks with a single-storey-free double `a`, round `o`, short descenders and flat terminals.
+- One family: `"Azeret Mono", ui-monospace, SFMono-Regular, Menlo, monospace`, loaded from Google Fonts at 400, 500 and 600. So every page view sends a request to fonts.googleapis.com.
+- Every page loads gtag.js (Google Analytics, measurement ID G-XY8P7ZVPV5) from www.googletagmanager.com.
+- Display 56px / 1.05 / -2px (40px under 900px, 32px under 760px; in the two-column hero at 1100px and wider, clamp(40px, 3.6vw, 44px) / -1.5px, so it stays three lines). Section headlines 34px / 1.25 / -1.5px. Both are weight 500 and sentence case. Headlines end with a full stop.
+- Landing body 13px / 1.65 at 500 in fg-muted; ledes 14px. Docs body 14px / 1.75 at 400 in fg, at most 46rem wide.
+- Labels, buttons, nav and eyebrows are lowercase at 12px. Eyebrows read `# section name` in orange. Nothing is set under 12px.
 
 ## Layout
 
-- Max width 1024px (+24px gutters); hero stickers bleed to the viewport edges.
-- Base unit 4px; spacing 4 / 8 / 12 / 16 / 24 / 32 / 64 / 128.
-- Section rhythm ~88–112px, with a 1px `--border` rule between most feature sections inside the column.
-- Grid: hero centred 500px column between two 460px sticker clusters; bento 3 columns, 34px gap, first card spans 2 rows; feature sections are 50/50 splits (text / 532px-tall panel) alternating sides; details section is a sticky left title with a right column of stacked panels; FAQ is title-left / accordion-right.
-- Density: airy — lots of white, content blocks small and quiet.
-- Full-bleed `--bg-2` bands only for the stats and the final "Explore" CTA.
-
-## Elevation & Depth
-
-Flat paper with UI fragments that float a few millimetres; depth comes from the beige panel against white and soft rings, not shadows.
-
-- Panels: `background: #fbfaf9`, no border, no shadow.
-- Testimonial cards: white with `box-shadow: inset 0 0 0 1px var(--border)`; on hover they swap to `--bg-2` and the ring drops to 0 (100ms).
-- UI fragments inside panels (transaction rows, the "Weekly" speed chip): white, ring `inset 0 0 0 1px var(--border)` plus `0 2px 10px color-mix(in srgb, var(--fg) 4%, transparent)`; the details transaction card fakes a stacked card behind it with `0 10px 0 -4px var(--bg), 0 11px 0 -3px var(--border)`.
-- Phones: `10px solid var(--fg)` bezel, 56px radius, a 2px lighter outer ring, cropped by the panel's bottom edge.
-- The only real drop shadow: highlighted pricing tier `0 3px 16px color-mix(in srgb, var(--fg) 10%, transparent)` (the site uses it on nav dropdowns).
-- Forbidden: glass, blur, glows, noise, gradient borders.
-
-## Shapes
-
-- Radius: 12px panels and cards (`--radius`); 10px testimonial cards; 32px pills (buttons); 6px chips; 56px phones; 26px the dark action stack; 4px demo thumbnails.
-- Circles for app icons (36px), avatars (30–40px) and sticker bubbles (72/90px).
-- Stickers are flat vector shapes: circles-cluster blobs, rounded squares with two oval eyes, coins with two diagonal glare bars, 5-point stars, 4-point sparkles.
+- Max width 1180px with 24px gutters (16px under 760px).
+- The landing page sits on graph paper: a 22px dot grid and fixed column rules at sixths of the max width. Docs pages are plain graphite-900, with no grid, for reading.
+- Landing order: hero (eyebrow, headline, one subhead and the highlighted no-API-key line on the left; install choices and a one-line note on the right at 1100px and wider, one column below 1100px; then figure 1 at full width with a one-sentence caption above it and the longer explanation and "read the docs" below it), "without monot" (figure 2), "how it works" (feature rail with figures 3 to 6), "what monot leaves out" (five numbered rules), "memory layers" (figure 7), "where your data goes" (six stat cells), the orange install band, footer. The first fold holds about 60 words outside the code block.
+- At 1100px and wider every section splits at the middle column rule: eyebrow and h2 on the left half, the lede on the right half (24px inside the rule, its cap height level with the h2's). Boxes (figures, the feature rail, the stat cells, the hero's install box) reach the outer column rules, and their inner dividers sit on rules: the rail and figure 2 split at the middle rule, the stat cells at the thirds.
+- Docs grid: 220px sidebar, the article, a 200px "on this page" list. The "on this page" list drops under 1100px. Under 760px the sidebar becomes a "docs menu" disclosure at the top of the article.
 
 ## Components
 
-- Buttons: 32px-tall pills, padding 0 14px, Inter 500 15px — primary `#171717` → `#121212` on hover; secondary `#f6f4ef` → `#eae6dd`. Hero size 48px tall, padding 0 24px 0 20px, 17px, with a 20px glyph (download arrow / play triangle).
-- Nav: 94px tall, white, sticky. Wordmark (18px mark + 17px bold name), then 15px/500 labels with 10px chevrons, 24px apart; "Log In" (secondary pill) and "Get Started" (primary pill) at the right. Mobile: wordmark, Get Started, two-line burger.
-- Bento cards: `--bg-2`, 12px radius, content art on top, title 17px/600 fg, body 15px 70% body colour, 23px side padding.
-- Dark action stack: near-black 26px-radius panel bleeding off the card's right edge, rows at 22px radius with a 36px coloured circle icon, 18px/500 title, 14px 62% white body, and an outlined 11px tag.
-- Split feature: coloured eyebrow → 44px headline → 19px lede → coloured tick list (17px/500, 17×13 check stroke) → a "Watch the demo" row (78×44 thumbnail + two-line label) whose hover draws a 1px inset ring.
-- Testimonials: two marquee lanes of 475px white ringed cards with avatar, bold name, muted handle, speech-bubble glyph top-right; edges masked to transparent.
-- FAQ: rows separated by 1px rules, an orange "+" at 26px/300, question 19px fg; then an orange "See More FAQs →" link.
-- Final CTA band: `--bg-2`, 44px headline, lede, blue "Download the app →" link, garden illustration right.
-- Footer: mark, three 13px link columns (heading fg/500, links muted), copyright right.
-
-## Do's and Don'ts
-
-- Do flank the hero headline with two clusters of clay-rendered mascots and coins: generated raster images on a pure white backdrop (`mix-blend-mode: multiply`), never hand-drawn SVG scenes. Keep SVG for icons and small stickers.
-- Do keep every primary button a near-black pill and every secondary a beige pill.
-- Do give each feature section one hue and use it for the eyebrow and the tick list only.
-- Do put product UI (drawn phones, transaction rows) inside beige 12px panels and crop the phone at the panel edge.
-- Do end headlines with a period and keep them at weight 500.
-- Do separate sections inside the column with 1px `--border` rules.
-
-- Don't colour a primary button or add gradients to buttons.
-- Don't uppercase labels or track them out.
-- Don't give panels borders or drop shadows.
-- Don't use dark mode crypto tropes: neon, glow, charts, candlesticks.
-- Don't draw stickers with outlines or gradients; they are flat fills with at most a glare stripe.
-- Don't use more than one saturated hue per section outside the stickers.
+- **Numbered figure.** A hairline frame, a bg bar `>_ ── [ fig. N · name ] ── ⌗`, then a bg-2 body with its own 26px dot grid. Every product visual is a figure. Under 760px the bar drops its rules and the title truncates.
+- **Install choices.** Two tabs, "in your terminal" and "paste into claude code", over a docs code block each: the three install commands (they scroll sideways, never wrap) and the Claude Code install prompt (it wraps). Each block has its own copy button. Arrow keys, Home and End move between tabs; the terminal tab is selected first. Without JavaScript both blocks show. The hero and the band use the same component.
+- **Memory layers figure (figure 7).** It shows Monot's folders as a tree and the routes by which each part reaches one session. A file tree drawn as a nested list with hairline (border) connectors, 12.5px node names in fg at 600 and 12px notes in fg-muted; a route note under a node is orange with a leading arrow. The one highlighted node takes the handoff record's orange left edge from figure 1; a node that does not exist is struck through in fg-dim. The session panel is the right third on bg, with a hairline divider on the 4/6 rule at 1100px and wider and below the tree under 1100px. Its edges are orange 1px lines with a CSS triangle head: into the session for the incoming routes, out of it for extraction. No motion.
+- **Star count.** The nav's github link shows the repo's star count, such as `★ 1.2k`, fetched by site.js from api.github.com and cached in localStorage for 1 hour. Its space is reserved, so the nav does not shift; it shows no number when the request fails. On phones the github link and its count are hidden with the other nav links.
+- **Sponsor link.** Plain text, "sponsor ♥", to the author's GitHub Sponsors page: just before the github link in the nav above 900px (the star count's reserved space then ends the row, so the gaps stay even), and last in every footer's links at all widths. No badge image.
+- **Claude Code mark.** Anthropic's official Claude Code logo, the Slate version from Anthropic's press kit (`assets/claude-code-logo.svg`, the file exactly as published: never redrawn, recoloured, cropped or combined with the Monot mark). It sits on a light badge that we draw in CSS (graphite-50, 4px radius, the one rounded shape on the site, because the logo is made for light grounds): after "for" in the nav at 11px tall (9px under 760px) and after "# memory plugin for" in the hero eyebrow at 12px tall, always smaller than the 26px Monot symbol.
+- **Trademark line.** Every page footer ends with "Claude and Claude Code are trademarks of Anthropic. Monot is not affiliated with or endorsed by Anthropic." in fg-muted at 12px.
+- **Copy button.** Square, hairline. On click the label crossfades from "copy" to "copied" for 1.6 s, and a polite live region says "copied".
+- **Feature rail.** A tab list on the left (orange number, 17px title, 12.5px text), one figure on the right. Arrow keys, Home and End move between tabs. Without JavaScript every panel shows.
+- **No-API-key line.** One line under the hero subhead in a hairline box on bg-2, 14px fg text with its first clause in accent at 600. The only highlighted line in the hero.
+- **Rules list.** Five numbered rows in one hairline box that reaches the outer column rules: a two-digit accent number and a 15px title on the left half, the 12.5px fg-muted rule on the right half from the middle rule (one column under 1100px).
+- **Stat cells.** Six hairline cells, three to a row (two under 900px, one under 760px): a 22px orange figure, then one plain sentence.
+- **Band.** Full-bleed brand orange (`#c2410c`) with a white dot grid, a dark (bg) button with accent text that hovers to apricot, and the install choices.
+- **Buttons.** Three kinds, all square: the install button (apricot `cta` fill, ink text) in the nav hovers to `cta-hover`; the primary button (fg fill, ink text, "read the docs") hovers to an accent fill with ink text; the band button (bg fill, accent text, "read the install guide") sits on the install band and hovers to apricot with ink text.
+- **Docs code block.** A bar with `[ lang ]` and a copy button, then the code. Shell comments are fg-muted, TOML and JSON keys orange, strings in ok (`#86b386`).
 
 ## Motion
 
-- Duration 100ms for pill backgrounds and card hovers, 200ms ease-out for link colour; easing `cubic-bezier(.19,1,.22,1)` for anything that travels.
-- What animates: button background, testimonial card fill/ring, demo-row ring, link colour, the two testimonial marquee lanes (60s / 72s linear, opposite directions, paused on hover), the spinner in "Checking Chore Photo".
-- What never animates: headlines, stickers on load, panels on scroll.
-- Signature move: the dual testimonial marquee with masked edges.
+Values come from Emil Kowalski's skills: `--ease-out: cubic-bezier(0.23, 1, 0.32, 1)`, colour changes 150ms `ease`, press feedback `scale(0.97)` over 160ms.
 
-## Tweaks
+- **Figure 1, the hero figure "what claude sees", plays once per visit**, when its prompt line is fully on screen. It explains the product, so it is allowed to run longer than UI motion. The prompt types in (22 to 48ms a character, after 500ms), the caret shows only while typing, then the separator fades (300ms), the handoff record reveals top to bottom with `clip-path` (700ms, 80ms later), and the recalled memory fades and rises 6px (400ms, 560ms later). Space for every part is reserved from the first frame, so nothing below moves.
+- The finished figure is the default HTML. The inline script hides the parts and plays them; without JavaScript, or with `prefers-reduced-motion: reduce`, the figure shows its final state at once.
+- Buttons and copy buttons scale to 0.97 on `:active`; reduced motion drops the scale.
+- The copy label crossfades with a 2px blur and `scale(0.9)` over 200ms.
+- Every hover rule sits inside `@media (hover: hover) and (pointer: fine)`. Hovers recolour; nothing lifts or moves.
+- Apart from figure 1, press feedback, the copy label and hover colours, nothing animates: no section entrances, no scroll reveals, no motion on tab changes.
 
-- Signature knobs: mascot size (`--art-scale`), confetti opacity (`--sticker-opacity`), panel corners (`--radius-lg`), button corners (`--radius-pill`), headline tracking (`--title-track`), phone bezel (`--phone-bezel`).
-- Alternate schemes: **Bedtime** (dark), **Mint**, **Butter**, **Grape**.
+## Do's and don'ts
 
-## Reference CSS
-
-```css
-:root {
-
---bg:#ffffff;
---bg-2:#fbfaf9;
---fg:#121212;
---heading:#343433;
---body:#474645;
---fg-muted:#848281;
---accent:#171717;
---accent-fg:#ffffff;
---border:#efedea;
---pill:#f6f4ef;
---pill-hover:#eae6dd;
---stone:#f2ebe0;
---blue:#3784f4;
---app-blue:#018dff;
---sky:#62bfff;
---green:#34c759;
---orange:#ff5310;
---gold:#ca9230;
---yellow:#ffbe4c;
---pink:#f966ac;
---purple:#9553f9;
---red:#ff3d17;
---font-display:"Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
---font-body:"Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
---radius:12px;
---radius-sm:6px;
---radius-lg:12px;
---radius-card:10px;
---radius-pill:32px;
---space-1:4px;
---space-2:8px;
---space-3:12px;
---space-4:16px;
---space-5:24px;
---space-6:32px;
---space-7:64px;
---space-8:128px;
---shadow:0 3px 16px color-mix(in srgb,var(--fg) 10%,transparent);
---ring:inset 0 0 0 var(--ring-w) var(--border);
---ease:cubic-bezier(.19,1,.22,1);
---dur:100ms;
---max-width:1024px;
---art-scale:1;
---sticker-opacity:1;
---title-track:-0.045em;
---ring-w:1px;
---phone-bezel:10px;
-}
-.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:32px;padding:0 14px;border:0;border-radius:var(--radius-pill);background:var(--accent);color:var(--accent-fg);font:500 15px/1 var(--font-body);letter-spacing:-.03em;transition:background-color var(--dur)}
-.btn:hover{background:var(--fg)}
-.btn.soft{background:var(--pill);color:var(--fg)}
-.btn.soft:hover{background:var(--pill-hover)}
-.card{padding:0 23px 16px;border-radius:var(--radius-lg);background:var(--bg-2);overflow:hidden}
-.quote{padding:32px;border-radius:var(--radius-card);background:var(--bg);box-shadow:var(--ring);transition:box-shadow var(--dur),background var(--dur)}
-.quote:hover{background:var(--bg-2);box-shadow:inset 0 0 0 0 var(--bg-2)}
-.ticks li{gap:16px;font-size:17px;font-weight:500;color:var(--c)}
-```
-
-## Reference markup
-
-```html
-<section class="split">
-  <div>
-    <p class="eb c-green">Simple</p>
-    <h2 class="t-display h2">Watch every jar grow.</h2>
-    <p class="lede">Keep an eye on unlimited savings jars across every kid.</p>
-    <ul class="ticks c-green">
-      <li class="row"><svg><use href="#tick" /></svg>Watch Any Jar</li>
-      <li class="row"><svg><use href="#tick" /></svg>Goal Pictures</li>
-    </ul>
-    <a class="demo" href="#"><i class="thumb"></i><span><b>Savings Jars</b><span>Watch the demo</span></span></a>
-  </div>
-  <div class="shot">
-    <div class="phone">
-      <div class="sbar row">9:38<i></i></div>
-      <div class="tok row"><i class="av" style="--c:var(--green)">B</i><div>Bike fund<small>Goal $260</small></div><em>$214.50</em></div>
-    </div>
-  </div>
-</section>
-```
-
-## How to apply this flavor
-
-1. Replace the target page's design tokens with the palette, fonts and spacing above.
-2. Rebuild the hero as a centred headline between two sticker clusters; restyle every other section as white column + beige 12px panels with drawn product UI.
-3. Give each feature section one hue (eyebrow + tick list), make buttons black/beige pills, and apply the motion rules; remove any animation not described here.
-4. Check the Don't list before finishing.
-
+- Do draw product visuals as numbered figures with real-looking, clearly made-up data.
+- Do keep every claim's condition next to it: "macOS on Apple silicon" by the install command, "with a Claude plan login" by "costs nothing extra".
+- Do use orange as ink, and fill with it only in the install band.
+- Don't round corners, add shadows, or use gradients that read as gradients.
+- Don't use mascots, photos or AI imagery.
+- Don't hardcode a colour outside `:root`; derive tints with `color-mix()`.

@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Introduction · Monot docs</title>
+<meta name="description" content="Monot keeps a handoff record for each task. This page shows what Claude sees when a new session continues a task.">
+<link rel="canonical" href="https://monot.dev/docs/index.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Monot">
+<meta property="og:title" content="Introduction · Monot docs">
+<meta property="og:description" content="Monot keeps a handoff record for each task. This page shows what Claude sees when a new session continues a task.">
+<meta property="og:url" content="https://monot.dev/docs/index.html">
+<meta property="og:image" content="https://monot.dev/assets/og/docs-index.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The Monot docs page Introduction: What Claude sees when a new session continues a task.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Introduction · Monot docs">
+<meta name="twitter:description" content="Monot keeps a handoff record for each task. This page shows what Claude sees when a new session continues a task.">
+<meta name="twitter:image" content="https://monot.dev/assets/og/docs-index.png">
+<meta name="theme-color" content="#1f1e1c">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Azeret+Mono:wght@400;500;600&amp;display=swap">
+<link rel="stylesheet" href="../style.css">
+<script src="../site.js" defer></script>
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-XY8P7ZVPV5"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+  gtag('config', 'G-XY8P7ZVPV5');
+</script>
+</head>
+<body class="docs">
+<a class="skip" href="#main">skip to content</a>
+<header class="nav"><div class="wrap">
+  <a class="brand" href="../index.html"><img src="../assets/monot-symbol.svg" alt="" width="26" height="26">monot</a>
+  <span class="nav-cc">for <span class="cc-badge"><img src="../assets/claude-code-logo.svg" alt="Claude Code" width="80" height="11"></span></span>
+  <nav class="nav-links" aria-label="main">
+    <a href="../docs/index.html" aria-current="page">docs</a>
+    <a href="../index.html#how">how it works</a>
+    <a class="nav-sponsor" href="https://github.com/sponsors/rajnandan1">sponsor <span aria-hidden="true">♥︎</span></a>
+    <a href="https://github.com/rajnandan1/monot">github ↗<span class="stars" data-stars></span></a>
+  </nav>
+  <a class="btn btn-cta" href="../docs/install.html">install</a>
+</div></header>
+<div class="docs-grid">
+  <nav class="side" aria-label="docs"><div class="side-group"><p># start</p><a href="index.html" aria-current="page">introduction</a><a href="install.html">install</a></div><div class="side-group"><p># how it works</p><a href="handoff-records.html">handoff records</a><a href="recall.html">recalled memories</a><a href="mcp-tools.html">mcp tools</a><a href="extraction-and-picks.html">extraction and picks</a></div><div class="side-group"><p># configure</p><a href="configuration.html">configuration</a></div><div class="side-group"><p># more</p><a href="reference.html">reference</a></div></nav>
+  <main class="doc" id="main">
+    <details class="side-mobile"><summary>docs menu · introduction</summary><nav class="side" aria-label="docs"><div class="side-group"><p># start</p><a href="index.html" aria-current="page">introduction</a><a href="install.html">install</a></div><div class="side-group"><p># how it works</p><a href="handoff-records.html">handoff records</a><a href="recall.html">recalled memories</a><a href="mcp-tools.html">mcp tools</a><a href="extraction-and-picks.html">extraction and picks</a></div><div class="side-group"><p># configure</p><a href="configuration.html">configuration</a></div><div class="side-group"><p># more</p><a href="reference.html">reference</a></div></nav></details>
+    <article>
+      <p class="eyebrow"># start</p>
+      <h1 id="monot">Introduction</h1>
+      <p class="doc-lede">Monot keeps a handoff record for each task. This page shows what Claude sees when a new session continues a task.</p>
+<p>About the name: monot is Assamese for 'remember'.</p>
+<p>Monot gives a new Claude Code session the state that the last session on the same task left. A task is one branch of one repo.</p>
+<p>Without Monot, a new session starts blank. It does not know the ticket, the pull request (PR), the commands that worked, or what you asked last. So you type it all again in your first few prompts.</p>
+<p>Monot keeps a handoff record for each task. A handoff record holds the goal, the identifiers, the last ask and the last answer. Identifiers are exact names, such as tickets, PRs, commits, paths and commands. When a new session continues a task, Monot gives it the handoff record. On each prompt, Monot also finds the few stored memories that match the prompt.</p>
+<p>Monot is a Claude Code plugin and one small Rust binary, <code>monot</code>. The plugin holds hooks and an MCP server. A hook is a command that Claude Code runs at a fixed moment, for example when you send a prompt. An MCP server gives Claude tools that it can call. MCP stands for Model Context Protocol. Every hook and the MCP server run the <code>monot</code> binary.</p>
+<p>Claude's answer never waits for a model call from Monot. Monot keeps your memories and handoff records as plain Markdown files under <code>~/.monot/</code>. Two features send text to Anthropic through your own <code>claude</code> program, the command that runs Claude Code. <a href="configuration.html#extraction">Extraction</a> is on by default. It sends the short form of each finished session: your prompts, Claude's text and one line per tool call. It also sends the stored memories that are most like the new facts, so that Monot does not store one fact twice. <a href="configuration.html#picks">Picks</a> are on by default too. A pick sends the short form of the session so far, your prompt, and the name and description of each memory that it can choose from, so that an LLM can choose one more memory for the prompt. When your prompt has 10 words or fewer besides file paths and names a document, such as a <code>.md</code> file, the pick also sends the text of that document. One more part of Monot goes online: the <a href="install.html#update">update check</a> of a release build (the binary that the install command downloads) asks github.com for the latest release when a session starts and at most once in 24 hours. It runs <code>claude plugin update</code> to update the Monot plugin. While the plugin is older than the binary, a later session start can run that command again within the 24 hours. The update check sends no prompt, memory or session text. The <code>extract = false</code> and <code>pick = false</code> lines in <code>~/.monot/extract.toml</code> do not stop it, but <code>MONOT_UPDATE=0</code> does. Nothing else leaves your machine.</p>
+<h2 id="what-claude-sees">What Claude sees</h2>
+<p>This example is made up. Yesterday a session worked on ticket ABC-12, on the branch <code>abc-12-empty-rows</code>. Today you open a new session in the same repo. You type <code class="long">pick up ABC-12, the Windows job still times out</code>. Before Claude reads your prompt, Monot adds this text to its context:</p>
+<div class="code" data-copy-root><div class="code-bar"><span>[ text ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code>Handoff record for branch abc-12-empty-rows, last written 2026-09-30T17:42:08Z by an earlier session on this task (github.com/acme/exporter/handoffs/abc-12-empty-rows). It reflects what was true then; check the working tree before acting on it.
+
+## Goal
+Fix ABC-12 so exports stop failing on empty rows
+## Identifiers
+tickets: ABC-12
+prs: #48
+paths: src/export.rs, tests/export.rs
+commands:
+- cargo test export
+## Last ask
+open the PR and wait for CI
+## Last answer
+Opened #48. CI passes except the Windows job, which times out in `cargo test export`. Next: find out why Windows is slow.
+
+Recalled memories from earlier sessions (Monot). They reflect what was true when written. Full text: mcp__plugin_monot_monot__recall with the address.
+- gotcha 2026-09-28 github.com/acme/exporter/windows-runner-timeout: The Windows CI runner kills any single test that runs longer than 60 s.</code></pre></div>
+<p>The first part is the handoff record for the branch. The last line is one recalled memory. Claude now starts with the PR number, the failing command and a likely cause. You did not type any of it again.</p>
+    </article>
+    <nav class="pager" aria-label="previous and next"><a class="next" href="install.html"><span>next →</span>Install</a></nav>
+  </main>
+  <aside class="toc" aria-label="on this page"><p>on this page</p><a href="#what-claude-sees">What Claude sees</a></aside>
+</div>
+<footer class="foot"><div class="wrap">
+  <div class="foot-name"><img src="../assets/monot-symbol.svg" alt="" width="22" height="22"><span>monot is Assamese for “remember”. MIT license.</span></div>
+  <nav aria-label="footer">
+    <a href="../docs/index.html">docs</a>
+    <a href="../docs/install.html">install</a>
+    <a href="../docs/reference.html">reference</a>
+    <a href="https://github.com/rajnandan1/monot">github</a>
+    <a href="https://github.com/rajnandan1/monot/releases">releases</a>
+    <a href="https://github.com/sponsors/rajnandan1">sponsor <span aria-hidden="true">♥︎</span></a>
+  </nav>
+  <p class="foot-tm">Claude and Claude Code are trademarks of Anthropic. Monot is not affiliated with or endorsed by Anthropic.</p>
+</div></footer>
+<div id="live" class="sr-only" aria-live="polite"></div>
+</body>
+</html>

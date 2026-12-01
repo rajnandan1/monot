@@ -131,8 +131,6 @@ fn pick(input: &Value, sid: &str, line: &mut Value) -> crate::Result<Option<Valu
     }
     let body = json!({
         "model": settings.model,
-        "max_tokens": 500,
-        "reasoning": {"effort": "low"},
         "messages": [{"role": "system", "content": if sent > 0 { SYSTEM_FILE } else { SYSTEM }},
                      {"role": "user", "content": user}],
         "response_format": {"type": "json_schema", "json_schema": {"name": "pick", "strict": true, "schema":

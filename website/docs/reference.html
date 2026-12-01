@@ -1,0 +1,107 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Reference · Monot docs</title>
+<meta name="description" content="This page covers the statusline, the files under ~/.monot/, how to turn Monot off or remove it, and how to work on Monot.">
+<link rel="canonical" href="https://monot.dev/docs/reference.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Monot">
+<meta property="og:title" content="Reference · Monot docs">
+<meta property="og:description" content="This page covers the statusline, the files under ~/.monot/, how to turn Monot off or remove it, and how to work on Monot.">
+<meta property="og:url" content="https://monot.dev/docs/reference.html">
+<meta property="og:image" content="https://monot.dev/assets/og/docs-reference.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The Monot docs page Reference: Statusline, files, removal and development.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Reference · Monot docs">
+<meta name="twitter:description" content="This page covers the statusline, the files under ~/.monot/, how to turn Monot off or remove it, and how to work on Monot.">
+<meta name="twitter:image" content="https://monot.dev/assets/og/docs-reference.png">
+<meta name="theme-color" content="#1f1e1c">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Azeret+Mono:wght@400;500;600&amp;display=swap">
+<link rel="stylesheet" href="../style.css">
+<script src="../site.js" defer></script>
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-XY8P7ZVPV5"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+  gtag('config', 'G-XY8P7ZVPV5');
+</script>
+</head>
+<body class="docs">
+<a class="skip" href="#main">skip to content</a>
+<header class="nav"><div class="wrap">
+  <a class="brand" href="../index.html"><img src="../assets/monot-symbol.svg" alt="" width="26" height="26">monot</a>
+  <span class="nav-cc">for <span class="cc-badge"><img src="../assets/claude-code-logo.svg" alt="Claude Code" width="80" height="11"></span></span>
+  <nav class="nav-links" aria-label="main">
+    <a href="../docs/index.html" aria-current="page">docs</a>
+    <a href="../index.html#how">how it works</a>
+    <a class="nav-sponsor" href="https://github.com/sponsors/rajnandan1">sponsor <span aria-hidden="true">♥︎</span></a>
+    <a href="https://github.com/rajnandan1/monot">github ↗<span class="stars" data-stars></span></a>
+  </nav>
+  <a class="btn btn-cta" href="../docs/install.html">install</a>
+</div></header>
+<div class="docs-grid">
+  <nav class="side" aria-label="docs"><div class="side-group"><p># start</p><a href="index.html">introduction</a><a href="install.html">install</a></div><div class="side-group"><p># how it works</p><a href="handoff-records.html">handoff records</a><a href="recall.html">recalled memories</a><a href="mcp-tools.html">mcp tools</a><a href="extraction-and-picks.html">extraction and picks</a></div><div class="side-group"><p># configure</p><a href="configuration.html">configuration</a></div><div class="side-group"><p># more</p><a href="reference.html" aria-current="page">reference</a></div></nav>
+  <main class="doc" id="main">
+    <details class="side-mobile"><summary>docs menu · reference</summary><nav class="side" aria-label="docs"><div class="side-group"><p># start</p><a href="index.html">introduction</a><a href="install.html">install</a></div><div class="side-group"><p># how it works</p><a href="handoff-records.html">handoff records</a><a href="recall.html">recalled memories</a><a href="mcp-tools.html">mcp tools</a><a href="extraction-and-picks.html">extraction and picks</a></div><div class="side-group"><p># configure</p><a href="configuration.html">configuration</a></div><div class="side-group"><p># more</p><a href="reference.html" aria-current="page">reference</a></div></nav></details>
+    <article>
+      <p class="eyebrow"># more</p>
+      <h1 id="reference">Reference</h1>
+      <p class="doc-lede">This page covers the statusline, the files under ~/.monot/, how to turn Monot off or remove it, and how to work on Monot.</p>
+<h2 id="statusline">Statusline</h2>
+<p>On each prompt, Monot writes one line, such as <code>recall 3 · 4 ms</code>, to <code>~/.monot/status/&lt;session_id&gt;</code>. The line has two numbers:</p>
+<ul><li>The first number is the total of memories and handoff records that Monot injected in this session so far.</li><li>The second number is the time that Monot took on the last prompt, in milliseconds.</li></ul>
+<p>Monot injects nothing for a task notification or for a prompt inside a subagent. A task notification is the message that Claude Code sends to itself when background work finishes. A subagent is a helper agent that Claude starts for one part of the work. For these prompts, the line shows <code>skipped</code> in place of the time, such as <code>recall 3 · skipped</code>. The total stays the same.</p>
+<p>The total starts at 0 in each new session. <code>/clear</code> starts a new session with a new session ID, so the total starts at 0 again. A compaction or a resume keeps the session ID, so the total continues. In a compaction, Claude Code replaces the earlier part of the conversation with a summary. In a new session, the line is empty until the first prompt.</p>
+<p>Claude Code sends the session data as JSON to your statusline script on standard input. The two lines below expect that your script already saved that JSON in the variable <code>input</code>, for example with <code>input=$(cat)</code>. To show the line, add these two lines to your own statusline script:</p>
+<div class="code" data-copy-root><div class="code-bar"><span>[ sh ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code>sid=$(printf '%s' "$input" | jq -r .session_id)
+monot=$(cat "${MONOT_HOME:-$HOME/.monot}/status/$sid" 2&gt;/dev/null)</code></pre></div>
+<p>Then print <code>$monot</code> where you want the text to appear.</p>
+<h2 id="where-things-live">Where things live</h2>
+<p>Monot keeps all its files under <code>~/.monot/</code>. To use a different folder, set <code>MONOT_HOME</code>.</p>
+<div class="table"><table><thead><tr><th>Path</th><th>What it holds</th></tr></thead><tbody><tr><td><code>repos/&lt;host&gt;/&lt;owner&gt;/&lt;repo&gt;/</code></td><td>It holds Monot's facts for that repo.</td></tr><tr><td><code class="long">repos/&lt;host&gt;/&lt;owner&gt;/&lt;repo&gt;/handoffs/</code></td><td>It holds one handoff record per branch. Its <code>retired/</code> folder holds the retired records.</td></tr><tr><td><code class="long">repos/&lt;host&gt;/&lt;owner&gt;/&lt;repo&gt;/claude-md-suggestions.md</code></td><td>It holds rules that you can copy into CLAUDE.md.</td></tr><tr><td><code>global/</code></td><td>It holds the global memories, which every repo may recall.</td></tr><tr><td><code>index.db</code></td><td>It is the index. You can delete it at any time.</td></tr><tr><td><code>log/monot.jsonl</code></td><td>It holds one line per event. Extraction runs and picks also log their tokens and cost here.</td></tr><tr><td><code>status/&lt;session_id&gt;</code></td><td>It holds the statusline text for that session.</td></tr><tr><td><code>picks/&lt;session_id&gt;/</code></td><td>It holds the pick results of that session. Monot deletes it when the session ends.</td></tr><tr><td><code>extract.toml</code></td><td>It holds the extraction and pick settings. Monot writes it when a session starts and the file is missing.</td></tr></tbody></table></div>
+<h2 id="disable-or-remove-monot">Disable or remove Monot</h2>
+<p>To disable Monot for one session, start Claude with <code>MONOT=0 claude</code>. This stops every Monot hook for that session. Monot adds no memory or handoff record to Claude's context, writes no handoff record, starts no pick and does not add the session to the list of sessions that wait for extraction. The MCP tools still answer when Claude calls them, so Claude can still read, store and delete memories. If you resume an earlier session this way and that session is already on that list, a worker that another session starts can still extract it, new turns included.</p>
+<p>Monot always skips headless sessions. A headless session is one that <code>claude -p</code> starts, with no person who types. The MCP tools still work in a headless session, because they run only when Claude calls them.</p>
+<p>To remove Monot completely, run the three commands below. The last command deletes the whole folder that <code>MONOT_HOME</code> names if you set it, else <code>~/.monot</code>. It deletes every fact, handoff record and setting that Monot wrote there, and also any other file in that folder. You cannot undo it. So look into the folder before you run the command. If the folder is a symlink, the command removes only the link, and you must also delete the folder that the link points to.</p>
+<div class="code" data-copy-root><div class="code-bar"><span>[ sh ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code>claude plugin uninstall monot@monot
+rm ~/.local/bin/monot
+rm -rf "${MONOT_HOME:-$HOME/.monot}"      <span class="c"># every fact, handoff record and setting Monot wrote</span></code></pre></div>
+<p>The <code>rm</code> command does not delete Claude Code's built-in memory. Monot never writes there.</p>
+<h2 id="working-on-monot">Working on Monot</h2>
+<div class="code" data-copy-root><div class="code-bar"><span>[ sh ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code>cargo test                       <span class="c"># Runs the unit tests and the hook tests of the binary.</span>
+cargo build --release            <span class="c"># Builds target/release/monot, which the harness tests run.</span>
+python3 eval/test_harness.py     <span class="c"># Runs the tests of the eval harness itself.</span></code></pre></div>
+<p>Run <code>cargo build --release</code> before the harness tests. Without <code>target/release/monot</code>, the harness reports the tests that need the binary as skipped.</p>
+<p><a href="https://github.com/rajnandan1/monot/blob/main/GLOSSARY.md">GLOSSARY.md</a> defines the words that these docs use, such as handoff record, pointer, gate and extraction.</p>
+<h2 id="sponsor">Sponsor</h2>
+<p>You can support the work on Monot through <a href="https://github.com/sponsors/rajnandan1">GitHub Sponsors</a>.</p>
+<h2 id="license">License</h2>
+<p>Monot uses the MIT license. The text is in <code>LICENSE</code>. <code>third_party/gitleaks/</code> holds the default rules of gitleaks v8.30.1. These rules also use the MIT license. Its text is in the same folder.</p>
+    </article>
+    <nav class="pager" aria-label="previous and next"><a class="prev" href="configuration.html"><span>← previous</span>Configuration</a></nav>
+  </main>
+  <aside class="toc" aria-label="on this page"><p>on this page</p><a href="#statusline">Statusline</a><a href="#where-things-live">Where things live</a><a href="#disable-or-remove-monot">Disable or remove Monot</a><a href="#working-on-monot">Working on Monot</a><a href="#sponsor">Sponsor</a><a href="#license">License</a></aside>
+</div>
+<footer class="foot"><div class="wrap">
+  <div class="foot-name"><img src="../assets/monot-symbol.svg" alt="" width="22" height="22"><span>monot is Assamese for “remember”. MIT license.</span></div>
+  <nav aria-label="footer">
+    <a href="../docs/index.html">docs</a>
+    <a href="../docs/install.html">install</a>
+    <a href="../docs/reference.html">reference</a>
+    <a href="https://github.com/rajnandan1/monot">github</a>
+    <a href="https://github.com/rajnandan1/monot/releases">releases</a>
+    <a href="https://github.com/sponsors/rajnandan1">sponsor <span aria-hidden="true">♥︎</span></a>
+  </nav>
+  <p class="foot-tm">Claude and Claude Code are trademarks of Anthropic. Monot is not affiliated with or endorsed by Anthropic.</p>
+</div></footer>
+<div id="live" class="sr-only" aria-live="polite"></div>
+</body>
+</html>
