@@ -307,7 +307,7 @@ h1, h2, h3 { font-weight: 500; margin: 0; text-wrap: balance; }
   .btn-white:hover { background: var(--cta); color: var(--fg); }
   .copy:hover { border-color: var(--accent); color: var(--accent); }
   .install-tab:hover { color: var(--accent); }
-  .band .install-tab:hover { color: var(--accent-fg); background: var(--accent-2); }
+  .band .install-tab:hover { color: var(--accent-fg); background: color-mix(in srgb, var(--accent) 85%, var(--night)); }
   .band .install-tab[aria-selected="true"]:hover { color: var(--accent); background: var(--bg-2); }
   .rail-tab:hover { background: linear-gradient(var(--wash), var(--wash)), var(--bg); }
   .rail-tab[aria-selected="true"]:hover { background: linear-gradient(var(--line), var(--line)), var(--bg); }

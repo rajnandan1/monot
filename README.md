@@ -256,7 +256,7 @@ Claude sees the tools as `mcp__plugin_monot_monot__recall`, `__remember`, `__for
 
 ## Configuration
 
-Monot reads its settings from `~/.monot/extract.toml`. The settings control [extraction](#extraction) and [picks](#picks). When a session starts and `~/.monot/extract.toml` does not exist, Monot writes the file with one line:
+Monot reads its settings from `~/.monot/extract.toml`. The settings control [extraction](#extraction) and [picks](#picks). The provider is the program that Monot sends its model calls through. The only provider is `claude-code`: your own `claude` program. When a session starts and `~/.monot/extract.toml` does not exist, Monot writes the file with one line:
 
 ```toml
 provider = "claude-code"
@@ -275,13 +275,13 @@ pick = true
 pick_cap = 10
 ```
 
-The context window in the `pick_cap` comment is all the text that Claude sees at one time. Put each comment on a line of its own, with `#` as the first character. Monot does not read a comment at the end of a line as a comment. For example, Monot reads `pick = true  # on` as a value other than `true`, so picks stay off.
+A context window, which the `pick_cap` comment names, is all the text that Claude sees at one time. Put each comment on a line of its own, with `#` as the first character. Monot does not read a comment at the end of a line as a comment. For example, Monot reads `pick = true  # on` as a value other than `true`, so picks stay off.
 
 ### Extraction
 
 Extraction writes the facts that a later session would still need. A background worker reads each finished session and sends it to Claude through your own `claude` program. So Anthropic sees your session text. Extraction needs no API key. If your `claude` program is logged in with a Claude plan, the calls count against the usage limits of your plan and cost nothing extra. If it is logged in with an Anthropic Console account, the calls are billed as API usage. The worker never runs between your prompt and the start of Claude's answer.
 
-Extraction is on by default, because the file that Monot writes when `extract.toml` is missing turns it on. To use another model, add a line such as `model = "claude-opus-5-5"`, with a model ID that `claude --model` accepts. Without a `model` line, Monot uses `claude-sonnet-5-5`. To turn on [picks](#picks), add `pick = true`.
+Extraction is on by default: the file that Monot writes when `extract.toml` is missing names the provider, so extraction runs with no setup. To use another model, add a line such as `model = "claude-opus-5-5"`, with a model ID that `claude --model` accepts. Without a `model` line, Monot uses `claude-sonnet-5-5`. To turn on [picks](#picks), add `pick = true`.
 
 Each session takes two calls to the model. The first call writes the facts. The second call compares them with your stored memories, so that one fact is not stored twice. For both calls:
 

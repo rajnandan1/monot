@@ -50,7 +50,7 @@
     <p class="eyebrow"># memory for claude code</p>
     <h1 class="display">The next session starts where the last one stopped.</h1>
     <p class="lede">Monot gives a new Claude Code session the state that the last session on the same task left: the goal, the identifiers (exact names such as tickets, PRs and paths), the last ask and the last answer. A task is one branch of one repo.</p>
-    <p class="lede">Monot needs no API key and no model endpoint. It runs on Claude Code's own <code>claude</code> command and the login that you already have.</p>
+    <p class="lede">Monot needs no API key and no model endpoint (the web address of a model API) to set up. It runs on Claude Code's own <code>claude</code> command and the login that you already have.</p>
     <div class="hero-install">
       <div class="install">
         <div class="install-tabs" role="tablist" aria-label="how to install">
@@ -71,7 +71,7 @@ claude plugin install monot@monot</code></pre></div>
 7. Tell me to restart Claude Code or start a new session, because the hooks load when a session starts.
 8. Tell me how to check the install: open a session in a git repo, on a branch other than main or master. Send one prompt and wait for the answer. Then run `find ~/.monot/repos -path '*/handoffs/*.md'`. It must list a handoff record for that branch.</code></pre></div>
       </div>
-      <p class="note">You need macOS on Apple silicon and Claude Code with a login. You set up no API key: the first session writes Monot's settings file. The prompt runs the same three commands, and also checks the machine, the PATH and the result. The <a href="docs/install.html">install guide</a> covers updates, source builds and how to check that Monot works.</p>
+      <p class="note">You need macOS on Apple silicon and Claude Code with a login. You set up no API key: the first session writes Monot's settings file, <code>~/.monot/extract.toml</code>. The prompt runs the same three commands, and also checks the machine, the PATH and the result. The <a href="docs/install.html">install guide</a> covers updates, source builds and how to check that Monot works.</p>
       <div class="hero-actions"><a class="btn btn-primary" href="docs/index.html">read the docs</a></div>
     </div>
 
