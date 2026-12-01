@@ -281,11 +281,11 @@ pick_cap = 10
 
 A context window, which the `pick_cap` comment names, is all the text that Claude sees at one time. Put each comment on a line of its own, with `#` as the first character. Monot does not read a comment at the end of a line as a comment. For example, Monot reads `pick = true  # on` as a value other than `true`, so picks stay off. It reads `extract = false  # off` as a value other than `false`, so extraction stays on.
 
-You can turn off each feature that calls a model, or all of Monot:
+You can turn off each feature that calls a model, or Monot's hooks:
 
 - To turn extraction off for good, add the line `extract = false` to `~/.monot/extract.toml`. Picks keep their own setting. Do not delete the file: Monot writes it again, with extraction on, when the next session starts. While extraction is off, Monot still adds each session to the list of sessions that wait for extraction. To turn extraction on again, remove that line or change it to `extract = true`. The worker then also extracts the sessions that joined the list while extraction was off, if Claude Code still has their transcripts. Each of them costs the same `claude -p` calls as any other session.
 - To turn picks off, set `pick = false` in the same file. Extraction keeps its own setting.
-- To turn all of Monot off for one session, start Claude with `MONOT=0 claude`.
+- To turn Monot's hooks off for one session, start Claude with `MONOT=0 claude`. [Disable or remove Monot](#disable-or-remove-monot) says what still works.
 
 ### Extraction
 
@@ -354,7 +354,7 @@ provider = "claude-code"
 pick = true
 ```
 
-To turn picks off, remove the line or change it to `pick = false`. To turn all of Monot off for one session, start Claude with `MONOT=0 claude`.
+To turn picks off, remove the line or change it to `pick = false`. To turn Monot's hooks off for one session, start Claude with `MONOT=0 claude`.
 
 Monot logs each pick to `~/.monot/log/monot.jsonl`:
 
@@ -387,7 +387,7 @@ Then print `$monot` where you want the text to appear.
 
 ## Disable or remove Monot
 
-To disable Monot for one session, start Claude with `MONOT=0 claude`.
+To disable Monot for one session, start Claude with `MONOT=0 claude`. This stops every Monot hook for that session. Monot adds no memory or handoff record to Claude's context, writes no handoff record, starts no pick and does not add the session to the list of sessions that wait for extraction. The MCP tools still answer when Claude calls them, so Claude can still read, store and delete memories. If you resume an earlier session this way and that session is already on that list, a worker that another session starts can still extract it, new turns included.
 
 Monot always skips headless sessions. A headless session is one that `claude -p` starts, with no person who types. The MCP tools still work in a headless session, because they run only when Claude calls them.
 
