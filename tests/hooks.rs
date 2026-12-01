@@ -3281,3 +3281,72 @@ fn an_existing_extract_toml_leaves_the_queue_untouched() {
     worker_done(&w);
     assert_eq!(p.requests().len(), 1);
 }
+
+#[test]
+fn a_skip_keeps_its_cursor_when_session_end_read_the_entry_before_it() {
+    let w = World::new("skip-session-end");
+    w.branch("feat/x");
+    let transcript = queue(&w, "A", &[ago(50, user("Ship the old one")), ago(50, said("Done.", None))], json!({}));
+    let path = w.home.join(".monot/extract/A.json");
+    let queued = fs::read_to_string(&path).unwrap();
+    fs::remove_file(&path).unwrap();
+    assert!(Command::new("mkfifo").arg(&path).status().unwrap().success());
+    let mut end = w.spawn(&["extract"]);
+    end.stdin.take().unwrap().write_all(json!({"session_id": "A", "cwd": w.folder}).to_string().as_bytes()).unwrap();
+    let mut fifo = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    fifo.write_all(queued.as_bytes()).unwrap();
+    let lock = fs::File::create(w.home.join(".monot/extract.toml.lock")).unwrap();
+    let unlocked = lock.try_lock().is_ok();
+    drop(lock);
+    if unlocked {
+        put(&w.root.join("A.json"), &queued);
+        fs::rename(w.root.join("A.json"), &path).unwrap();
+        start(&w, "S");
+    }
+    drop(fifo);
+    assert!(end.wait().unwrap().success());
+    if !unlocked {
+        start(&w, "S");
+    }
+    worker_done(&w);
+    let entry: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let size = fs::metadata(&transcript).unwrap().len();
+    assert_eq!((entry["cursor"].as_u64(), entry["ended"].as_bool()), (Some(size), Some(true)), "unlocked read: {unlocked}");
+}
+
+#[test]
+fn a_run_that_started_before_the_default_file_keeps_the_skip_after_a_success_or_a_strike() {
+    let too_long = (400, json!({"error": {"code": 400, "message": "too long", "metadata": {"error_type": "context_length_exceeded"}}}));
+    for (name, reply, strikes) in [("ok", answer(json!({"facts": [], "claude_md_rules": []})), 0), ("strike", too_long, 1)] {
+        let w = World::new(&format!("skip-run-{name}"));
+        w.branch("feat/x");
+        let transcript = w.root.join("A.jsonl");
+        let (during, grown) = (w.clone(), transcript.clone());
+        let p = Provider::start_with(vec![reply], move |_| {
+            let more: String = [ago(40, user("Ship the new one")), ago(40, said("Shipped.", None))].iter().map(|l| format!("{l}\n")).collect();
+            fs::OpenOptions::new().append(true).open(&grown).unwrap().write_all(more.as_bytes()).unwrap();
+            fs::remove_file(during.home.join(".monot/extract.toml")).unwrap();
+            start(&during, "S");
+        });
+        extraction_on(&w, &p);
+        queue(&w, "A", &[ago(50, user("Ship the old one")), ago(50, said("Done.", None))], json!({}));
+        w.run(&["extract", "--job"], "");
+        worker_done(&w);
+        let entry: Value = serde_json::from_str(&fs::read_to_string(w.home.join(".monot/extract/A.json")).unwrap()).unwrap();
+        let size = fs::metadata(&transcript).unwrap().len();
+        assert_eq!((entry["cursor"].as_u64(), entry["strikes"].as_u64()), (Some(size), Some(strikes)), "{name}");
+        assert_eq!(p.requests().len(), 1, "{name}");
+    }
+}
+
+#[test]
+fn a_session_start_step_that_fails_is_logged_and_the_later_steps_still_run() {
+    let w = World::new("handoff-fails");
+    w.branch("feat/x");
+    put(&w.home.join(".monot/sessions"), "");
+    start(&w, "S");
+    let errors = log_of(&w, "error");
+    assert!(errors.iter().any(|e| e["cmd"] == "handoff"), "{errors:?}");
+    assert!(w.home.join(".monot/extract.toml").exists(), "the default file is still written");
+    wait_for(&w.home.join(".monot/stats/state.json"), "attempted_at");
+}

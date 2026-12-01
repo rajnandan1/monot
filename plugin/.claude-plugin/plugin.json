@@ -1,6 +1,6 @@
 {
   "name": "monot",
-  "version": "0.16.1",
+  "version": "0.16.2",
   "description": "Hands a new Claude Code session the state its task was left in by the last session",
   "author": {
     "name": "Raj Nandan Sharma"

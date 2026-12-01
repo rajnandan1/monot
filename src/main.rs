@@ -78,8 +78,23 @@ fn session_skipped() -> bool {
             .any(|p| project.starts_with(p))
 }
 
-/// SessionStart: show what is due, record where the session starts, retire idle records, start the jobs.
+/// SessionStart: each step runs even when one before it fails, and each failure is logged.
 fn handoff() -> Result<()> {
+    let steps = [
+        start_session(),
+        extract::default_settings(&home()).map_err(Into::into),
+        detach(&["extract", "--job"], Stdio::null()).map(drop),
+        detach(&["update", "--job"], Stdio::null()).map(drop),
+        detach(&["stats", "--job"], Stdio::null()).map(drop),
+    ];
+    for e in steps.into_iter().filter_map(Result::err) {
+        log(json!({"event": "error", "cmd": "handoff", "error": e.to_string()}));
+    }
+    Ok(())
+}
+
+/// Show what is due, record where the session starts, retire idle records.
+fn start_session() -> Result<()> {
     let input = read_input()?;
     let sid = session_id(&input)?;
     let due: Vec<String> = update::take_message()
@@ -109,12 +124,6 @@ fn handoff() -> Result<()> {
     if source == "resume" {
         extract::mark_ended(&sid, false)?;
     }
-    if let Err(e) = extract::default_settings(&home()) {
-        log(json!({"event": "error", "cmd": "handoff", "error": e.to_string()}));
-    }
-    detach(&["extract", "--job"], Stdio::null())?;
-    detach(&["update", "--job"], Stdio::null())?;
-    detach(&["stats", "--job"], Stdio::null())?;
     Ok(())
 }
 
