@@ -606,6 +606,9 @@ class HarnessTest(unittest.TestCase):
             with open(seen) as fh:
                 self.assertEqual(json.load(fh), dict(user="made-up-user", path=fake + ":/usr/bin:/bin",
                                                      keychains=os.path.expanduser("~/Library/Keychains"), files=["extract.toml"]))
+            harness.replay_cases(binary, [case], {}, "")
+            with open(seen) as fh:
+                self.assertEqual(json.load(fh)["path"], fake + ":/usr/bin:/bin", "an empty extract.toml is a Plan config")
             os.environ["PATH"] = empty + ":/usr/bin:/bin"
             self.assertRaises(SystemExit, harness.replay_cases, binary, [case], {}, provider)
         os.remove(os.path.join(orhome, "extract.toml"))

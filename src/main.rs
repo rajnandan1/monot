@@ -109,7 +109,9 @@ fn handoff() -> Result<()> {
     if source == "resume" {
         extract::mark_ended(&sid, false)?;
     }
-    extract::default_settings(&home())?;
+    if let Err(e) = extract::default_settings(&home()) {
+        log(json!({"event": "error", "cmd": "handoff", "error": e.to_string()}));
+    }
     detach(&["extract", "--job"], Stdio::null())?;
     detach(&["update", "--job"], Stdio::null())?;
     detach(&["stats", "--job"], Stdio::null())?;

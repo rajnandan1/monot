@@ -854,7 +854,7 @@ def pick_cap(toml):
 def plan_env(env, provider):
     """A case home's `env` with what the Plan provider's `claude` needs when `provider` names it: the real Keychains
     linked into the scratch HOME, USER, and the folder of `claude` on the harness's own PATH first on PATH."""
-    if not provider or not names_plan_provider(provider):
+    if provider is None or not names_plan_provider(provider):
         return env
     claude = shutil.which("claude")
     if not claude:
@@ -954,7 +954,7 @@ def replay_cases(binary, cases, mains, provider=None, frozen=None):
                     else:
                         place(home if kind == "home" else folder, typed[2:] if kind == "home" else typed,
                               os.path.join(frozen, "blobs", h))
-            if provider:
+            if provider is not None:
                 pick_home(env["MONOT_HOME"], provider)
                 ask.update(prompt_id=c["id"], transcript_path=os.path.join(tmp, "t%d.jsonl" % i))
                 if frozen:
@@ -982,7 +982,7 @@ def replay_cases(binary, cases, mains, provider=None, frozen=None):
                 injected=[fix(a) for a in recall.get("injected", [])], dropped=recall.get("dropped", {}),
                 errors=[e.get("error", "")[:60] for e in events if e.get("event") == "error"], memories=memories,
                 drift=drift))
-            if provider and not results[-1]["skipped"] and c.get("state", {}).get("picks", 0) < pick_cap(provider):
+            if provider is not None and not results[-1]["skipped"] and c.get("state", {}).get("picks", 0) < pick_cap(provider):
                 line = wait_pick(log, c["session"])
                 try:
                     with open(os.path.join(env["MONOT_HOME"], "picks", c["session"], c["id"] + ".json")) as fh:
@@ -2058,7 +2058,7 @@ def replay_case(folder, runs=None, binary=BINARY, says=None, dedupe_fn=None):
                 entry.update(transcript=os.path.join(project, os.path.basename(entry["transcript"])), main=work)
                 with open(path, "w") as fh:
                     json.dump(entry, fh)
-            if provider:
+            if provider is not None:
                 pick_home(orhome, provider)
             env = plan_env(dict(HOME=home, MONOT_HOME=orhome, CLAUDE_CODE_ENTRYPOINT="cli", CLAUDE_PROJECT_DIR=work,
                                 PATH="/usr/bin:/bin", MONOT_POLL="0"), provider)

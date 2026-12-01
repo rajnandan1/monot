@@ -1008,7 +1008,7 @@ pub fn default_settings(home: &Path) -> std::io::Result<()> {
     if path.symlink_metadata().is_ok() {
         return Ok(());
     }
-    skip_queued(&home.join("extract"));
+    skip_queued(&home.join("extract"))?;
     match fs::OpenOptions::new().write(true).create_new(true).open(path) {
         Ok(mut file) => file.write_all(DEFAULT_SETTINGS.as_bytes()),
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
@@ -1017,7 +1017,9 @@ pub fn default_settings(home: &Path) -> std::io::Result<()> {
 }
 
 /// Moves each queued session's cursor to the end of its transcript. The entry stays, so a later turn is extracted.
-fn skip_queued(dir: &Path) {
+/// Every entry is tried, and the first entry that cannot be saved is the error.
+fn skip_queued(dir: &Path) -> std::io::Result<()> {
+    let mut saved = Ok(());
     for item in fs::read_dir(dir).into_iter().flatten().flatten() {
         let path = item.path();
         if path.extension().is_none_or(|x| x != "json") {
@@ -1027,9 +1029,10 @@ fn skip_queued(dir: &Path) {
         let Ok(meta) = fs::metadata(&e.transcript) else { continue };
         e.cursor = e.cursor.max(meta.len());
         if let Err(err) = save(&path, &e) {
-            crate::log(json!({"event": "error", "cmd": "handoff", "error": err.to_string()}));
+            saved = saved.and(Err(std::io::Error::other(format!("{}: {err}", path.display()))));
         }
     }
+    saved
 }
 
 pub struct Settings {
@@ -1055,10 +1058,10 @@ impl Settings {
         if let Some(other) = value("provider").filter(|p| p != "claude-code") {
             return Err(format!("unknown provider {other} in extract.toml"));
         }
-        // A file from before 0.16.0 names an API endpoint, and its model ID is the API's, not one `claude` accepts.
-        let model = match value("base_url") {
-            Some(_) => PLAN_MODEL.into(),
-            None => value("model").unwrap_or_else(|| PLAN_MODEL.into()),
+        // A file from before 0.16.0 names an API endpoint and no provider, and its model ID is the API's.
+        let model = match (value("provider"), value("base_url")) {
+            (None, Some(_)) => PLAN_MODEL.into(),
+            _ => value("model").unwrap_or_else(|| PLAN_MODEL.into()),
         };
         let extract = value("extract").as_deref() != Some("false");
         let pick = value("pick").as_deref() == Some("true");
@@ -1270,6 +1273,31 @@ mod tests {
     }
 
     #[test]
+    fn default_settings_wait_for_every_queued_cursor() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = std::env::temp_dir().join(format!("monot-defaults-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        let queue = home.join("extract");
+        fs::create_dir_all(&queue).unwrap();
+        let transcript = home.join("t.jsonl");
+        fs::write(&transcript, "{}\n{}\n").unwrap();
+        let entry = queue.join("s1.json");
+        let queued = Entry {
+            transcript: transcript.display().to_string(),
+            ..Default::default()
+        };
+        save(&entry, &queued).unwrap();
+        fs::set_permissions(&queue, fs::Permissions::from_mode(0o555)).unwrap();
+        assert!(default_settings(&home).is_err(), "a cursor that cannot be saved stops the write");
+        assert!(!home.join("extract.toml").exists());
+        fs::set_permissions(&queue, fs::Permissions::from_mode(0o755)).unwrap();
+        default_settings(&home).unwrap();
+        assert_eq!(fs::read_to_string(home.join("extract.toml")).unwrap(), DEFAULT_SETTINGS);
+        assert_eq!(load(&entry).unwrap().cursor, 6);
+        fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
     fn settings_load_the_plan_provider() {
         let home = std::env::temp_dir().join(format!("monot-settings-{}", std::process::id()));
         let _ = fs::remove_dir_all(&home);
@@ -1290,6 +1318,8 @@ mod tests {
         assert_eq!(load("pick = true\n").unwrap().model, PLAN_MODEL, "no provider line is the Plan provider");
         let old = load("base_url = \"https://openrouter.ai/api/v1\"\nmodel = \"anthropic/claude-sonnet-5.5\"\npick = true\n").unwrap();
         assert_eq!((old.model.as_str(), old.pick), (PLAN_MODEL, true), "an API file from before 0.16.0 runs on the Plan provider");
+        let moved = load("provider = \"claude-code\"\nbase_url = \"https://openrouter.ai/api/v1\"\nmodel = \"claude-opus-5-5\"\n").unwrap();
+        assert_eq!(moved.model, "claude-opus-5-5", "a provider line keeps its model next to an old base_url");
         assert_eq!(
             load("provider = \"openai\"\n").err().unwrap(),
             "unknown provider openai in extract.toml"
