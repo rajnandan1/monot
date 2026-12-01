@@ -193,19 +193,38 @@ h1, h2, h3 { font-weight: 500; margin: 0; text-wrap: balance; }
 .demo[data-play="reveal"] .demo-record { transition: clip-path 700ms var(--ease-out) 80ms; }
 .demo[data-play="reveal"] .demo-recall { transition: opacity 400ms var(--ease-out) 560ms, transform 400ms var(--ease-out) 560ms; }
 
-/* fig 3: memory layers */
-.layers-body { display: grid; gap: 18px; }
-.layers-way { margin: 0; max-width: 60em; color: var(--fg-muted); font-size: 12.5px; }
-.layer { display: grid; gap: 10px; min-width: 0; padding: 16px 18px 18px; border: 1px solid var(--border); background: var(--bg); }
-.layer-repo { background: var(--bg-2); }
-.layer-task { border-left: 2px solid var(--accent); }
-.layer > .layer { margin-bottom: 8px; }
-.layer-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-size: 12px; font-weight: 500; color: var(--fg-muted); }
-.layer-tag { color: var(--accent); font-size: 14px; font-weight: 600; }
-.layer-items { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; font-size: 12.5px; color: var(--fg-muted); }
-.layer-items b { color: var(--fg); font-weight: 600; }
-.layer-way { margin: 0; padding-top: 10px; border-top: 1px dashed var(--border); color: var(--fg-muted); font-size: 12px; }
+/* fig 7: memory layers */
+.mem { display: grid; background-image: radial-gradient(circle at 1px 1px, var(--line) 1.2px, transparent 0); background-size: 26px 26px; }
+.mem-tree, .mem-session { min-width: 0; padding: 24px 28px 28px; }
+.mem-session { border-top: 1px solid var(--border); background: var(--bg); }
+.mem-head { margin: 0 0 16px; color: var(--fg-muted); font-size: 12px; }
+.mem-note { margin: 0 0 18px; color: var(--fg-muted); font-size: 12.5px; }
+.tree, .tree ul { list-style: none; margin: 0; padding: 0; }
+.tree ul { margin-left: 7px; }
+.tree li { position: relative; padding: 0 0 10px 22px; }
+.tree ul > li::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; border-left: 1px solid var(--border); }
+.tree ul > li:last-child::before { bottom: auto; height: 11px; }
+.tree ul > li::after { content: ""; position: absolute; left: 0; top: 11px; width: 14px; border-top: 1px solid var(--border); }
+.tree > li { padding-left: 0; }
+.tree .node { display: inline-block; margin-right: 10px; color: var(--fg); font-size: 12.5px; font-weight: 600; line-height: 22px; overflow-wrap: anywhere; }
+.tree .what { color: var(--fg-muted); font-size: 12px; }
+.tree .via { display: block; color: var(--accent); font-size: 12px; }
+.tree .via::before { content: "→ "; }
+.tree li.own > .node { padding: 0 6px; border-left: 2px solid var(--accent); background: var(--bg); }
+.tree li.none > .node { color: var(--fg-muted); font-weight: 500; text-decoration: line-through; text-decoration-color: var(--fg-dim); }
+.tree li.ext { margin-top: 6px; padding-top: 12px; border-top: 1px dashed var(--border); }
+.edges { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; }
+.edges li { display: grid; gap: 4px; font-size: 12.5px; color: var(--fg-muted); }
+.edges .edge { display: flex; align-items: center; color: var(--accent); font-size: 12px; font-weight: 600; }
+.edges .edge::before { content: ""; order: -2; flex: 0 0 28px; height: 1px; background: var(--accent); }
+.edges .edge::after { content: ""; order: -1; width: 0; height: 0; margin-right: 8px; border-left: 6px solid var(--accent); border-block: 4px solid transparent; }
+.edges li.out .edge::after { order: -3; margin-right: 0; border-left: 0; border-right: 6px solid var(--accent); }
+.edges li.out .edge::before { margin-right: 8px; }
 .layers-cap { padding: 14px 28px; border-top: 1px solid var(--border); background: var(--bg); color: var(--fg-muted); font-size: 12px; }
+@media (min-width: 1100px) {
+  .mem { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+  .mem-session { border-top: 0; border-left: 1px solid var(--border); }
+}
 
 /* sections */
 .section { padding: 72px 0; border-top: 1px solid var(--border); }
@@ -368,8 +387,7 @@ h1, h2, h3 { font-weight: 500; margin: 0; text-wrap: balance; }
   .display { font-size: 32px; letter-spacing: -1px; }
   .h2 { font-size: 24px; letter-spacing: -1px; }
   .fig-body { padding: 16px; }
-  .layer { padding: 12px 12px 14px; }
-    .layers-cap { padding-inline: 16px; }
+    .layers-cap, .mem-tree, .mem-session { padding-inline: 16px; }
   .fig-rule { display: none; }
   .fig-title { flex: 1; text-align: center; }
   .demo-prompt { font-size: 13px; padding: 12px; gap: 10px; }
