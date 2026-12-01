@@ -275,7 +275,7 @@ pick = true
 pick_cap = 10
 ```
 
-Put each comment on a line of its own, with `#` as the first character. Monot does not read a comment at the end of a line as a comment. For example, Monot reads `pick = true  # on` as a value other than `true`, so picks stay off.
+The context window in the `pick_cap` comment is all the text that Claude sees at one time. Put each comment on a line of its own, with `#` as the first character. Monot does not read a comment at the end of a line as a comment. For example, Monot reads `pick = true  # on` as a value other than `true`, so picks stay off.
 
 ### Extraction
 
@@ -300,7 +300,7 @@ To check extraction:
 
 The worker starts each time a session starts or ends, and after each turn. It takes each session that ended, or that is quiet. Quiet means that the last line of the session's transcript is 30 minutes old or older, by the line's `timestamp`. While a session has turns that the worker did not read, the worker checks again each minute. When no such turns are left, the worker stops. The worker reads only the turns that it did not read before. It sends the earlier turns too, but only as context. Only one worker runs at a time.
 
-The worker sends a short form of the session. The short form holds your prompts, Claude's text, and one line per tool call. A tool line keeps the first 200 characters of the call. An MCP call with a text body, such as a comment, keeps the first 1,000 characters of the body. The short form also holds Claude's text and tool calls after a task notification, which is the message that Claude Code sends to itself when background work finishes. They go under a line that holds none of the notification's own text. It holds no tool output, and it leaves out calls to Monot's own tools, `recall`, `remember`, `forget` and `stats`. Monot replaces each secret in it with `[REDACTED:<rule-id>]` first.
+The worker sends a short form of the session. The short form holds your prompts, Claude's text, and one line per tool call. A tool line keeps the first 200 characters of the call. An MCP call with a text body, such as a comment, keeps the first 1,000 characters of the body. The short form also holds Claude's text and tool calls after a task notification. A task notification is the message that Claude Code sends to itself when background work finishes. The text and tool calls go under a line that holds none of the notification's own text. The short form holds no tool output, and it leaves out calls to Monot's own tools, `recall`, `remember`, `forget` and `stats`. Monot replaces each secret in it with `[REDACTED:<rule-id>]` first.
 
 The second call to the model stops duplicate facts and fixes old ones. This step is dedupe. Dedupe compares each new fact with the 10 most similar memories. It also adds up to 10 more memories that name the same ticket ID, PR number or path as the fact. It also adds each memory that the session received, so a session can correct a memory that it used even when no fact looks like that memory. A state fact past its expiry date is never on the list. The model sees when the last new turn of the session ended, and when each memory last changed. A memory that changed later is newer than the fact, and the newer text wins. Then the model picks one of three actions for the fact:
 

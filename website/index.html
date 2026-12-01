@@ -72,6 +72,7 @@ claude plugin install monot@monot</code></pre></div>
 8. Tell me how to check the install: open a session in a git repo, on a branch other than main or master. Send one prompt and wait for the answer. Then run `find ~/.monot/repos -path '*/handoffs/*.md'`. It must list a handoff record for that branch.</code></pre></div>
       </div>
       <p class="note">You need macOS on Apple silicon and Claude Code with a login. You set up no API key: the first session writes Monot's settings file. The prompt runs the same three commands, and also checks the machine, the PATH and the result. The <a href="docs/install.html">install guide</a> covers updates, source builds and how to check that Monot works.</p>
+      <div class="hero-actions"><a class="btn btn-primary" href="docs/index.html">read the docs</a></div>
     </div>
 
     <p class="fig-cap hero-cap">A made-up example. Yesterday a session worked on ticket ABC-12, on the branch <code>abc-12-empty-rows</code>. Today you open a new session in the same repo and send one prompt. The first block is the handoff record of the branch. The last line is one recalled memory. Each memory has an address, a stable ID such as <code>github.com/acme/exporter/windows-runner-timeout</code>, that Claude can use to read the whole memory.</p>
@@ -191,7 +192,7 @@ Opened #48. CI passes except the Windows job, which times out in `cargo test exp
   <section class="section" id="layers"><div class="wrap">
     <p class="eyebrow"># memory layers</p>
     <h2 class="h2">Each memory has a scope.</h2>
-    <p class="lede">A handoff record belongs to one task. Facts and Claude Code's built-in memory (the memory files that Claude Code itself keeps for a project) belong to the repo, so every branch and worktree can recall them. Global memories belong to no repo, so every repo can recall them.</p>
+    <p class="lede">A handoff record belongs to one task. Claude Code's built-in memory is the set of memory files that Claude Code itself keeps for a project. Facts and the built-in memory belong to the repo, so every branch and worktree can recall them. Global memories belong to no repo, so every repo can recall them.</p>
     <figure class="fig layers-fig">
       <div class="fig-bar" aria-hidden="true"><span class="fig-ico">&gt;_</span><span class="fig-rule"></span><span class="fig-title">[ fig. 7 · memory layers ]</span><span class="fig-rule"></span><span class="fig-ico">⌗</span></div>
       <div class="fig-body layers-body">
@@ -215,7 +216,7 @@ Opened #48. CI passes except the Windows job, which times out in `cargo test exp
             <li><b>global memories</b>: <code>~/.monot/global/</code></li>
           </ul>
         </div>
-        <p class="layers-way">The repo and global layers reach Claude in two ways: recall adds at most 3 of their memories to each prompt, through the gate, and the MCP tools read them when Claude calls a tool. Extraction writes new facts after a session ends.</p>
+        <p class="layers-way">The repo and global layers reach Claude in two ways. On each prompt, recall adds at most 3 of their memories, through the gate. When Claude calls an MCP tool, the tool reads them. Extraction writes new facts after a session ends.</p>
       </div>
       <figcaption class="layers-cap">Figure 7. Three nested boxes: the task, inside the repo, inside the global layer. The narrowest scope is at the top.</figcaption>
     </figure>
@@ -224,13 +225,13 @@ Opened #48. CI passes except the Windows job, which times out in `cargo test exp
   <section class="section"><div class="wrap">
     <p class="eyebrow"># where your data goes</p>
     <h2 class="h2">Your memories live in plain files on your machine.</h2>
-    <p class="lede"><a href="docs/configuration.html#extraction">Extraction</a> is on by default. It sends each finished session to Anthropic through <code>claude</code>, the command that runs Claude Code. It also sends the stored memories that are most like the new facts, so that Monot does not store one fact twice. With a Claude plan login, the calls cost nothing extra. With an Anthropic Console login, they are billed as API usage. <a href="docs/configuration.html#picks">Picks</a> ask an LLM (a large language model, such as Claude) to choose one memory for your prompt. They stay off until you turn them on. Nothing else leaves your machine. To turn Monot off for one session, start Claude with <code>MONOT=0 claude</code>. The <a href="docs/configuration.html">configuration page</a> has the details.</p>
+    <p class="lede"><a href="docs/configuration.html#extraction">Extraction</a> is on by default. To turn Monot off for one session, start Claude with <code>MONOT=0 claude</code>; the <a href="docs/reference.html#disable-or-remove-monot">reference page</a> also shows how to remove it. Extraction sends each finished session to Anthropic through <code>claude</code>, the command that runs Claude Code. It also sends the stored memories that are most like the new facts, so that Monot does not store one fact twice. With a Claude plan login, the calls cost nothing extra. With an Anthropic Console login, they are billed as API usage. <a href="docs/configuration.html#picks">Picks</a> ask an LLM (a large language model, such as Claude) to choose one memory for your prompt. They stay off until you turn them on. Nothing else leaves your machine.</p>
     <div class="cells">
       <div class="cell"><b>no API key</b><span>Extraction runs through your own <code>claude</code> command and its login. You set up no API key and no model endpoint.</span></div>
       <div class="cell"><b>0 model calls</b><span>between your prompt and the start of Claude's answer. Picks, which are off by default, call a model in the background and never delay that start.</span></div>
       <div class="cell"><b>~/.monot/</b><span>holds Monot's memories and handoff records as plain Markdown files. The search index, <code>~/.monot/index.db</code>, is a local SQLite file and only a cache.</span></div>
       <div class="cell"><b>one binary</b><span><code>monot</code> runs every hook and the MCP server. Claude Code starts them, so you run no service of your own.</span></div>
-      <div class="cell"><b>[REDACTED]</b><span>Monot replaces each secret, such as an API key, with <code>[REDACTED:&lt;rule-id&gt;]</code> before it writes a handoff record, and before extraction or a pick sends text to Anthropic. The rules come from gitleaks, a secret scanner.</span></div>
+      <div class="cell"><b>[REDACTED]</b><span>Monot replaces each secret, such as an API key, with <code>[REDACTED:&lt;rule-id&gt;]</code>. It does this before it writes a handoff record, and before extraction or a pick sends text to Anthropic. The rules come from gitleaks, a secret scanner.</span></div>
       <div class="cell"><b>MONOT=0</b><span>Start Claude with <code>MONOT=0 claude</code> to turn Monot off for one session.</span></div>
     </div>
   </div></section>
