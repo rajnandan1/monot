@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
@@ -1005,14 +1005,20 @@ const DEFAULT_SETTINGS: &str = "provider = \"claude-code\"\npick = true\npick_ca
 /// marked as read first: a worker that finds no file sends nothing, so none sends an old turn in between.
 pub fn default_settings(home: &Path) -> std::io::Result<()> {
     let path = home.join("extract.toml");
+    let lock = fs::File::create(home.join("extract.toml.lock"))?;
+    lock.lock()?;
     if path.symlink_metadata().is_ok() {
         return Ok(());
     }
     skip_queued(&home.join("extract"))?;
-    match fs::OpenOptions::new().write(true).create_new(true).open(path) {
-        Ok(mut file) => file.write_all(DEFAULT_SETTINGS.as_bytes()),
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-        Err(e) => Err(e),
+    // A hard link publishes the whole file or nothing, and never replaces one.
+    let tmp = home.join("extract.toml.tmp");
+    fs::write(&tmp, DEFAULT_SETTINGS)?;
+    let linked = fs::hard_link(&tmp, &path);
+    fs::remove_file(&tmp)?;
+    match linked {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(e),
+        _ => Ok(()),
     }
 }
 
@@ -1020,8 +1026,13 @@ pub fn default_settings(home: &Path) -> std::io::Result<()> {
 /// Every entry is tried, and the first entry that cannot be saved is the error.
 fn skip_queued(dir: &Path) -> std::io::Result<()> {
     let mut saved = Ok(());
-    for item in fs::read_dir(dir).into_iter().flatten().flatten() {
-        let path = item.path();
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    for item in entries {
+        let path = item?.path();
         if path.extension().is_none_or(|x| x != "json") {
             continue;
         }
@@ -1262,6 +1273,19 @@ mod tests {
             return strict(&v["items"]);
         }
         true
+    }
+
+    #[test]
+    fn an_unlistable_queue_writes_no_default_settings() {
+        let home = std::env::temp_dir().join(format!("monot-default-settings-{}", std::process::id()));
+        fs::create_dir_all(&home).unwrap();
+        fs::write(home.join("extract"), "").unwrap();
+        assert!(default_settings(&home).is_err() && !home.join("extract.toml").exists());
+        fs::remove_file(home.join("extract")).unwrap();
+        default_settings(&home).unwrap();
+        assert_eq!(fs::read_to_string(home.join("extract.toml")).unwrap(), DEFAULT_SETTINGS);
+        assert!(!home.join("extract.toml.tmp").exists());
+        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]

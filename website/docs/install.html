@@ -83,7 +83,7 @@ claude plugin install monot@monot</code></pre></div>
 <ol><li>Open a Claude Code session in a git repo, on any branch except <code>main</code> or <code>master</code>.</li><li>Send one prompt.</li><li>Wait for Claude to finish its answer.</li><li>Run the command below. It lists the handoff records. One of them must be for your branch.</li></ol>
 <div class="code" data-copy-root><div class="code-bar"><span>[ sh ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code>find ~/.monot/repos -path '*/handoffs/*.md'</code></pre></div>
 <h2 id="update">Update</h2>
-<p>Monot updates itself in the background, at most once in 24 hours. It replaces the binary first, then it updates the plugin. Sessions that were open before an update get the new MCP server and plugin after a restart of Claude Code.</p>
+<p>Monot updates itself in the background. It looks for a new release at most once in 24 hours. It replaces the binary first, then it updates the plugin. While the plugin is older than the binary, a later session start tries the plugin update again, with no 24-hour limit. Sessions that were open before an update get the new MCP server and plugin after a restart of Claude Code.</p>
 <p>To turn off the update check for every session, set <code>MONOT_UPDATE</code> to <code>0</code> in the <code>env</code> key of <code>~/.claude/settings.json</code>:</p>
 <div class="code" data-copy-root><div class="code-bar"><span>[ json ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code>{
   <span class="k">"env"</span>: {
