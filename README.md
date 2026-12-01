@@ -283,7 +283,7 @@ A context window, which the `pick_cap` comment names, is all the text that Claud
 
 You can turn off each feature that calls a model, or all of Monot:
 
-- To turn extraction off for good, add the line `extract = false` to `~/.monot/extract.toml`. Picks stay as they are. Do not delete the file: Monot writes it again, with extraction on, when the next session starts. While extraction is off, sessions still join its queue. To turn extraction on again, remove that line or change it to `extract = true`. The worker then also reads the sessions from the time it was off, if Claude Code still has their transcripts.
+- To turn extraction off for good, add the line `extract = false` to `~/.monot/extract.toml`. Picks stay as they are. Do not delete the file: Monot writes it again, with extraction on, when the next session starts. While extraction is off, Monot still adds each session to the list of sessions that wait for extraction. To turn extraction on again, remove that line or change it to `extract = true`. The worker then also reads the sessions from the time when extraction was off, if Claude Code still has their transcripts.
 - To turn picks off, set `pick = false` in the same file. Extraction stays as it is.
 - To turn all of Monot off for one session, start Claude with `MONOT=0 claude`.
 
@@ -339,7 +339,7 @@ The request holds at most 32,000 characters. Monot cuts the oldest turns first. 
 
 The prompt hook does not wait for the job. Claude starts its answer while the job runs. So the call to the provider never delays the start of Claude's answer.
 
-The plugin also has a tool hook. Claude Code runs it after each tool call that Claude makes. A pick reaches Claude in the same answer, the one to your prompt: it arrives with the result of the first tool call that finds the pick ready. Monot drops the pick when the answer makes no tool call after the pick is ready, or when the answer ends before the pick is ready. Monot never gives a pick to a subagent, which is a helper agent that Claude starts for one part of the work.
+The plugin also has a tool hook. Claude Code runs it after each tool call that Claude makes. A pick reaches Claude during the answer to your prompt, with the result of the first tool call that finds the pick ready. Monot drops the pick when the answer makes no tool call after the pick is ready, or when the answer ends before the pick is ready. Monot never gives a pick to a subagent, which is a helper agent that Claude starts for one part of the work.
 
 A picked memory skips the gate. Monot still drops a pick in each case where it does not inject a memory, as listed in [Recalled memories](#recalled-memories). It also drops a pick that is an echo of the prompt.
 
