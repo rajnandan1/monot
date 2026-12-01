@@ -1637,7 +1637,8 @@ def freeze_set(out, since, until):
         calls = sum(1 for x in mine if x["event"] == "pick" and x["at"] - x.get("ms", 0) < e["started_at"]
                     and x.get("skip") not in ("too_big", "cap", "running"))
         c["state"] = dict(ledger=ledger, picks=calls)
-        pick = next((x for x in by_session[sid] if x["event"] == "pick" and abs(x["at"] - x.get("ms", 0) - e["started_at"]) < 2000), None)
+        gap = lambda x: abs(x["at"] - x.get("ms", 0) - e["started_at"])
+        pick = min((x for x in by_session[sid] if x["event"] == "pick" and gap(x) < 2000), key=gap, default=None)
         deliver = pick and next((x for x in by_session[sid] if x["event"] == "deliver" and x["prompt_id"] == pick["prompt_id"]
                                  and x.get("memory") == pick.get("memory")), None)
         c["live"] = dict(gate=[a for a in e["injected"] if a in (e.get("via") or {})], pick=pick and pick.get("memory"),

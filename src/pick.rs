@@ -65,7 +65,7 @@ pub fn job(started: u128) -> crate::Result<()> {
     let dir = dir(&sid);
     fs::create_dir_all(&dir)?;
     let running = dir.join(format!("{id}.running"));
-    if !claim(&running)? {
+    if !claim(&running, &sid)? {
         crate::log(json!({"event": "pick", "session": sid, "prompt_id": id, "memory": null, "skip": "running",
                           "ms": crate::now_ms() - started}));
         return Ok(());
@@ -356,12 +356,14 @@ fn dir(sid: &str) -> PathBuf {
     crate::home().join("picks").join(sid)
 }
 
-/// Creates the job's `.running`, or false while another job holds one that is not `STALE`.
-fn claim(running: &Path) -> std::io::Result<bool> {
+/// Creates the job's `.running`, or false while another job holds one that is not `STALE`. The session lock keeps a
+/// second job from removing the marker that the first one created in place of a stale one.
+fn claim(running: &Path, sid: &str) -> crate::Result<bool> {
     match fs::File::create_new(running) {
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-        created => return created.map(|_| true),
+        created => return Ok(created.map(|_| true)?),
     }
+    let _lock = crate::load_session(sid)?;
     let age = fs::metadata(running).and_then(|m| m.modified()).map(|t| t.elapsed().unwrap_or_default());
     if !age.is_ok_and(|a| a > STALE) {
         return Ok(false);
