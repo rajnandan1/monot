@@ -130,6 +130,23 @@ fn save(path: &Path, e: &Entry) -> crate::Result<()> {
     Ok(crate::write_atomic(path, &serde_json::to_string(e)?)?)
 }
 
+/// `default_settings` holds this lock while it marks the queue as read, so a change to an entry waits for that.
+fn settings_lock(home: &Path) -> std::io::Result<fs::File> {
+    let lock = fs::File::create(home.join("extract.toml.lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+/// Reads, changes and saves a queue entry under `settings_lock`; a missing entry stays missing.
+fn change_entry(path: &Path, change: impl FnOnce(&mut Entry)) -> crate::Result<()> {
+    let _lock = settings_lock(&crate::home())?;
+    let Some(mut e) = load(path) else {
+        return Ok(());
+    };
+    change(&mut e);
+    save(path, &e)
+}
+
 /// Ticket 17: only the capture writer creates a session's entry, so a skipped session never enters the queue. Facts
 /// are always scoped to a repo (ticket 21), so a session outside one has nowhere to put them.
 pub fn enqueue(sid: &str, transcript: &str, repo: &git::Repo) -> crate::Result<()> {
@@ -154,14 +171,7 @@ pub fn enqueue(sid: &str, transcript: &str, repo: &git::Repo) -> crate::Result<(
 
 /// SessionEnd sets `ended`; a resumed session clears it, so it waits for its end or a quiet half hour again.
 pub fn mark_ended(sid: &str, ended: bool) -> crate::Result<()> {
-    let path = entry_path(sid);
-    match load(&path) {
-        Some(mut e) if e.ended != ended => {
-            e.ended = ended;
-            save(&path, &e)
-        }
-        _ => Ok(()),
-    }
+    change_entry(&entry_path(sid), |e| e.ended = ended)
 }
 
 /// `monot extract --job`: one worker at a time takes every due session, oldest quiet clock first, and polls while
@@ -214,8 +224,11 @@ pub fn work() -> crate::Result<()> {
                 break;
             }
         }
-        e.ended = load(&path).map_or(e.ended, |fresh| fresh.ended);
-        save(&path, &e)?;
+        change_entry(&path, |fresh| {
+            fresh.cursor = fresh.cursor.max(e.cursor);
+            fresh.strikes = e.strikes;
+            fresh.failed = e.failed;
+        })?;
     }
     Ok(())
 }
@@ -1005,8 +1018,7 @@ const DEFAULT_SETTINGS: &str = "provider = \"claude-code\"\npick = true\npick_ca
 /// marked as read first: a worker that finds no file sends nothing, so none sends an old turn in between.
 pub fn default_settings(home: &Path) -> std::io::Result<()> {
     let path = home.join("extract.toml");
-    let lock = fs::File::create(home.join("extract.toml.lock"))?;
-    lock.lock()?;
+    let _lock = settings_lock(home)?;
     if path.symlink_metadata().is_ok() {
         return Ok(());
     }
