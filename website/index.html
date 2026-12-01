@@ -216,7 +216,7 @@ Opened #48. CI passes except the Windows job, which times out in `cargo test exp
                         <li><span class="node">handoffs/</span><span class="what">one handoff record per branch</span>
                           <ul>
                             <li class="own"><span class="node">abc-12-empty-rows.md</span><span class="what">branch abc-12-empty-rows</span><span class="via">handoff</span></li>
-                            <li><span class="node">feat--x.md</span><span class="what">branch feat/x: a / becomes --</span><span class="via">reaches the session only when a prompt names a ticket from this record, or names a document (.md, .txt …) that this record mentions</span></li>
+                            <li><span class="node">feat--x.md</span><span class="what">branch feat/x: a / becomes --</span><span class="via">this other branch's record reaches the session only when a prompt names a ticket from it, or names a document (.md, .txt …) that this record mentions</span></li>
                             <li class="none"><span class="node">main</span><span class="what">no record: main and master are never tasks</span></li>
                             <li><span class="node">retired/</span><span class="what">records with no update for 7 days; never injected</span></li>
                           </ul>
@@ -225,7 +225,7 @@ Opened #48. CI passes except the Windows job, which times out in `cargo test exp
                     </li>
                     <li><span class="node">web/</span><span class="what">sibling repo: same owner</span>
                       <ul>
-                        <li><span class="node">handoffs/abc-40-login.md</span><span class="what">a record of web</span><span class="via">reaches the session only when a prompt names a ticket that is in this record and in no exporter record, or names a document that this record mentions</span></li>
+                        <li><span class="node">handoffs/abc-40-login.md</span><span class="what">a record of web</span><span class="via">this other repo's record reaches the session only when a prompt names a ticket that is in it and in no exporter record, or names a document that this record mentions</span></li>
                       </ul>
                     </li>
                   </ul>
@@ -237,7 +237,7 @@ Opened #48. CI passes except the Windows job, which times out in `cargo test exp
         </div>
         <div class="mem-session">
           <p class="mem-head">a session on branch abc-12-empty-rows</p>
-          <p class="mem-note">The session follows the branch that its worktree is on. If one session switches the branch, every session in that worktree moves to the new task.</p>
+          <p class="mem-note">Each route below adds text to Claude's context. The session follows the branch that its worktree is on. If one session switches the branch, every session in that worktree moves to the new task.</p>
           <ul class="edges">
             <li><span class="edge">handoff</span><span>The record of its own branch, when a new session continues the task. At most once per context window (all the text that Claude sees at one time).</span></li>
             <li><span class="edge">recall, each prompt</span><span>Automatic: at most 3 memories per prompt from exporter's facts, the built-in memory and global/. The gate, the score rule in figure 4, decides which.</span></li>
@@ -254,7 +254,7 @@ Opened #48. CI passes except the Windows job, which times out in `cargo test exp
   <section class="section"><div class="wrap">
     <p class="eyebrow"># where your data goes</p>
     <h2 class="h2">Your memories live in plain files on your machine.</h2>
-    <p class="lede"><a href="docs/configuration.html#extraction">Extraction</a> and <a href="docs/configuration.html#picks">picks</a> are on by default, and they are the only parts of Monot that send anything off your machine: both send text to Anthropic. Extraction sends each finished session, with the stored memories that are most like its new facts, so that Monot does not store one fact twice. A pick asks an LLM (a large language model, such as Claude) to choose one memory for your prompt: it is one more <code>claude -p</code> call per prompt, with the session so far, and at most 10 per context window. Both run through <code>claude</code>, the command that runs Claude Code. With a Claude plan login they cost nothing extra; with an Anthropic Console login they are billed as API usage. To turn picks off, set <code>pick = false</code> in <code>~/.monot/extract.toml</code>.</p>
+    <p class="lede"><a href="docs/configuration.html#extraction">Extraction</a> and <a href="docs/configuration.html#picks">picks</a> are on by default, and they are the only parts of Monot that send anything off your machine: both send text to Anthropic. Extraction sends each finished session, with the stored memories that are most like its new facts, so that Monot does not store one fact twice. A pick asks an LLM (a large language model, such as Claude) to choose one memory for your prompt: it is one more <code>claude -p</code> call per prompt, with the session so far, and at most 10 per context window. Both run through <code>claude</code>, the command that runs Claude Code. With a Claude plan login they cost nothing extra; with an Anthropic Console login they are billed as API usage. To turn picks off, set <code>pick = false</code> in <code>~/.monot/extract.toml</code>. To turn all of Monot off for one session, start Claude with <code>MONOT=0 claude</code>.</p>
     <div class="cells">
       <div class="cell"><b>no API key</b><span>Extraction runs through your own <code>claude</code> command and its login. You set up no API key and no model endpoint.</span></div>
       <div class="cell"><b>0 model calls</b><span>before Claude's answer starts: Monot calls no model between your prompt and that start. Picks call a model in the background and never delay it.</span></div>
