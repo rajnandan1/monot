@@ -185,8 +185,16 @@ h1, h2, h3 { font-weight: 500; margin: 0; text-wrap: balance; }
 .fig-body { padding: 28px; background-image: radial-gradient(circle at 1px 1px, var(--line) 1.2px, transparent 0); background-size: 26px 26px; }
 .fig-cap { margin: 14px 0 0; max-width: 60em; color: var(--fg-muted); font-size: 12px; }
 .hero-cap { margin-top: 40px; }
-@media (min-width: 900px) { .hero-cap, .hero-after { max-width: calc(66.667% + 8px); } }
+@media (min-width: 900px) { .hero-cap { max-width: 80ch; } }
 .hero-fig { margin-top: 14px; }
+
+.fig-key { list-style: none; margin: 16px 0 0; padding: 0; max-width: 86ch; display: grid; gap: 10px; font-size: 12.5px; }
+.fig-key li { display: grid; grid-template-columns: 13ch minmax(0, 1fr); gap: 2px 12px; }
+.fig-key b { color: var(--accent); font-weight: 600; }
+.fig-key span { color: var(--fg-muted); text-wrap: pretty; }
+@media (max-width: 760px) { .fig-key li { grid-template-columns: minmax(0, 1fr); } }
+.more { max-width: 86ch; margin: 18px 0 0; color: var(--fg-muted); font-size: 12.5px; }
+.rail-panel .say a { display: block; width: fit-content; margin-top: 10px; }
 
 /* fig 1: what claude sees */
 .demo { display: grid; gap: 18px; }
@@ -292,7 +300,36 @@ h1, h2, h3 { font-weight: 500; margin: 0; text-wrap: balance; }
 .cell:not(:nth-child(3n + 1)) { border-left: 1px solid var(--border); }
 .cell:nth-child(n + 4) { border-top: 1px solid var(--border); }
 .cell b { display: block; margin-bottom: 10px; color: var(--accent); font-size: 22px; font-weight: 500; letter-spacing: -1px; overflow-wrap: anywhere; }
-.cell span { color: var(--fg-muted); font-size: 12.5px; }
+.cell span, .cell .cell-list { color: var(--fg-muted); font-size: 12.5px; }
+
+/* where your data goes */
+.flows { border: 1px solid var(--border); background: var(--bg); }
+.flows table { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12.5px; }
+.flows th, .flows td { padding: 16px 18px; text-align: left; vertical-align: top; }
+.flows thead th { padding-block: 10px; border-bottom: 1px solid var(--border); background: var(--bg-2); color: var(--fg-muted); font-size: 12px; font-weight: 500; }
+.flows thead th:nth-child(1) { width: 17%; }
+.flows thead th:nth-child(2) { width: 41%; }
+.flows thead th:nth-child(3) { width: 18%; }
+.flows tbody tr + tr { border-top: 1px solid var(--line); }
+.flows tbody th { font-size: 15px; font-weight: 600; }
+.flows tbody th a { color: var(--fg); text-decoration-color: var(--fg-dim); }
+.flows tbody th span { display: block; margin-top: 4px; color: var(--accent); font-size: 12px; font-weight: 500; }
+.flows td { color: var(--fg-muted); text-wrap: pretty; }
+.flows td + td { border-left: 1px solid var(--line); }
+.facts { list-style: none; margin: 22px 0 28px; padding: 0; display: grid; gap: 8px; color: var(--fg-muted); font-size: 12.5px; }
+.facts li { position: relative; max-width: 86ch; padding-left: 20px; }
+.cell-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.cell-list li, .compare p, .layers-cap, .facts li, .band-list li { text-wrap: pretty; }
+.facts li::before { content: ""; position: absolute; left: 2px; top: 0.6em; width: 6px; height: 6px; background: var(--accent); }
+@media (max-width: 900px) {
+  .flows thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .flows table, .flows tbody, .flows tr, .flows th, .flows td { display: block; width: auto; }
+  .flows tbody th { padding-bottom: 6px; }
+  .flows td { padding-block: 6px; }
+  .flows td:last-child { padding-bottom: 18px; }
+  .flows td + td { border-left: 0; }
+  .flows td::before { content: attr(data-label); display: block; margin-bottom: 2px; color: var(--fg); font-size: 12px; font-weight: 600; }
+}
 
 /* orange band */
 .band {
@@ -303,6 +340,9 @@ h1, h2, h3 { font-weight: 500; margin: 0; text-wrap: balance; }
 .band .h2 { color: var(--accent-fg); }
 .band p { margin: 18px 0 0; max-width: 32em; color: var(--accent-fg); font-size: 13.5px; }
 .band .hero-actions { margin-top: 28px; }
+.band-list { list-style: none; margin: 16px 0 0; padding: 0; max-width: 32em; display: grid; gap: 8px; font-size: 13px; }
+.band-list li { position: relative; padding-left: 20px; }
+.band-list li::before { content: ""; position: absolute; left: 2px; top: 0.6em; width: 6px; height: 6px; background: var(--accent-fg); }
 .band .fig { color: var(--fg); }
 
 /* code blocks (docs and band) */
@@ -436,7 +476,7 @@ h1, h2, h3 { font-weight: 500; margin: 0; text-wrap: balance; }
   .section .wrap > .eyebrow { grid-column: 1; grid-row: 1; }
   .section .wrap > .h2 { grid-column: 1; grid-row: 2; padding-right: 48px; margin-bottom: 36px; }
   .section .wrap > .lede { grid-column: 2; grid-row: 2; align-self: start; max-width: none; padding-left: 24px; margin: calc((0.04 + 0.242) * 34px - (0.265 + 0.242) * 14px) 0 36px; }
-  .hero-fig, .section .wrap > .fig, .rail, .cells, .rules { margin-inline: calc(-1 * var(--gutter)); }
+  .hero-fig, .section .wrap > .fig, .rail, .cells, .rules, .flows { margin-inline: calc(-1 * var(--gutter)); }
   .rules li { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0; padding-inline: 0 24px; }
   .rules b { padding-left: 46px; }
   .rules span { padding-left: 24px; }
