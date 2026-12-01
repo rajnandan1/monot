@@ -100,7 +100,8 @@ button, [role="tab"] { -webkit-user-select: none; user-select: none; }
 .brand { display: flex; align-items: center; gap: 10px; color: var(--fg); text-decoration: none; font-size: 17px; font-weight: 600; letter-spacing: -0.5px; }
 .brand img { width: 26px; height: 26px; }
 .nav-cc { display: flex; align-items: center; gap: 6px; margin-left: -12px; color: var(--fg-muted); font-size: 12px; white-space: nowrap; }
-.cc-mark { flex: none; }
+.cc-badge { display: inline-flex; flex: none; align-items: center; padding: 4px 7px; border-radius: 4px; background: var(--graphite-50); }
+.cc-badge img { display: block; width: auto; }
 .eyebrow-cc { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .nav-links { display: flex; align-items: center; gap: 22px; margin-right: auto; }
 .nav-links a, .foot a { color: var(--fg); text-decoration: none; font-size: 12px; }
@@ -401,7 +402,7 @@ h1, h2, h3 { font-weight: 500; margin: 0; text-wrap: balance; }
   .nav-links a:not(:first-child) { display: none; }
   .nav .wrap { gap: 16px; }
   .nav-cc { margin-left: -8px; }
-  .nav-cc-name { display: none; }
+  .nav-cc .cc-badge img { height: 9px; }
   .nav .wrap { justify-content: space-between; }
   .docs-grid { grid-template-columns: minmax(0, 1fr); gap: 0; }
   .docs-grid > .side { display: none; }

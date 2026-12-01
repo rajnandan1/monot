@@ -38,7 +38,7 @@
 <a class="skip" href="#main">skip to content</a>
 <header class="nav"><div class="wrap">
   <a class="brand" href="index.html"><img src="assets/monot-symbol.svg" alt="" width="26" height="26">monot</a>
-  <span class="nav-cc">for <img class="cc-mark" src="assets/claude-code.png" alt="Claude Code" width="16" height="16"><span class="nav-cc-name" aria-hidden="true">claude code</span></span>
+  <span class="nav-cc">for <span class="cc-badge"><img src="assets/claude-code-logo.svg" alt="Claude Code" width="80" height="11"></span></span>
   <nav class="nav-links" aria-label="main">
     <a href="docs/index.html">docs</a>
     <a href="index.html#how">how it works</a>
@@ -50,7 +50,7 @@
   <section class="hero"><div class="wrap">
     <div class="hero-grid">
     <div class="hero-text">
-    <p class="eyebrow eyebrow-cc"># memory plugin for <img class="cc-mark" src="assets/claude-code.png" alt="Claude Code" width="18" height="18"><span aria-hidden="true">claude code</span></p>
+    <p class="eyebrow eyebrow-cc"># memory plugin for <span class="cc-badge"><img src="assets/claude-code-logo.svg" alt="Claude Code" width="87" height="12"></span></p>
     <h1 class="display">Stop <span class="nowrap">re-explaining</span> your branch to Claude.</h1>
     <p class="lede">A new session gets the goal, ticket, PR, commands and last answer from the last session on the same branch.</p>
     <p class="hero-key"><span>No API key, no model endpoint:</span> Monot runs on the <code>claude</code> command you already use.</p>
@@ -106,7 +106,7 @@ Opened #48. CI passes except the Windows job, which times out in `cargo test exp
         </div>
       </div>
     </figure>
-    <p class="fig-cap hero-after">Yesterday a session worked on ticket ABC-12, on the branch <code>abc-12-empty-rows</code>. Today you open a new session in the same repo and send one prompt. The first block is the handoff record of the branch: its goal, its identifiers (exact names such as tickets, PRs and paths), the last ask and the last answer. The last line is one recalled memory. Each memory has an address, a stable ID such as <code class="long">github.com/acme/exporter/windows-runner-timeout</code>, that Claude can use to read the whole memory.</p>
+    <p class="fig-cap hero-after">Yesterday a session worked on ticket ABC-12, on the branch <code>abc-12-empty-rows</code>. Today you open a new session in the same repo and send one prompt. The first block is the handoff record of the branch: its goal, its identifiers (exact names such as tickets, PRs and paths), the last ask and the last answer. The last block, a header line and one memory line, is the recalled memory. Each memory has an address, a stable ID such as <code class="long">github.com/acme/exporter/windows-runner-timeout</code>, that Claude can use to read the whole memory.</p>
     <div class="hero-actions"><a class="btn btn-primary" href="docs/index.html">read the docs</a></div>
     <script>
       (() => {
@@ -171,7 +171,7 @@ Opened #48. CI passes except the Windows job, which times out in `cargo test exp
         <button class="rail-tab" id="p-records-tab" role="tab" aria-selected="false" aria-controls="p-records" type="button"><span class="rail-num">01</span><span class="rail-title">Handoff records</span><span class="rail-text">At the end of each turn (one prompt and Claude's answer), Monot updates the record of the task in the background. A new session that continues the task gets it.</span></button>
         <button class="rail-tab" id="p-recall-tab" role="tab" aria-selected="false" aria-controls="p-recall" type="button"><span class="rail-num">02</span><span class="rail-title">Recall</span><span class="rail-text">On each prompt, recall finds the stored memories that match the prompt. A memory is a short fact about the repo or the task. A rule called the gate lets at most 3 of them through, about 400 tokens in all.</span></button>
         <button class="rail-tab" id="p-tools-tab" role="tab" aria-selected="false" aria-controls="p-tools" type="button"><span class="rail-num">03</span><span class="rail-title">MCP tools</span><span class="rail-text">When Claude needs a whole memory, a memory that the gate blocked, or a new fact, it calls one of four tools.</span></button>
-        <button class="rail-tab" id="p-extract-tab" role="tab" aria-selected="false" aria-controls="p-extract" type="button"><span class="rail-num">04</span><span class="rail-title">Extraction</span><span class="rail-text">A background worker reads each finished session and writes the facts that a later session would still need.</span></button>
+        <button class="rail-tab" id="p-extract-tab" role="tab" aria-selected="false" aria-controls="p-extract" type="button"><span class="rail-num">04</span><span class="rail-title">Extraction</span><span class="rail-text">After a session ends or goes quiet, a background worker reads it and writes the facts that a later session would still need. (The handoff record is separate: it updates at the end of every turn.)</span></button>
       </div>
       <div class="rail-panels">
         <div class="rail-panel fig" id="p-records" role="tabpanel" aria-labelledby="p-records-tab" tabindex="0"><div class="fig-bar" aria-hidden="true"><span class="fig-ico">&gt;_</span><span class="fig-rule"></span><span class="fig-title">[ fig. 3 · ~/.monot ]</span><span class="fig-rule"></span><span class="fig-ico">⌗</span></div><div class="fig-body"><pre>~/.monot/repos/github.com/acme/exporter/
@@ -199,10 +199,10 @@ Opened #48. CI passes except the Windows job, which times out in `cargo test exp
   <section class="section" id="leaves-out"><div class="wrap">
     <p class="eyebrow"># what monot leaves out</p>
     <h2 class="h2">A recalled memory has to clear the bar.</h2>
-    <p class="lede">Monot adds little on purpose, so Claude's context stays small. If no memory clears the bar, recall adds nothing. A pick can add one more memory per prompt, chosen by an LLM in the background, and rules 4 and 5 apply to it too.</p>
+    <p class="lede">Monot adds little on purpose, so Claude's context stays small. The bar is the gate from figure 4. If no memory clears it, recall adds nothing. A pick can add one more memory per prompt, chosen by an LLM in the background, and rules 04 and 05 apply to it too.</p>
     <ol class="rules">
       <li><b>A fixed cap.</b><span>At most 3 memories per prompt, about 400 tokens in all.</span></li>
-      <li><b>A measured threshold.</b><span>A memory needs a score of 1.50, or a ticket, PR or path your prompt names. The eval picked 1.50.</span></li>
+      <li><b>A measured threshold.</b><span>A memory needs a score of 1.50, or a ticket, PR or path your prompt names. The eval, a set of scripts that measure how well recall works, picked 1.50.</span></li>
       <li><b>Quiet until it has enough.</b><span>With fewer than 10 stored memories, or on a prompt under 4 words with no ticket, PR or path, recall adds nothing.</span></li>
       <li><b>Out-of-date memories stay out.</b><span>A state fact expires after 14 days. A pointer drops when its file or code symbol is gone.</span></li>
       <li><b>No repeats.</b><span>A memory comes once per context window, never back to the session that wrote it, and never when it only repeats a path your prompt names.</span></li>
@@ -272,7 +272,7 @@ Opened #48. CI passes except the Windows job, which times out in `cargo test exp
     <p class="lede"><a href="docs/configuration.html#extraction">Extraction</a> and <a href="docs/configuration.html#picks">picks</a> are on by default, and they are the only parts of Monot that send anything off your machine: both send text to Anthropic. Extraction sends each finished session, with the stored memories that are most like its new facts, so that Monot does not store one fact twice. A pick asks an LLM (a large language model, such as Claude) to choose one memory for your prompt: it is one more <code>claude -p</code> call per prompt, with the session so far, and at most 10 per context window. Both run through <code>claude</code>, the command that runs Claude Code. With a Claude plan login they cost nothing extra; with an Anthropic Console login they are billed as API usage. To turn picks off, set <code>pick = false</code> in <code>~/.monot/extract.toml</code>. To turn all of Monot off for one session, start Claude with <code>MONOT=0 claude</code>.</p>
     <div class="cells">
       <div class="cell"><b>no API key</b><span>Extraction runs through your own <code>claude</code> command and its login. You set up no API key and no model endpoint (the web address of a model API): the first session writes Monot's settings file, <code>~/.monot/extract.toml</code>.</span></div>
-      <div class="cell"><b>0 model calls</b><span>before Claude's answer starts: Monot calls no model between your prompt and that start. Picks call a model in the background and never delay it.</span></div>
+      <div class="cell"><b>0 model calls</b><span>before Claude's answer starts: Monot calls no model between your prompt and that start. A pick calls a model in the background, and Claude starts its answer without waiting for it.</span></div>
       <div class="cell"><b>~/.monot/</b><span>holds Monot's memories and handoff records as plain Markdown files. The search index, <code>~/.monot/index.db</code>, is a local SQLite file and only a cache.</span></div>
       <div class="cell"><b>one binary</b><span><code>monot</code> runs every hook and the MCP server. Claude Code starts them, so you run no service of your own.</span></div>
       <div class="cell"><b>[REDACTED]</b><span>Monot replaces each secret, such as an API key, with <code>[REDACTED:&lt;rule-id&gt;]</code>. It does this before it writes a handoff record, and before extraction or a pick sends text to Anthropic. The rules come from gitleaks, a secret scanner.</span></div>
