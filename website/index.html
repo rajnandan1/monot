@@ -4,20 +4,20 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Monot · memory for Claude Code</title>
-<meta name="description" content="Monot gives a new Claude Code session the state that the last session on the same task left: the goal, the identifiers, the last ask and the last answer.">
+<meta name="description" content="A new session gets the goal, ticket, PR, commands and last answer from the last session on the same branch.">
 <link rel="canonical" href="https://monot.dev/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Monot">
 <meta property="og:title" content="Monot · memory for Claude Code">
-<meta property="og:description" content="Monot gives a new Claude Code session the state that the last session on the same task left: the goal, the identifiers, the last ask and the last answer.">
+<meta property="og:description" content="A new session gets the goal, ticket, PR, commands and last answer from the last session on the same branch.">
 <meta property="og:url" content="https://monot.dev/">
 <meta property="og:image" content="https://monot.dev/assets/og/home.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Monot: the next session starts where the last one stopped.">
+<meta property="og:image:alt" content="Monot: stop re-explaining your branch to Claude.">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Monot · memory for Claude Code">
-<meta name="twitter:description" content="Monot gives a new Claude Code session the state that the last session on the same task left: the goal, the identifiers, the last ask and the last answer.">
+<meta name="twitter:description" content="A new session gets the goal, ticket, PR, commands and last answer from the last session on the same branch.">
 <meta name="twitter:image" content="https://monot.dev/assets/og/home.png">
 <meta name="theme-color" content="#1f1e1c">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
@@ -51,9 +51,9 @@
     <div class="hero-grid">
     <div class="hero-text">
     <p class="eyebrow eyebrow-cc"># memory plugin for <img class="cc-mark" src="assets/claude-code.png" alt="Claude Code" width="18" height="18"><span aria-hidden="true">claude code</span></p>
-    <h1 class="display">The next session starts where the last one stopped.</h1>
-    <p class="lede">Monot gives a new Claude Code session the state that the last session on the same task left: the goal, the identifiers (exact names such as tickets, PRs and paths), the last ask and the last answer. A task is one branch of one repo.</p>
-    <p class="lede">Monot needs no API key and no model endpoint (the web address of a model API) to set up. It runs on Claude Code's own <code>claude</code> command and the login that you already have.</p>
+    <h1 class="display">Stop <span class="nowrap">re-explaining</span> your branch to Claude.</h1>
+    <p class="lede">A new session gets the goal, ticket, PR, commands and last answer from the last session on the same branch.</p>
+    <p class="hero-key"><span>No API key, no model endpoint:</span> Monot runs on the <code>claude</code> command you already use.</p>
     </div>
     <div class="hero-install">
       <div class="install">
@@ -75,12 +75,12 @@ claude plugin install monot@monot</code></pre></div>
 7. Tell me to restart Claude Code or start a new session, because the hooks load when a session starts.
 8. Tell me how to check the install: open a session in a git repo, on a branch other than main or master. Send one prompt and wait for the answer. Then run `find ~/.monot/repos -path '*/handoffs/*.md'`. It must list a handoff record for that branch.</code></pre></div>
       </div>
-      <p class="note">You need macOS on Apple silicon and Claude Code with a login. You set up no API key: the first session writes Monot's settings file, <code>~/.monot/extract.toml</code>. The prompt runs the same three commands, and also checks the machine, the PATH and the result. The <a href="docs/install.html">install guide</a> covers updates, source builds and how to check that Monot works.</p>
-      <div class="hero-actions"><a class="btn btn-primary" href="docs/index.html">read the docs</a></div>
+      <p class="note">macOS on Apple silicon, with Claude Code logged in. <a href="docs/install.html">install guide</a></p>
+    
     </div>
     </div>
 
-    <p class="fig-cap hero-cap">A made-up example. Yesterday a session worked on ticket ABC-12, on the branch <code>abc-12-empty-rows</code>. Today you open a new session in the same repo and send one prompt. The first block is the handoff record of the branch. The last line is one recalled memory. Each memory has an address, a stable ID such as <code class="long">github.com/acme/exporter/windows-runner-timeout</code>, that Claude can use to read the whole memory.</p>
+    <p class="fig-cap hero-cap">A made-up example: what Monot adds before Claude reads your prompt.</p>
     <figure class="fig hero-fig">
       <div class="fig-bar" aria-hidden="true"><span class="fig-ico">&gt;_</span><span class="fig-rule"></span><span class="fig-title">[ fig. 1 · what claude sees ]</span><span class="fig-rule"></span><span class="fig-ico">⌗</span></div>
       <div class="fig-body">
@@ -106,6 +106,8 @@ Opened #48. CI passes except the Windows job, which times out in `cargo test exp
         </div>
       </div>
     </figure>
+    <p class="fig-cap hero-after">Yesterday a session worked on ticket ABC-12, on the branch <code>abc-12-empty-rows</code>. Today you open a new session in the same repo and send one prompt. The first block is the handoff record of the branch: its goal, its identifiers (exact names such as tickets, PRs and paths), the last ask and the last answer. The last line is one recalled memory. Each memory has an address, a stable ID such as <code class="long">github.com/acme/exporter/windows-runner-timeout</code>, that Claude can use to read the whole memory.</p>
+    <div class="hero-actions"><a class="btn btn-primary" href="docs/index.html">read the docs</a></div>
     <script>
       (() => {
         const demo = document.querySelector('.demo');
@@ -194,6 +196,19 @@ Opened #48. CI passes except the Windows job, which times out in `cargo test exp
     </div>
   </div></section>
 
+  <section class="section" id="leaves-out"><div class="wrap">
+    <p class="eyebrow"># what monot leaves out</p>
+    <h2 class="h2">A recalled memory has to clear the bar.</h2>
+    <p class="lede">Monot adds little on purpose, so Claude's context stays small. If no memory clears the bar, recall adds nothing. A pick can add one more memory per prompt, chosen by an LLM in the background, and rules 4 and 5 apply to it too.</p>
+    <ol class="rules">
+      <li><b>A fixed cap.</b><span>At most 3 memories per prompt, about 400 tokens in all.</span></li>
+      <li><b>A measured threshold.</b><span>A memory needs a score of 1.50, or a ticket, PR or path your prompt names. The eval picked 1.50.</span></li>
+      <li><b>Quiet until it has enough.</b><span>With fewer than 10 stored memories, or on a prompt under 4 words with no ticket, PR or path, recall adds nothing.</span></li>
+      <li><b>Out-of-date memories stay out.</b><span>A state fact expires after 14 days. A pointer drops when its file or code symbol is gone.</span></li>
+      <li><b>No repeats.</b><span>A memory comes once per context window, never back to the session that wrote it, and never when it only repeats a path your prompt names.</span></li>
+    </ol>
+  </div></section>
+
   <section class="section" id="layers"><div class="wrap">
     <p class="eyebrow"># memory layers</p>
     <h2 class="h2">Each memory has a scope.</h2>
@@ -256,7 +271,7 @@ Opened #48. CI passes except the Windows job, which times out in `cargo test exp
     <h2 class="h2">Your memories live in plain files on your machine.</h2>
     <p class="lede"><a href="docs/configuration.html#extraction">Extraction</a> and <a href="docs/configuration.html#picks">picks</a> are on by default, and they are the only parts of Monot that send anything off your machine: both send text to Anthropic. Extraction sends each finished session, with the stored memories that are most like its new facts, so that Monot does not store one fact twice. A pick asks an LLM (a large language model, such as Claude) to choose one memory for your prompt: it is one more <code>claude -p</code> call per prompt, with the session so far, and at most 10 per context window. Both run through <code>claude</code>, the command that runs Claude Code. With a Claude plan login they cost nothing extra; with an Anthropic Console login they are billed as API usage. To turn picks off, set <code>pick = false</code> in <code>~/.monot/extract.toml</code>. To turn all of Monot off for one session, start Claude with <code>MONOT=0 claude</code>.</p>
     <div class="cells">
-      <div class="cell"><b>no API key</b><span>Extraction runs through your own <code>claude</code> command and its login. You set up no API key and no model endpoint.</span></div>
+      <div class="cell"><b>no API key</b><span>Extraction runs through your own <code>claude</code> command and its login. You set up no API key and no model endpoint (the web address of a model API): the first session writes Monot's settings file, <code>~/.monot/extract.toml</code>.</span></div>
       <div class="cell"><b>0 model calls</b><span>before Claude's answer starts: Monot calls no model between your prompt and that start. Picks call a model in the background and never delay it.</span></div>
       <div class="cell"><b>~/.monot/</b><span>holds Monot's memories and handoff records as plain Markdown files. The search index, <code>~/.monot/index.db</code>, is a local SQLite file and only a cache.</span></div>
       <div class="cell"><b>one binary</b><span><code>monot</code> runs every hook and the MCP server. Claude Code starts them, so you run no service of your own.</span></div>
@@ -269,7 +284,7 @@ Opened #48. CI passes except the Windows job, which times out in `cargo test exp
     <div>
       <p class="eyebrow eyebrow-on"># install</p>
       <h2 class="h2">Three commands install Monot.</h2>
-      <p>Run the three commands in your terminal, or paste the prompt into Claude Code and it runs them for you. You need macOS on Apple silicon. You need no Rust and no API key. The first command checks the SHA-256 hash of the latest release and puts the binary at <code>~/.local/bin/monot</code>, so <code>~/.local/bin</code> must be on your <code>PATH</code>.</p>
+      <p>Run the three commands in your terminal, or paste the prompt into Claude Code and it runs them for you. The prompt also checks the machine, the PATH and the result. You need macOS on Apple silicon. You need no Rust and no API key. The first command checks the SHA-256 hash of the latest release and puts the binary at <code>~/.local/bin/monot</code>, so <code>~/.local/bin</code> must be on your <code>PATH</code>.</p>
       <div class="hero-actions"><a class="btn btn-white" href="docs/install.html">read the install guide</a></div>
     </div>
     <div class="install">

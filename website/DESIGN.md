@@ -12,7 +12,6 @@ colors:
   on-surface: "#f8f7f4"
   on-surface-variant: "#bfbdbb"
   fg-dim: "#878683"
-  accent-2: "#ea580c"
   cta: "#fdba74"
   cta-hover: "#fb923c"
   key: "#fff7ed"
@@ -57,6 +56,10 @@ spacing:
 
 > An engineering notebook for a memory plugin: lowercase monospace on dark graphite graph paper, every product visual drawn as a numbered figure in a hairline frame, a light orange as the one ink colour, and one apricot install button.
 
+Monot is a Claude Code plugin that gives a new session the state of the last session on the same branch, plus a few matching memories.
+
+Terms used below: the *hero* is the first screen of the landing page; the *install band* is the full-width orange section near the end; the *column rules* are the six faint vertical lines at sixths of the 1180px column (the *4/6 rule* is the fourth from the left, the *middle rule* the third); the *feature rail* is the tab list in "how it works"; a *numbered figure* is a framed product picture labelled `fig. N`; the *primary button* is the light "read the docs" button and the *install button* is the apricot "install" button in the nav.
+
 This is the design of the site in `website/`. It uses the "Wrap" flavor (https://flavors.design/f/wrap). The colours come from the Monot logo in the repo's `assets/logo/` folder: orange `#C2410C` and warm ink `#1C1917`. The motion rules follow Emil Kowalski's design engineering skills (github.com/emilkowalski/skills).
 
 To preview the site, open `website/index.html` in a browser, or run `python3 -m http.server -d website` and open http://localhost:8000. There is no build step.
@@ -69,7 +72,7 @@ To preview the site, open `website/index.html` in a browser, or run `python3 -m 
 
 ## Colors
 
-The site is dark: `color-scheme: dark` and `<meta name="theme-color" content="#1f1e1c">` on every page. The table uses the CSS variable names from `style.css`; the front matter uses the DESIGN.md role names for the same values. The neutrals come from the Graphite scale, `--graphite-50` to `--graphite-900` in `:root` (#f8f7f4, #ecebe8, #d9d7d4, #bfbdbb, #a3a19f, #878683, #6d6c69, #535250, #3b3a38, #1f1e1c). The burnt orange `#c2410c` of the Monot logo fails AA as text on graphite-900 (about 3.2:1), so it fills only the install band and the logo; orange text uses the lighter `#fb923c`.
+The site is dark: `color-scheme: dark` and `<meta name="theme-color" content="#1f1e1c">` on every page. The table uses the CSS variable names from `style.css`; the front matter uses the DESIGN.md role names for the same values: primary is accent, on-primary is ink, brand is brand, surface is bg, surface-container is bg-2, on-surface is fg, on-surface-variant is fg-muted, fg-dim, cta, cta-hover, key, night and ok keep their names. `night` (graphite-900) is used only to darken the band tab hover. The neutrals come from the Graphite scale, `--graphite-50` to `--graphite-900` in `:root` (#f8f7f4, #ecebe8, #d9d7d4, #bfbdbb, #a3a19f, #878683, #6d6c69, #535250, #3b3a38, #1f1e1c). The burnt orange `#c2410c` of the Monot logo fails WCAG AA (4.5:1 for text, 3:1 for large text) as text on graphite-900 (about 3.2:1), so it fills only the install band and the logo; orange text uses the lighter `#fb923c`.
 
 | Role | Value | Use |
 | --- | --- | --- |
@@ -89,7 +92,7 @@ The site is dark: `color-scheme: dark` and `<meta name="theme-color" content="#1
 | border | `color-mix(in srgb, var(--graphite-50) 16%, transparent)` | every frame and rule |
 | line | `color-mix(in srgb, var(--graphite-50) 7%, transparent)` | dot grids, column rules, row lines, the selected rail tab |
 
-Contrast (WCAG AA): fg on bg is about 15.6:1 and on bg-2 about 13.5:1; fg-muted 8.9:1 and 7.7:1; accent 7.4:1 and 6.4:1; ok 7.0:1 and 6.1:1; ink on cta about 9.9:1 and on accent 7.4:1; white on the band 5.2:1. Text on the band is pure white, because a translucent white falls below 4.5:1 there.
+Contrast: fg on bg is about 15.6:1 and on bg-2 about 13.5:1; fg-muted 8.9:1 and 7.7:1; accent 7.4:1 and 6.4:1; ok 7.0:1 and 6.1:1; ink on cta about 9.9:1 and on accent 7.4:1; white on the band 5.2:1. Text on the band is pure white, because a translucent white falls below AA there.
 
 ## Typography
 
@@ -103,7 +106,7 @@ Contrast (WCAG AA): fg on bg is about 15.6:1 and on bg-2 about 13.5:1; fg-muted 
 
 - Max width 1180px with 24px gutters (16px under 760px).
 - The landing page sits on graph paper: a 22px dot grid and fixed column rules at sixths of the max width. Docs pages are plain graphite-900, with no grid, for reading.
-- Landing order: hero (eyebrow, display and two ledes on the left, install choices on the right at 1100px and wider, one column below 1100px; then figure 1 at full width), "without monot" (figure 2), "how it works" (feature rail with figures 3 to 6), "memory layers" (figure 7), "where your data goes" (six stat cells), the orange install band, footer.
+- Landing order: hero (eyebrow, headline, one subhead and the highlighted no-API-key line on the left; install choices and a one-line note on the right at 1100px and wider, one column below 1100px; then figure 1 at full width with a one-sentence caption above it and the longer explanation and "read the docs" below it), "without monot" (figure 2), "how it works" (feature rail with figures 3 to 6), "what monot leaves out" (five numbered rules), "memory layers" (figure 7), "where your data goes" (six stat cells), the orange install band, footer. The first fold holds about 60 words outside the code block.
 - At 1100px and wider every section splits at the middle column rule: eyebrow and h2 on the left half, the lede on the right half (24px inside the rule, its cap height level with the h2's). Boxes (figures, the feature rail, the stat cells, the hero's install box) reach the outer column rules, and their inner dividers sit on rules: the rail and figure 2 split at the middle rule, the stat cells at the thirds.
 - Docs grid: 220px sidebar, the article, a 200px "on this page" list. The "on this page" list drops under 1100px. Under 760px the sidebar becomes a "docs menu" disclosure at the top of the article.
 
@@ -111,15 +114,18 @@ Contrast (WCAG AA): fg on bg is about 15.6:1 and on bg-2 about 13.5:1; fg-muted 
 
 - **Numbered figure.** A hairline frame, a bg bar `>_ ── [ fig. N · name ] ── ⌗`, then a bg-2 body with its own 26px dot grid. Every product visual is a figure. Under 760px the bar drops its rules and the title truncates.
 - **Install choices.** Two tabs, "in your terminal" and "paste into claude code", over a docs code block each: the three install commands (they scroll sideways, never wrap) and the Claude Code install prompt (it wraps). Each block has its own copy button. Arrow keys, Home and End move between tabs; the terminal tab is selected first. Without JavaScript both blocks show. The hero and the band use the same component.
-- **Memory layers figure (figure 7).** A file tree drawn as a nested list with hairline (border) connectors, 12.5px node names in fg at 600 and 12px notes in fg-muted; a route note under a node is orange with a leading arrow. The one highlighted node takes the handoff record's orange left edge from figure 1; a node that does not exist is struck through in fg-dim. The session panel is the right third on bg, with a hairline divider on the 4/6 rule at 1100px and wider and below the tree under 1100px. Its edges are orange 1px lines with a CSS triangle head: into the session for the incoming routes, out of it for extraction. No motion.
+- **Memory layers figure (figure 7).** It shows Monot's folders as a tree and the routes by which each part reaches one session. A file tree drawn as a nested list with hairline (border) connectors, 12.5px node names in fg at 600 and 12px notes in fg-muted; a route note under a node is orange with a leading arrow. The one highlighted node takes the handoff record's orange left edge from figure 1; a node that does not exist is struck through in fg-dim. The session panel is the right third on bg, with a hairline divider on the 4/6 rule at 1100px and wider and below the tree under 1100px. Its edges are orange 1px lines with a CSS triangle head: into the session for the incoming routes, out of it for extraction. No motion.
 - **Star count.** The nav's github link shows the repo's star count, such as `★ 1.2k`, fetched by site.js from api.github.com and cached in localStorage for 1 hour. Its space is reserved, so the nav does not shift; it shows no number when the request fails. On phones the github link and its count are hidden with the other nav links.
 - **Claude Code mark.** Anthropic's Claude Code app icon (`assets/claude-code.png`, the Claude Code docs favicon used exactly as Anthropic publishes it) sits beside plain text: "for" in the nav at 16px (the name "claude code" beside it hides under 760px) and "# memory plugin for … claude code" in the hero eyebrow at 18px. It always stays smaller than the 26px Monot symbol, and is never recoloured or combined with the Monot mark.
 - **Trademark line.** Every page footer ends with "Claude and Claude Code are trademarks of Anthropic. Monot is not affiliated with or endorsed by Anthropic." in fg-muted at 12px.
 - **Copy button.** Square, hairline. On click the label crossfades from "copy" to "copied" for 1.6 s, and a polite live region says "copied".
 - **Feature rail.** A tab list on the left (orange number, 17px title, 12.5px text), one figure on the right. Arrow keys, Home and End move between tabs. Without JavaScript every panel shows.
+- **No-API-key line.** One line under the hero subhead in a hairline box on bg-2, 14px fg text with its first clause in accent at 600. The only highlighted line in the hero.
+- **Rules list.** Five numbered rows in one hairline box that reaches the outer column rules: a two-digit accent number and a 15px title on the left half, the 12.5px fg-muted rule on the right half from the middle rule (one column under 1100px).
 - **Stat cells.** Six hairline cells, three to a row (two under 900px, one under 760px): a 22px orange figure, then one plain sentence.
 - **Band.** Full-bleed brand orange (`#c2410c`) with a white dot grid, a dark (bg) button with accent text that hovers to apricot, and the install choices.
-- **Docs code block.** A bar with `[ lang ]` and a copy button, then the code. Shell comments are fg-muted, TOML and JSON keys orange, strings olive.
+- **Buttons.** Three kinds, all square: the install button (apricot `cta` fill, ink text) in the nav hovers to `cta-hover`; the primary button (fg fill, ink text, "read the docs") hovers to an accent fill with ink text; the band button (bg fill, accent text, "read the install guide") sits on the install band and hovers to apricot with ink text.
+- **Docs code block.** A bar with `[ lang ]` and a copy button, then the code. Shell comments are fg-muted, TOML and JSON keys orange, strings in ok (`#86b386`).
 
 ## Motion
 
