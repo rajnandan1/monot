@@ -164,11 +164,13 @@ Recall searches all three places through the index, `~/.monot/index.db`. The ind
 
 Recall reads a PR URL in the prompt as its PR number, such as 345 for `https://github.com/acme/web-app/pull/345`, when the number has 3 to 6 digits.
 
+Recall also searches for each URL in the prompt as a whole. First it drops the query string (the part from `?`), the `#fragment`, trailing punctuation such as `.`, `,` or `)`, and a trailing `/`. The scheme, the host and the path stay. So `https://docs.example.com/guide/?tab=2` and `https://docs.example.com/guide` are the same URL.
+
 Recall gives each memory it finds a score. The score tells how well the memory matches the prompt. Then a rule, the gate, decides which memories Monot injects:
 
 - The gate allows at most 3 memories, about 400 tokens in all.
 - The gate allows a memory with a score of 1.50 or more. This number is the threshold.
-- The gate also allows a memory with a lower score when its file name, name or description shares a ticket ID, a PR number or a path with the prompt. This is the identifier rule.
+- The gate also allows a memory with a lower score when its file name, name or description shares a ticket ID, a PR number or a path with the prompt. This is the identifier rule. The identifier rule also allows a memory whose description or body holds the same URL as the prompt.
 - The gate allows nothing while the index holds fewer than 10 memories. This count covers all repos together.
 
 If no memory passes the gate, Monot injects nothing. Monot also does not inject a memory whose line only points at a path that the prompt already names. Such a memory is an echo.
