@@ -19,6 +19,10 @@
 <meta name="twitter:title" content="Monot · memory for Claude Code">
 <meta name="twitter:description" content="Monot writes down what each session learned and brings it back when it matters, and only then.">
 <meta name="twitter:image" content="https://monot.dev/assets/og/home.png">
+<meta property="og:video" content="https://monot.dev/assets/video/monot-launch.mp4">
+<meta property="og:video:type" content="video/mp4">
+<meta property="og:video:width" content="1920">
+<meta property="og:video:height" content="1080">
 <meta name="theme-color" content="#1f1e1c">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -79,6 +83,18 @@ claude plugin install monot@monot</code></pre></div>
       <p class="note">macOS on Apple silicon, with Claude Code logged in. <a href="docs/install.html">install guide</a></p>
     
     </div>
+    </div>
+
+    <div class="film">
+      <p class="eyebrow"># monot in 42 seconds, with sound</p>
+      <figure class="fig film-fig">
+        <div class="fig-bar" aria-hidden="true"><span class="fig-ico">&gt;_</span><span class="fig-rule"></span><span class="fig-title">[ film · 42 s ]</span><span class="fig-rule"></span><span class="fig-ico">⌗</span></div>
+        <video class="film-video" controls playsinline preload="none" poster="assets/video/monot-launch-poster.webp" width="1920" height="1080" aria-label="Monot launch film, 42 seconds, with music" aria-describedby="film-cap">
+          <source src="assets/video/monot-launch.mp4" type="video/mp4">
+          <a href="assets/video/monot-launch.mp4">Download the film (MP4, 2.6 MB)</a>
+        </video>
+        <figcaption class="layers-cap" id="film-cap">In the film: a new session starts blank, so you type it all again. With Monot, the branch's handoff record comes back, each finished session leaves short facts, and at most 3 memories reach each prompt. One Rust binary, no API key.</figcaption>
+      </figure>
     </div>
 
     <p class="fig-cap hero-cap">A made-up example. Yesterday a session worked on ticket ABC-12 on the branch <code>abc-12-empty-rows</code>. Today you open a new session in the same repo and send one prompt.</p>
