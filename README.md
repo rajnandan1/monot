@@ -283,7 +283,7 @@ A context window, which the `pick_cap` comment names, is all the text that Claud
 
 You can turn off each feature that calls a model, or all of Monot:
 
-- To turn extraction off for good, add the line `extract = false` to `~/.monot/extract.toml`. Picks keep their own setting. Do not delete the file: Monot writes it again, with extraction on, when the next session starts. While extraction is off, Monot still adds each session to the list of sessions that wait for extraction. To turn extraction on again, remove that line or change it to `extract = true`. The worker then also extracts the sessions that were queued while extraction was off, if Claude Code still has their transcripts. Each of them costs the same `claude -p` calls as any other session.
+- To turn extraction off for good, add the line `extract = false` to `~/.monot/extract.toml`. Picks keep their own setting. Do not delete the file: Monot writes it again, with extraction on, when the next session starts. While extraction is off, Monot still adds each session to the list of sessions that wait for extraction. To turn extraction on again, remove that line or change it to `extract = true`. The worker then also extracts the sessions that joined the list while extraction was off, if Claude Code still has their transcripts. Each of them costs the same `claude -p` calls as any other session.
 - To turn picks off, set `pick = false` in the same file. Extraction keeps its own setting.
 - To turn all of Monot off for one session, start Claude with `MONOT=0 claude`.
 
@@ -297,7 +297,7 @@ Each session takes two calls to the model. The first call writes the facts. The 
 
 - Each call runs `claude -p` with no tools and no settings files, and Claude Code saves no transcript of the call.
 - Monot removes `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and the cloud provider variables, such as `CLAUDE_CODE_USE_BEDROCK`, from each call. If one of them were set, it would win over the login of your `claude` program.
-- Monot stops a call that runs longer than 5 minutes. The session then gets a strike, a failed try that Monot counts, and the log line holds `"strike": "deadline"`. A later run of the worker tries the session again. After 3 strikes in a row, Monot marks the session as failed and does not read it again.
+- Monot stops a call that runs longer than 5 minutes. The session then gets a strike, a failed try that Monot counts, and the worker logs a line whose `strike` field is `deadline`. A later run of the worker tries the session again. After 3 strikes in a row, Monot marks the session as failed and does not read it again.
 - `claude` must be on the `PATH` and logged in.
 
 A successful run that calls the model logs its tokens to `~/.monot/log/monot.jsonl`. The `cost` field is 0 for every call, because Monot gets no price for these calls. It is 0 also when your login is an Anthropic Console account, which is billed. So the log does not show what your account is billed.
@@ -307,7 +307,7 @@ The worker reads a session only once the session ends, or once its transcript ha
 1. Start a new Claude Code session in a git repo.
 2. Send one prompt and wait for the answer.
 3. End the session.
-4. In `~/.monot/log/monot.jsonl`, find the line with `"event": "extract"` whose `session` field holds the ID of that session. A successful run has a `to` field on this line: how many bytes of the session's transcript the worker has read. A line with a `strike` or `stop` field says why a run failed, for example because `claude` is not logged in. A line with an `off` field says why extraction is off, and it names no session.
+4. In `~/.monot/log/monot.jsonl`, find the newest line whose `event` field is `extract`. It appears when the run ends, and it is about your session when no other session waits for extraction. A successful run has a `to` field on this line: how many bytes of the session's transcript the worker has read. A line with a `strike` or `stop` field says why a run failed, for example because `claude` is not logged in. A line with an `off` field says why extraction is off, and it names no session.
 
 The worker starts each time a session starts or ends, and after each turn. It takes each session that ended, or that is quiet. Quiet means that the last line of the session's transcript is 30 minutes old or older, by the line's `timestamp`. While a session has turns that the worker did not read, the worker checks again each minute. When no such turns are left, the worker stops. The worker reads only the turns that it did not read before. It sends the earlier turns too, but only as context. Only one worker runs at a time.
 
@@ -348,7 +348,7 @@ Each pick makes at most one call to the model. A context window makes at most 10
 
 Picks need Claude Code 2.1.196 or later. On an older version, the prompt hook starts no job, so nothing is sent and nothing is spent.
 
-Picks use the provider and the model of extraction. To turn picks on when your `~/.monot/extract.toml` has no `pick = true` line, add it:
+Picks use the provider and the model of extraction. To turn picks on when your `~/.monot/extract.toml` has no `pick = true` line, add that line, as in this file:
 
 ```toml
 provider = "claude-code"
