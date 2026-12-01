@@ -997,7 +997,7 @@ pub fn picks_on(home: &Path) -> bool {
 const PICK_CAP: u64 = 10;
 const PLAN_MODEL: &str = "claude-sonnet-5-5";
 /// What SessionStart writes to a home with no `extract.toml`: extraction is on by default, through the Plan provider.
-const DEFAULT_SETTINGS: &str = "provider = \"claude-code\"\n";
+const DEFAULT_SETTINGS: &str = "provider = \"claude-code\"\npick = true\npick_cap = 10\n";
 
 /// Writes `DEFAULT_SETTINGS` unless `extract.toml` exists, so a user's own file is never replaced.
 pub fn default_settings(home: &Path) -> std::io::Result<()> {
@@ -1252,7 +1252,7 @@ mod tests {
             Settings::load(&home)
         };
         let s = load(DEFAULT_SETTINGS).unwrap();
-        assert_eq!((s.model.as_str(), s.pick, s.pick_cap), (PLAN_MODEL, false, 10));
+        assert_eq!((s.model.as_str(), s.pick, s.pick_cap), (PLAN_MODEL, true, PICK_CAP));
         let s = load("provider = \"claude-code\"\nmodel = \"claude-opus-5-5\"\npick = true\npick_cap = 4\n").unwrap();
         assert_eq!((s.model.as_str(), s.pick, s.pick_cap), ("claude-opus-5-5", true, 4));
         assert!(picks_on(&home));
