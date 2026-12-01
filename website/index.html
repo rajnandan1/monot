@@ -180,7 +180,7 @@ Opened #48. CI passes except the Windows job, which times out in `cargo test exp
         <div class="rail-panel fig" id="p-recall" role="tabpanel" aria-labelledby="p-recall-tab" tabindex="0"><div class="fig-bar" aria-hidden="true"><span class="fig-ico">&gt;_</span><span class="fig-rule"></span><span class="fig-title">[ fig. 4 · the gate ]</span><span class="fig-rule"></span><span class="fig-ico">⌗</span></div><div class="fig-body"><pre><span class="k">MAX_LINES</span>  3      <span class="c"># the most memories on one prompt</span>
 <span class="k">MAX_CHARS</span>  1040   <span class="c"># about 400 tokens</span>
 <span class="k">GATE</span>       1.50   <span class="c"># the lowest score that passes</span>
-<span class="k">MIN_ROWS</span>   10     <span class="c"># with fewer memories stored, inject nothing</span></pre><p class="say">The score says how well a memory matches the prompt. A higher score is a better match. A memory with a lower score still passes when it shares a ticket ID, a PR number or a path with the prompt.</p></div></div>
+<span class="k">MIN_ROWS</span>   10     <span class="c"># with fewer memories stored, inject nothing</span></pre><p class="say">The names are the constants in <code>src/index.rs</code>. The score says how well a memory matches the prompt. A higher score is a better match. A memory with a lower score still passes when it shares a ticket ID, a PR number or a path with the prompt.</p></div></div>
         <div class="rail-panel fig" id="p-tools" role="tabpanel" aria-labelledby="p-tools-tab" tabindex="0"><div class="fig-bar" aria-hidden="true"><span class="fig-ico">&gt;_</span><span class="fig-rule"></span><span class="fig-title">[ fig. 5 · mcp tools ]</span><span class="fig-rule"></span><span class="fig-ico">⌗</span></div><div class="fig-body"><pre><span class="k">recall</span>     reads a memory by its address, or searches past the gate
 <span class="k">remember</span>   stores a new fact
 <span class="k">forget</span>     deletes one fact that Monot wrote
@@ -197,7 +197,7 @@ Opened #48. CI passes except the Windows job, which times out in `cargo test exp
   <section class="section" id="layers"><div class="wrap">
     <p class="eyebrow"># memory layers</p>
     <h2 class="h2">Each memory has a scope.</h2>
-    <p class="lede">A handoff record belongs to one task. Claude Code's built-in memory is the set of memory files that Claude Code itself keeps for a project. Facts and the built-in memory belong to the repo, so every branch and worktree can recall them. Global memories belong to no repo, so every repo can recall them.</p>
+    <p class="lede">A memory's scope is the set of sessions that can recall it. A handoff record belongs to one task: one branch of one repo. Facts, the short memories that Monot writes, and Claude Code's built-in memory (the memory files that Claude Code itself keeps for a project) belong to the repo, so every branch and every worktree (a checkout of the repo in its own folder) can recall them. Global memories belong to no repo, so every repo can recall them.</p>
     <figure class="fig layers-fig">
       <div class="fig-bar" aria-hidden="true"><span class="fig-ico">&gt;_</span><span class="fig-rule"></span><span class="fig-title">[ fig. 7 · memory layers ]</span><span class="fig-rule"></span><span class="fig-ico">⌗</span></div>
       <div class="mem">
@@ -206,17 +206,17 @@ Opened #48. CI passes except the Windows job, which times out in `cargo test exp
           <ul class="tree">
             <li><span class="node">~/.monot/</span>
               <ul>
-                <li><span class="node">global/</span><span class="what">global memories: every repo can recall them</span><span class="via">recall · picks · mcp tools</span></li>
+                <li><span class="node">global/</span><span class="what">global memories</span></li>
                 <li><span class="node">repos/github.com/acme/</span><span class="what">one owner, two repos</span>
                   <ul>
-                    <li><span class="node">exporter/</span><span class="what">facts: one file per fact; every branch and worktree of the repo can recall them</span><span class="via">recall · picks · mcp tools</span>
+                    <li><span class="node">exporter/</span><span class="what">the repo's facts, one file per fact</span>
                       <ul>
                         <li><span class="node">windows-runner-timeout.md</span><span class="what">a gotcha</span></li>
                         <li><span class="node">export-header-format.md</span><span class="what">a decision</span></li>
-                        <li><span class="node">handoffs/</span><span class="what">one handoff record per task (a task is one branch)</span>
+                        <li><span class="node">handoffs/</span><span class="what">one handoff record per branch</span>
                           <ul>
-                            <li class="own"><span class="node">abc-12-empty-rows.md</span><span class="what">branch abc-12-empty-rows: the session's own task</span><span class="via">handoff</span></li>
-                            <li><span class="node">feat--x.md</span><span class="what">branch feat/x: a / becomes --</span><span class="via">only if a prompt names its ticket or a document it names</span></li>
+                            <li class="own"><span class="node">abc-12-empty-rows.md</span><span class="what">branch abc-12-empty-rows</span><span class="via">handoff</span></li>
+                            <li><span class="node">feat--x.md</span><span class="what">branch feat/x: a / becomes --</span><span class="via">reaches the session only when a prompt names a ticket from this record, or names a document (.md, .txt …) that this record mentions</span></li>
                             <li class="none"><span class="node">main</span><span class="what">no record: main and master are never tasks</span></li>
                             <li><span class="node">retired/</span><span class="what">records with no update for 7 days; never injected</span></li>
                           </ul>
@@ -225,29 +225,29 @@ Opened #48. CI passes except the Windows job, which times out in `cargo test exp
                     </li>
                     <li><span class="node">web/</span><span class="what">sibling repo: same owner</span>
                       <ul>
-                        <li><span class="node">handoffs/abc-40-login.md</span><span class="what">a record of web</span><span class="via">only if a prompt names a ticket that no record of exporter has, or a document it names</span></li>
+                        <li><span class="node">handoffs/abc-40-login.md</span><span class="what">a record of web</span><span class="via">reaches the session only when a prompt names a ticket that is in this record and in no exporter record, or names a document that this record mentions</span></li>
                       </ul>
                     </li>
                   </ul>
                 </li>
               </ul>
             </li>
-            <li class="ext"><span class="node">~/.claude/projects/&lt;slug&gt;/memory/</span><span class="what">Claude Code's built-in memory for exporter; Monot only reads it</span><span class="via">recall · picks · mcp tools</span></li>
+            <li class="ext"><span class="node">~/.claude/projects/&lt;slug&gt;/memory/</span><span class="what">exporter's built-in memory; Monot only reads it</span></li>
           </ul>
         </div>
         <div class="mem-session">
           <p class="mem-head">a session on branch abc-12-empty-rows</p>
           <p class="mem-note">The session follows the branch that its worktree is on. If one session switches the branch, every session in that worktree moves to the new task.</p>
           <ul class="edges">
-            <li><span class="edge">handoff</span><span>The record of its own branch, when a new session continues the task. At most once per context window.</span></li>
-            <li><span class="edge">recall</span><span>At most 3 memories per prompt, through the gate, from exporter's facts, the built-in memory and global/.</span></li>
-            <li><span class="edge">picks</span><span>One memory per prompt, chosen by an LLM in the background. On by default.</span></li>
-            <li><span class="edge">mcp tools</span><span>When Claude calls them: read a whole memory, search past the gate, remember or forget a fact.</span></li>
+            <li><span class="edge">handoff</span><span>The record of its own branch, when a new session continues the task. At most once per context window (all the text that Claude sees at one time).</span></li>
+            <li><span class="edge">recall, each prompt</span><span>Automatic: at most 3 memories per prompt from exporter's facts, the built-in memory and global/. The gate, the score rule in figure 4, decides which.</span></li>
+            <li><span class="edge">picks</span><span>One memory per prompt from the same three places, chosen by an LLM in the background. On by default.</span></li>
+            <li><span class="edge">mcp tools</span><span>When Claude calls them, on the same three places: the <code>recall</code> tool reads a whole memory or searches past the gate; <code>remember</code> and <code>forget</code> store or delete a fact.</span></li>
             <li class="out"><span class="edge">extraction</span><span>After the session ends, a background worker writes new facts to exporter/.</span></li>
           </ul>
         </div>
       </div>
-      <figcaption class="layers-cap">Figure 7. The tree is the folder <code>~/.monot/</code> with two repos of one owner, plus Claude Code's built-in memory. The right side lists each route by which a part of the tree reaches a session on one branch, and the one route back: extraction.</figcaption>
+      <figcaption class="layers-cap">Figure 7. Monot's folders as a tree, and the routes by which each part reaches one session.</figcaption>
     </figure>
   </div></section>
 
@@ -257,7 +257,7 @@ Opened #48. CI passes except the Windows job, which times out in `cargo test exp
     <p class="lede"><a href="docs/configuration.html#extraction">Extraction</a> and <a href="docs/configuration.html#picks">picks</a> are on by default, and they are the only parts of Monot that send anything off your machine: both send text to Anthropic. Extraction sends each finished session, with the stored memories that are most like its new facts, so that Monot does not store one fact twice. A pick asks an LLM (a large language model, such as Claude) to choose one memory for your prompt: it is one more <code>claude -p</code> call per prompt, with the session so far, and at most 10 per context window. Both run through <code>claude</code>, the command that runs Claude Code. With a Claude plan login they cost nothing extra; with an Anthropic Console login they are billed as API usage. To turn picks off, set <code>pick = false</code> in <code>~/.monot/extract.toml</code>.</p>
     <div class="cells">
       <div class="cell"><b>no API key</b><span>Extraction runs through your own <code>claude</code> command and its login. You set up no API key and no model endpoint.</span></div>
-      <div class="cell"><b>0 model calls</b><span>between your prompt and the start of Claude's answer. Picks call a model in the background and never delay that start.</span></div>
+      <div class="cell"><b>0 model calls</b><span>before Claude's answer starts: Monot calls no model between your prompt and that start. Picks call a model in the background and never delay it.</span></div>
       <div class="cell"><b>~/.monot/</b><span>holds Monot's memories and handoff records as plain Markdown files. The search index, <code>~/.monot/index.db</code>, is a local SQLite file and only a cache.</span></div>
       <div class="cell"><b>one binary</b><span><code>monot</code> runs every hook and the MCP server. Claude Code starts them, so you run no service of your own.</span></div>
       <div class="cell"><b>[REDACTED]</b><span>Monot replaces each secret, such as an API key, with <code>[REDACTED:&lt;rule-id&gt;]</code>. It does this before it writes a handoff record, and before extraction or a pick sends text to Anthropic. The rules come from gitleaks, a secret scanner.</span></div>

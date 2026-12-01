@@ -1,16 +1,26 @@
 :root {
+  --graphite-50: #f8f7f4;
+  --graphite-100: #ecebe8;
+  --graphite-200: #d9d7d4;
+  --graphite-300: #bfbdbb;
+  --graphite-400: #a3a19f;
+  --graphite-500: #878683;
+  --graphite-600: #6d6c69;
+  --graphite-700: #535250;
+  --graphite-800: #3b3a38;
+  --graphite-900: #1f1e1c;
   --bg: #ffffff;
-  --bg-2: #fbf8f4;
-  --fg: #1c1917;
-  --fg-muted: #57534e;
-  --fg-dim: #a8a29e;
+  --bg-2: var(--graphite-50);
+  --fg: var(--graphite-900);
+  --fg-muted: var(--graphite-700);
+  --fg-dim: var(--graphite-400);
   --accent: #c2410c;
   --accent-2: #ea580c;
   --accent-fg: #ffffff;
   --cta: #fdba74;
   --cta-hover: #fb923c;
   --key: #fff7ed;
-  --night: #1c1917;
+  --night: var(--graphite-900);
   --ok: #3f6b3f;
   --border: color-mix(in srgb, var(--night) 16%, transparent);
   --line: color-mix(in srgb, var(--night) 7%, transparent);
@@ -130,8 +140,7 @@ h1, h2, h3 { font-weight: 500; margin: 0; text-wrap: balance; }
   .hero-grid .display { font-size: var(--display); letter-spacing: -1.5px; }
   .hero-grid .lede { max-width: none; }
   .hero-install { display: flex; flex-direction: column; max-width: none; margin-top: 0; padding-top: calc(12px * 1.65 + 18px + 0.182 * var(--display)); }
-  .hero-install .install-panel pre { max-height: 112px; overflow-y: auto; }
-  .hero-install .note { margin-top: auto; padding-top: 14px; }
+  .hero-install .install-panel pre { height: 140px; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 }
 .install { min-width: 0; }
 .install-tabs { display: flex; flex-wrap: wrap; }

@@ -6,15 +6,15 @@ colors:
   primary: "#c2410c"
   on-primary: "#ffffff"
   surface: "#ffffff"
-  surface-container: "#fbf8f4"
-  on-surface: "#1c1917"
-  on-surface-variant: "#57534e"
-  fg-dim: "#a8a29e"
+  surface-container: "#f8f7f4"
+  on-surface: "#1f1e1c"
+  on-surface-variant: "#535250"
+  fg-dim: "#a3a19f"
   accent-2: "#ea580c"
   cta: "#fdba74"
   cta-hover: "#fb923c"
   key: "#fff7ed"
-  night: "#1c1917"
+  night: "#1f1e1c"
   ok: "#3f6b3f"
 typography:
   headline-display:
@@ -67,25 +67,25 @@ To preview the site, open `website/index.html` in a browser, or run `python3 -m 
 
 ## Colors
 
-The table uses the CSS variable names from `style.css`; the front matter uses the DESIGN.md role names for the same values.
+The table uses the CSS variable names from `style.css`; the front matter uses the DESIGN.md role names for the same values. The neutrals come from the Graphite scale, `--graphite-50` to `--graphite-900` in `:root` (#f8f7f4, #ecebe8, #d9d7d4, #bfbdbb, #a3a19f, #878683, #6d6c69, #535250, #3b3a38, #1f1e1c); `--night` is graphite-900. The orange accent, the apricot button and the olive "ok" colour are not part of the scale.
 
 | Role | Value | Use |
 | --- | --- | --- |
 | bg | `#ffffff` | paper, under the dot grid |
-| bg-2 | `#fbf8f4` | figure panels, code blocks, inline code |
-| fg | `#1c1917` | headlines, docs body, primary button fill |
-| fg-muted | `#57534e` | landing body copy, ledes, figure bars, code comments |
-| fg-dim | `#a8a29e` | decoration only, never text (about 2.5:1) |
+| bg-2 | `#f8f7f4` (graphite-50) | figure panels, code blocks, inline code |
+| fg | `#1f1e1c` (graphite-900) | headlines, docs body, primary button fill |
+| fg-muted | `#535250` (graphite-700) | landing body copy, ledes, figure bars, code comments |
+| fg-dim | `#a3a19f` (graphite-400) | decoration only, never text (about 2.6:1) |
 | accent | `#c2410c` | eyebrows, numbers, links, figure keys, the install band |
 | accent-fg | `#ffffff` | text on the band |
 | cta | `#fdba74` | the install button; the white band button hovers to it |
 | cta-hover | `#fb923c` | install button hover |
 | key | `#fff7ed` | the eyebrow on the band |
 | ok | `#3f6b3f` | strings in code, the "copied" label |
-| border | `color-mix(in srgb, #1c1917 16%, transparent)` | every frame and rule |
-| line | `color-mix(in srgb, #1c1917 7%, transparent)` | dot grids, column rules, row lines, the selected-tab wash |
+| border | `color-mix(in srgb, var(--night) 16%, transparent)` | every frame and rule |
+| line | `color-mix(in srgb, var(--night) 7%, transparent)` | dot grids, column rules, row lines, the selected-tab wash |
 
-Contrast: ink on white is about 17.5:1, fg-muted about 7.6:1, orange on white and white on orange about 5.2:1. Text on the band is pure white, because a translucent white failed the WCAG AA contrast level (4.5:1 for body text).
+Contrast: ink on white is about 16.7:1, fg-muted about 7.8:1 (7.3:1 on bg-2), orange on white and white on orange about 5.2:1, orange on bg-2 about 4.8:1. Text on the band is pure white, because a translucent white failed the WCAG AA contrast level (4.5:1 for body text).
 
 ## Typography
 
@@ -107,9 +107,10 @@ Contrast: ink on white is about 17.5:1, fg-muted about 7.6:1, orange on white an
 
 - **Numbered figure.** A hairline frame, a white bar `>_ ── [ fig. N · name ] ── ⌗`, then a bg-2 body with its own 26px dot grid. Every product visual is a figure. Under 760px the bar drops its rules and the title truncates.
 - **Install choices.** Two tabs, "in your terminal" and "paste into claude code", over a docs code block each: the three install commands (they scroll sideways, never wrap) and the Claude Code install prompt (it wraps). Each block has its own copy button. Arrow keys, Home and End move between tabs; the terminal tab is selected first. Without JavaScript both blocks show. The hero and the band use the same component.
-- **Memory layers figure (figure 7).** A file tree drawn with hairline connectors (a nested list, so screen readers read it as a tree): `~/.monot/` with `global/`, two repos of one owner, one repo's facts and its `handoffs/` (three branches, `main` struck through because it is never a task, and `retired/`), plus Claude Code's built-in memory. Each node says in orange how it reaches a session. The right third is one session on one branch, with labelled edges: hairline arrows into the session for handoff, recall, picks and the MCP tools, and one arrow back out for extraction. The session's own record carries the orange left edge of a handoff record, as in figure 1. At 1100px and wider the divider sits on the 4/6 rule; below 1100px the session panel goes under the tree. No motion.
+- **Memory layers figure (figure 7).** A file tree drawn as a nested list with hairline (border) connectors, 12.5px node names in fg at 600 and 12px notes in fg-muted; a route note under a node is orange with a leading arrow. The one highlighted node takes the handoff record's orange left edge from figure 1; a node that does not exist is struck through in fg-dim. The session panel is the right third on white (bg), with a hairline divider on the 4/6 rule at 1100px and wider and below the tree under 1100px. Its edges are orange 1px lines with a CSS triangle head: into the session for the incoming routes, out of it for extraction. No motion.
 - **Star count.** The nav's github link shows the repo's star count, such as `★ 1.2k`, fetched by site.js from api.github.com and cached in localStorage for 1 hour. Its space is reserved, so the nav does not shift; it shows no number when the request fails. On phones the github link and its count are hidden with the other nav links.
-- **Claude Code mark.** Anthropic's Claude Code app icon (`assets/claude-code.png`, unchanged, from the Claude Code docs favicon) sits beside plain text: "for" in the nav at 16px (the name "claude code" beside it hides under 760px) and "# memory plugin for … claude code" in the hero eyebrow at 18px. It always stays smaller than the 26px Monot symbol, is never recoloured or combined with the Monot mark, and every page footer says "Claude and Claude Code are trademarks of Anthropic. Monot is not affiliated with or endorsed by Anthropic."
+- **Claude Code mark.** Anthropic's Claude Code app icon (`assets/claude-code.png`, unchanged, from the Claude Code docs favicon) sits beside plain text: "for" in the nav at 16px (the name "claude code" beside it hides under 760px) and "# memory plugin for … claude code" in the hero eyebrow at 18px. It always stays smaller than the 26px Monot symbol, and is never recoloured or combined with the Monot mark.
+- **Trademark line.** Every page footer ends with "Claude and Claude Code are trademarks of Anthropic. Monot is not affiliated with or endorsed by Anthropic." in fg-muted at 12px.
 - **Copy button.** Square, hairline. On click the label crossfades from "copy" to "copied" for 1.6 s, and a polite live region says "copied".
 - **Feature rail.** A tab list on the left (orange number, 17px title, 12.5px text), one figure on the right. Arrow keys, Home and End move between tabs. Without JavaScript every panel shows.
 - **Stat cells.** Six hairline cells, three to a row (two under 900px, one under 760px): a 22px orange figure, then one plain sentence.
