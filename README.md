@@ -256,7 +256,7 @@ Claude sees the tools as `mcp__plugin_monot_monot__recall`, `__remember`, `__for
 
 ## Configuration
 
-Monot reads its settings from `~/.monot/extract.toml`. The settings control [extraction](#extraction), the background worker that writes facts after a session ends, and [picks](#picks), one extra memory that an LLM chooses for each prompt. The provider is the program that Monot sends its model calls through. The only provider is `claude-code`: your own `claude` program. When a session starts and `~/.monot/extract.toml` does not exist, Monot writes the file with the three lines below. With this file, extraction and picks are both on. The `pick = true` line turns picks on. No line in it turns extraction on: extraction is on because the file has no `extract = false` line.
+Monot reads its settings from `~/.monot/extract.toml`. The settings control [extraction](#extraction), the background worker that writes facts after a session ends, and [picks](#picks), one extra memory that an LLM chooses for each prompt. The provider is the program that Monot sends its model calls through. The only provider is `claude-code`: your own `claude` program. When a session starts and `~/.monot/extract.toml` does not exist, Monot writes the file with the three lines below. With this file, extraction and picks are both on. No line in it turns extraction on: extraction is on because the file has no `extract = false` line.
 
 ```toml
 provider = "claude-code"
@@ -283,8 +283,8 @@ A context window, which the `pick_cap` comment names, is all the text that Claud
 
 You can turn off each feature that calls a model, or all of Monot:
 
-- To turn extraction off for good, add the line `extract = false` to `~/.monot/extract.toml`. Picks stay as they are. Do not delete the file: Monot writes it again, with extraction on, when the next session starts. While extraction is off, Monot still adds each session to the list of sessions that wait for extraction. To turn extraction on again, remove that line or change it to `extract = true`. The worker then also reads the sessions from the time when extraction was off, if Claude Code still has their transcripts.
-- To turn picks off, set `pick = false` in the same file. Extraction stays as it is.
+- To turn extraction off for good, add the line `extract = false` to `~/.monot/extract.toml`. Picks keep their own setting. Do not delete the file: Monot writes it again, with extraction on, when the next session starts. While extraction is off, Monot still adds each session to the list of sessions that wait for extraction. To turn extraction on again, remove that line or change it to `extract = true`. The worker then also extracts the sessions that were queued while extraction was off, if Claude Code still has their transcripts. Each of them costs the same `claude -p` calls as any other session.
+- To turn picks off, set `pick = false` in the same file. Extraction keeps its own setting.
 - To turn all of Monot off for one session, start Claude with `MONOT=0 claude`.
 
 ### Extraction
@@ -297,16 +297,17 @@ Each session takes two calls to the model. The first call writes the facts. The 
 
 - Each call runs `claude -p` with no tools and no settings files, and Claude Code saves no transcript of the call.
 - Monot removes `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and the cloud provider variables, such as `CLAUDE_CODE_USE_BEDROCK`, from each call. If one of them were set, it would win over the login of your `claude` program.
-- Monot stops a call that runs longer than 5 minutes.
+- Monot stops a call that runs longer than 5 minutes. The session then gets a strike, a failed try that Monot counts, and the log line holds `"strike": "deadline"`. A later run of the worker tries the session again. After 3 strikes in a row, Monot marks the session as failed and does not read it again.
 - `claude` must be on the `PATH` and logged in.
 
-Every run logs its tokens to `~/.monot/log/monot.jsonl`. Its cost field stays 0, because Monot gets no price for these calls.
+A successful run that calls the model logs its tokens to `~/.monot/log/monot.jsonl`. The `cost` field is 0 for every call, because Monot gets no price for these calls. It is 0 also when your login is an Anthropic Console account, which is billed. So the log does not show what your account is billed.
 
-To check extraction:
+The worker reads a session only once the session ends, or once its transcript has had no new line for 30 minutes. These steps show one run:
 
-1. Start a new Claude Code session.
-2. End the session.
-3. Read `~/.monot/log/monot.jsonl`. The worker logs each run there. If a run stops, for example because `claude` is not logged in, the worker logs the reason.
+1. Start a new Claude Code session in a git repo.
+2. Send one prompt and wait for the answer.
+3. End the session.
+4. In `~/.monot/log/monot.jsonl`, find the line with `"event": "extract"` whose `session` field holds the ID of that session. A successful run has a `to` field on this line: how many bytes of the session's transcript the worker has read. A line with a `strike` or `stop` field says why a run failed, for example because `claude` is not logged in. A line with an `off` field says why extraction is off, and it names no session.
 
 The worker starts each time a session starts or ends, and after each turn. It takes each session that ended, or that is quiet. Quiet means that the last line of the session's transcript is 30 minutes old or older, by the line's `timestamp`. While a session has turns that the worker did not read, the worker checks again each minute. When no such turns are left, the worker stops. The worker reads only the turns that it did not read before. It sends the earlier turns too, but only as context. Only one worker runs at a time.
 
@@ -326,7 +327,7 @@ Sometimes the model finds a standing rule: a rule for every session in the repo,
 
 ### Picks
 
-A pick is the one memory, or none, that an LLM (a large language model, such as Claude) chooses for your prompt. The LLM also reads the session so far, so a pick can find a memory that the words of the prompt do not match. Picks send your session text, and the text of a document that your prompt names, through the same `claude` program as extraction. So Anthropic sees that text. Picks are on by default. Each pick is one more `claude -p` call per prompt, on the same plan or account as extraction. It runs in the background, and it counts against the usage limits of your Claude plan, or is billed as API usage with an Anthropic Console login. A context window makes at most `pick_cap` pick calls.
+A pick is the one memory, or none, that an LLM (a large language model, such as Claude) chooses for your prompt. The LLM also reads the session so far, so a pick can find a memory that the words of the prompt do not match. Picks send your session text, and the text of a document that your prompt names, through the same `claude` program as extraction. So Anthropic sees that text. The file that Monot writes contains `pick = true`, and picks are on only when that line is there. Each pick is one more `claude -p` call per prompt, on the same plan or account as extraction. It runs in the background, and it counts against the usage limits of your Claude plan, or is billed as API usage with an Anthropic Console login. A context window makes at most `pick_cap` pick calls.
 
 The prompt hook is the hook that Claude Code runs when you send a prompt. On each prompt that recall does not skip, and on a short prompt that recall skips, the prompt hook starts a background job. A short prompt such as `yes` or `merge it` gets a pick because the LLM reads the session. The job sends one request to the provider. The request holds four parts:
 
@@ -347,7 +348,7 @@ Each pick makes at most one call to the model. A context window makes at most 10
 
 Picks need Claude Code 2.1.196 or later. On an older version, the prompt hook starts no job, so nothing is sent and nothing is spent.
 
-Picks use the provider and the model of extraction. The file that Monot writes turns picks on with the line `pick = true`. If your `~/.monot/extract.toml` has no such line, picks are off. To turn them on, add the line:
+Picks use the provider and the model of extraction. To turn picks on when your `~/.monot/extract.toml` has no `pick = true` line, add it:
 
 ```toml
 provider = "claude-code"
@@ -358,9 +359,12 @@ To turn picks off, remove the line or change it to `pick = false`. To turn all o
 
 Monot logs each pick to `~/.monot/log/monot.jsonl`:
 
-- A `pick` line holds the tokens and the cost of the call, and the picked memory. It also holds two counts: `memories` is the number of memories that recall searches for this repo, and `listed` is the number that went into the request. `named_docs`, `named_chars` and `named_sent` show how many documents the job read, and their characters before and after the cut. If Monot made no call or dropped the pick, the line also gives the reason.
+- A `pick` line holds the tokens of the call, the picked memory, and a `cost` field that is always 0, so it does not show what your account is billed. It also holds two counts: `memories` is the number of memories that recall searches for this repo, and `listed` is the number that went into the request. `named_docs`, `named_chars` and `named_sent` show how many documents the job read, and their characters before and after the cut. If Monot made no call or dropped the pick, the line also gives the reason.
 - A `deliver` line shows that a pick reached Claude.
-- A `pick_drop` line shows that a pick did not reach Claude, and why.
+- A `pick_drop` line shows that a pick did not reach Claude. Its `reason` field holds one of three values:
+  - `no_tool_call`: the pick was ready, but the answer ended with no tool call after that.
+  - `late`: the answer ended while the background job was still at work.
+  - `ledger`: this context window already got the memory.
 
 ## Statusline
 
