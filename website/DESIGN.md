@@ -90,6 +90,7 @@ Contrast: ink on white is about 17.5:1, fg-muted about 7.6:1, orange on white an
 ## Typography
 
 - One family: `"Azeret Mono", ui-monospace, SFMono-Regular, Menlo, monospace`, loaded from Google Fonts at 400, 500 and 600. So every page view sends a request to fonts.googleapis.com.
+- Every page loads gtag.js (Google Analytics, measurement ID G-XY8P7ZVPV5) from www.googletagmanager.com.
 - Display 56px / 1.05 / -2px (40px under 900px, 32px under 760px). Section headlines 34px / 1.25 / -1.5px. Both are weight 500 and sentence case. Headlines end with a full stop.
 - Landing body 13px / 1.65 at 500 in fg-muted; ledes 14px. Docs body 14px / 1.75 at 400 in fg, at most 46rem wide.
 - Labels, buttons, nav and eyebrows are lowercase at 12px. Eyebrows read `# section name` in orange. Nothing is set under 12px.
@@ -98,16 +99,18 @@ Contrast: ink on white is about 17.5:1, fg-muted about 7.6:1, orange on white an
 
 - Max width 1180px with 24px gutters (16px under 760px).
 - The landing page sits on graph paper: a 22px dot grid and fixed column rules at sixths of the max width. Docs pages are plain white, for reading.
-- Landing order: hero (eyebrow, display, lede, install command, figure 1), "without monot" (figure 2), "how it works" (feature rail with figure 3), "where your data goes" (four stat cells), the orange install band, footer.
+- Landing order: hero (eyebrow, display, two ledes, install choices, figure 1), "without monot" (figure 2), "how it works" (feature rail with figures 3 to 6), "memory layers" (figure 7), "where your data goes" (six stat cells), the orange install band, footer.
 - Docs grid: 220px sidebar, the article, a 200px "on this page" list. The "on this page" list drops under 1100px. Under 760px the sidebar becomes a "docs menu" disclosure at the top of the article.
 
 ## Components
 
 - **Numbered figure.** A hairline frame, a white bar `>_ ── [ fig. N · name ] ── ⌗`, then a bg-2 body with its own 26px dot grid. Every product visual is a figure. Under 760px the bar drops its rules and the title truncates.
-- **Install command.** A 44px hairline box: orange `$`, the command (scrolls sideways, never wraps), and a copy button.
+- **Install choices.** Two tabs, "in your terminal" and "paste into claude code", over a docs code block each: the three install commands (they scroll sideways, never wrap) and the Claude Code install prompt (it wraps). Each block has its own copy button. Arrow keys, Home and End move between tabs; the terminal tab is selected first. Without JavaScript both blocks show. The hero and the band use the same component.
+- **Memory layers figure (figure 7).** Three nested hairline boxes, narrowest first: task (white, with the orange left edge of a handoff record, as in figure 1), repo (bg-2) and global (white). Each box has an orange scope tag, the memories it holds with their paths, and how they reach Claude. A figcaption under the body names the figure for screen readers. No motion.
+- **Star count.** The nav's github link shows the repo's star count, such as `★ 1.2k`, fetched by site.js from api.github.com and cached in localStorage for 1 hour. Its space is reserved, so the nav does not shift; it shows no number when the request fails. On phones the github link and its count are hidden with the other nav links.
 - **Copy button.** Square, hairline. On click the label crossfades from "copy" to "copied" for 1.6 s, and a polite live region says "copied".
 - **Feature rail.** A tab list on the left (orange number, 17px title, 12.5px text), one figure on the right. Arrow keys, Home and End move between tabs. Without JavaScript every panel shows.
-- **Stat cells.** Four hairline cells: a 22px orange figure, then one plain sentence.
+- **Stat cells.** Six hairline cells, three to a row (two under 900px, one under 760px): a 22px orange figure, then one plain sentence.
 - **Band.** Full-bleed orange with a white dot grid, a white button that hovers to apricot, and a code block.
 - **Docs code block.** A bar with `[ lang ]` and a copy button, then the code. Shell comments are fg-muted, TOML and JSON keys orange, strings olive.
 

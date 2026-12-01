@@ -5,9 +5,20 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Introduction · Monot docs</title>
 <meta name="description" content="Monot keeps a handoff record for each task. This page shows what Claude sees when a new session continues a task.">
+<link rel="canonical" href="https://monot.dev/docs/index.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Monot">
 <meta property="og:title" content="Introduction · Monot docs">
 <meta property="og:description" content="Monot keeps a handoff record for each task. This page shows what Claude sees when a new session continues a task.">
-<meta property="og:type" content="website">
+<meta property="og:url" content="https://monot.dev/docs/index.html">
+<meta property="og:image" content="https://monot.dev/assets/og/docs-index.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The Monot docs page Introduction: What Claude sees when a new session continues a task.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Introduction · Monot docs">
+<meta name="twitter:description" content="Monot keeps a handoff record for each task. This page shows what Claude sees when a new session continues a task.">
+<meta name="twitter:image" content="https://monot.dev/assets/og/docs-index.png">
 <meta name="theme-color" content="#ffffff">
 <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -15,6 +26,13 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Azeret+Mono:wght@400;500;600&amp;display=swap">
 <link rel="stylesheet" href="../style.css">
 <script src="../site.js" defer></script>
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-XY8P7ZVPV5"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+  gtag('config', 'G-XY8P7ZVPV5');
+</script>
 </head>
 <body class="docs">
 <a class="skip" href="#main">skip to content</a>
@@ -23,14 +41,14 @@
   <nav class="nav-links" aria-label="main">
     <a href="../docs/index.html" aria-current="page">docs</a>
     <a href="../index.html#how">how it works</a>
-    <a href="https://github.com/rajnandan1/monot">github ↗</a>
+    <a href="https://github.com/rajnandan1/monot">github ↗<span class="stars" data-stars></span></a>
   </nav>
   <a class="btn btn-cta" href="../docs/install.html">install</a>
 </div></header>
 <div class="docs-grid">
-  <nav class="side" aria-label="docs"><div class="side-group"><p># start</p><a href="index.html" aria-current="page">introduction</a><a href="install.html">install</a></div><div class="side-group"><p># how it works</p><a href="handoff-records.html">handoff records</a><a href="recall.html">recalled memories</a><a href="mcp-tools.html">mcp tools</a><a href="extraction.html">extraction</a></div><div class="side-group"><p># optional</p><a href="picks.html">picks</a></div><div class="side-group"><p># more</p><a href="reference.html">reference</a></div></nav>
+  <nav class="side" aria-label="docs"><div class="side-group"><p># start</p><a href="index.html" aria-current="page">introduction</a><a href="install.html">install</a></div><div class="side-group"><p># how it works</p><a href="handoff-records.html">handoff records</a><a href="recall.html">recalled memories</a><a href="mcp-tools.html">mcp tools</a></div><div class="side-group"><p># configure</p><a href="configuration.html">configuration</a></div><div class="side-group"><p># more</p><a href="reference.html">reference</a></div></nav>
   <main class="doc" id="main">
-    <details class="side-mobile"><summary>docs menu · introduction</summary><nav class="side" aria-label="docs"><div class="side-group"><p># start</p><a href="index.html" aria-current="page">introduction</a><a href="install.html">install</a></div><div class="side-group"><p># how it works</p><a href="handoff-records.html">handoff records</a><a href="recall.html">recalled memories</a><a href="mcp-tools.html">mcp tools</a><a href="extraction.html">extraction</a></div><div class="side-group"><p># optional</p><a href="picks.html">picks</a></div><div class="side-group"><p># more</p><a href="reference.html">reference</a></div></nav></details>
+    <details class="side-mobile"><summary>docs menu · introduction</summary><nav class="side" aria-label="docs"><div class="side-group"><p># start</p><a href="index.html" aria-current="page">introduction</a><a href="install.html">install</a></div><div class="side-group"><p># how it works</p><a href="handoff-records.html">handoff records</a><a href="recall.html">recalled memories</a><a href="mcp-tools.html">mcp tools</a></div><div class="side-group"><p># configure</p><a href="configuration.html">configuration</a></div><div class="side-group"><p># more</p><a href="reference.html">reference</a></div></nav></details>
     <article>
       <p class="eyebrow"># start</p>
       <h1 id="monot">Introduction</h1>
@@ -40,7 +58,7 @@
 <p>Without Monot, a new session starts blank. It does not know the ticket, the pull request (PR), the commands that worked, or what you asked last. So you type it all again in your first few prompts.</p>
 <p>Monot keeps a handoff record for each task. A handoff record holds the goal, the identifiers, the last ask and the last answer. Identifiers are exact names, such as tickets, PRs, commits, paths and commands. When a new session continues a task, Monot gives it the handoff record. On each prompt, Monot also finds the few stored memories that match the prompt.</p>
 <p>Monot is a Claude Code plugin and one small Rust binary, <code>monot</code>. The plugin holds hooks and an MCP server. A hook is a command that Claude Code runs at a fixed moment, for example when you send a prompt. An MCP server gives Claude tools that it can call. MCP stands for Model Context Protocol. Every hook and the MCP server run the <code>monot</code> binary.</p>
-<p>Monot calls no model between your prompt and the start of Claude's answer. Monot keeps your memories and handoff records as plain Markdown files under <code>~/.monot/</code>. Two features send text to Anthropic through your own <code>claude</code> program: <a href="extraction.html">extraction</a>, which is on by default and sends each finished session with the stored memories that it compares the session with, and <a href="picks.html">picks</a>, which stay off until you turn them on. Nothing else leaves your machine.</p>
+<p>Monot calls no model between your prompt and the start of Claude's answer. Monot keeps your memories and handoff records as plain Markdown files under <code>~/.monot/</code>. Two features send text to Anthropic through your own <code>claude</code> program, the command that runs Claude Code. <a href="configuration.html#extraction">Extraction</a> is on by default. It sends each finished session. It also sends the stored memories that are most like the new facts, so that Monot does not store one fact twice. <a href="configuration.html#picks">Picks</a> stay off until you turn them on. Nothing else leaves your machine.</p>
 <h2 id="what-claude-sees">What Claude sees</h2>
 <p>This example is made up. Yesterday a session worked on ticket ABC-12, on the branch <code>abc-12-empty-rows</code>. Today you open a new session in the same repo. You type <code>pick up ABC-12, the Windows job still times out</code>. Before Claude reads your prompt, Monot adds this text to its context:</p>
 <div class="code" data-copy-root><div class="code-bar"><span>[ text ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code>Handoff record for branch abc-12-empty-rows, last written 2026-09-30T17:42:08Z by an earlier session on this task (github.com/acme/exporter/handoffs/abc-12-empty-rows). It reflects what was true then; check the working tree before acting on it.

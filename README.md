@@ -14,7 +14,7 @@ Monot keeps a handoff record for each task. A handoff record holds the goal, the
 
 Monot is a Claude Code plugin and one small Rust binary, `monot`. The plugin holds hooks and an MCP server. A hook is a command that Claude Code runs at a fixed moment, for example when you send a prompt. An MCP server gives Claude tools that it can call. MCP stands for Model Context Protocol. Every hook and the MCP server run the `monot` binary.
 
-Monot calls no model between your prompt and the start of Claude's answer. Monot keeps your memories and handoff records as plain Markdown files under `~/.monot/`. Two features send text to Anthropic through your own `claude` program: [extraction](#extraction), which is on by default and sends each finished session with the stored memories that it compares the session with, and [picks](#picks-optional), which stay off until you turn them on. Nothing else leaves your machine.
+Monot calls no model between your prompt and the start of Claude's answer. Monot keeps your memories and handoff records as plain Markdown files under `~/.monot/`. Two features send text to Anthropic through your own `claude` program, the command that runs Claude Code. [Extraction](#extraction) is on by default. It sends each finished session. It also sends the stored memories that are most like the new facts, so that Monot does not store one fact twice. [Picks](#picks) stay off until you turn them on. Nothing else leaves your machine.
 
 ## What Claude sees
 
@@ -60,6 +60,21 @@ claude plugin install monot@monot
 The first command is the install command. It downloads the latest release, checks its SHA-256 hash, and puts the binary at `~/.local/bin/monot`. It needs no Rust.
 
 The plugin holds only configuration. Every hook and the MCP server run `monot`, so `~/.local/bin` must be on your `PATH`. If a session cannot find `monot`, the session tells you when it starts.
+
+Claude Code can also do the install for you. Copy this prompt into a Claude Code session. Claude Code then shows each command before it runs it:
+
+```text
+Install Monot, the memory plugin for Claude Code, on this machine. Show me each command before you run it.
+
+1. Run `uname -sm`. Monot supports only macOS on Apple silicon, which prints `Darwin arm64`. If it prints anything else, stop and tell me.
+2. Run the install command: `curl -fsSL https://raw.githubusercontent.com/rajnandan1/monot/main/install.sh | sh`
+3. Check that `~/.local/bin` is on my PATH. If it is not, ask me before you edit any shell profile.
+4. Run `monot version`. It must print a version number.
+5. Run `claude plugin marketplace add rajnandan1/monot`.
+6. Run `claude plugin install monot@monot`.
+7. Tell me to restart Claude Code or start a new session, because the hooks load when a session starts.
+8. Tell me how to check the install: open a session in a git repo, on a branch other than main or master. Send one prompt and wait for the answer. Then run `find ~/.monot/repos -path '*/handoffs/*.md'`. It must list a handoff record for that branch.
+```
 
 To check that Monot works:
 
@@ -126,7 +141,7 @@ The fourth and fifth ways have a risk. When one owner has a public repo and a pr
 
 The rest of the rules for handoff records:
 
-- Monot injects each record at most once per context window.
+- Monot injects each record at most once per context window. The context window is all the text that Claude sees at one time: the conversation so far and the text that hooks add.
 - Claude gets at most about 800 tokens of the record. If the record is longer, Monot cuts it and ends it with `[...]`.
 - The record is plain Markdown. You can add your own section to it by hand. Monot keeps your section when it updates the record.
 - If no session updates a record for 7 days, Monot retires the record. It moves the record to `handoffs/retired/`.
@@ -137,7 +152,7 @@ Monot follows the branch that a worktree is on. So you can use one worktree for 
 
 - When you switch to a new branch, Monot starts a new record for it at the end of the next turn. The record of the old branch does not change.
 - When you come back to an old branch, Monot injects its record again. The first three ways above apply: a prompt that names one of its tickets, a prompt that names one of its paths, PR numbers or commits, or one finished turn on the branch.
-- A session does not get a record that only it wrote, because its context already holds that work. After `/clear` or a compaction, the session gets the record again.
+- A session does not get a record that only it wrote, because its context already holds that work. After `/clear` or a compaction, the session gets the record again. In a compaction, Claude Code replaces the earlier part of the conversation with a summary, so that the context window has room again.
 - If the record of a branch retired before you come back, Monot starts a new record for the branch.
 - Facts and Claude Code's built-in memory belong to the repo, not to a branch. Every branch and every worktree of the repo can recall them.
 - A worktree is on one branch at a time. All sessions that are open in the worktree follow that branch. When one session switches the branch, the other sessions move to the new task too.
@@ -192,7 +207,7 @@ cargo install --locked --force --path . --root ~/.local
 
 Monot does not inject a memory in these cases:
 
-- Monot already injected the memory in this context window.
+- Monot already injected the memory in this context window. The context window is all the text that Claude sees at one time.
 - The same session wrote the memory.
 - The memory is a state fact, and its `expires` date is in the past.
 - The memory is a pointer, and the path that it cites no longer exists.
@@ -203,11 +218,11 @@ Monot does no recall for these prompts:
 - A prompt of fewer than 4 words that holds no identifier.
 - A slash command with no arguments.
 - A task notification. Claude Code sends this message to itself when background work finishes.
-- A prompt inside a subagent.
+- A prompt inside a subagent. A subagent is a helper agent that Claude starts for one part of the work, with its own context window.
 
 ### MCP tools
 
-The hooks inject very little: one handoff record, and at most 3 one-line memories per prompt. With [picks](#picks-optional) on, a pick adds at most one more memory per prompt. This keeps prompts fast and Claude's context small. But sometimes Claude needs more:
+The hooks inject very little: one handoff record, and at most 3 one-line memories per prompt. With [picks](#picks) on, a pick adds at most one more memory per prompt. This keeps prompts fast and Claude's context small. But sometimes Claude needs more:
 
 - Claude needs the full text of a memory.
 - Claude needs a memory that the gate blocked.
@@ -239,17 +254,34 @@ Claude sees the tools as `mcp__plugin_monot_monot__recall`, `__remember`, `__for
 }
 ```
 
-## Extraction
+## Configuration
 
-Extraction writes the facts that a later session would still need. A background worker reads each finished session and sends it to Claude through your own `claude` program. So Anthropic sees your session text. Extraction needs no API key. If your `claude` program is logged in with a Claude plan, the calls count against the usage limits of your plan and cost nothing extra. If it is logged in with an Anthropic Console account, the calls are billed as API usage. The worker never runs between your prompt and the start of Claude's answer.
-
-Extraction is on by default. When a session starts and `~/.monot/extract.toml` does not exist, Monot writes the file with one line:
+Monot reads its settings from `~/.monot/extract.toml`. The settings control [extraction](#extraction) and [picks](#picks). When a session starts and `~/.monot/extract.toml` does not exist, Monot writes the file with one line:
 
 ```toml
 provider = "claude-code"
 ```
 
-Monot never replaces a file that exists, so you can edit it. To use another model, add a line such as `model = "claude-opus-5-5"`, with a model ID that `claude --model` accepts. Without a `model` line, Monot uses `claude-sonnet-5-5`. To turn on [picks](#picks-optional), add `pick = true`.
+Monot never replaces a file that exists, so you can edit it. The file below sets every key that Monot reads:
+
+```toml
+# The provider is your own claude program. It is the only provider.
+provider = "claude-code"
+# A model ID that claude --model accepts. Without this line, Monot uses claude-sonnet-5-5.
+model = "claude-opus-5-5"
+# Turns picks on. Without this line, picks stay off.
+pick = true
+# The most pick calls in one context window. Without this line, the limit is 10.
+pick_cap = 10
+```
+
+Put each comment on a line of its own, with `#` as the first character. Monot does not read a comment at the end of a line as a comment. For example, Monot reads `pick = true  # on` as a value other than `true`, so picks stay off.
+
+### Extraction
+
+Extraction writes the facts that a later session would still need. A background worker reads each finished session and sends it to Claude through your own `claude` program. So Anthropic sees your session text. Extraction needs no API key. If your `claude` program is logged in with a Claude plan, the calls count against the usage limits of your plan and cost nothing extra. If it is logged in with an Anthropic Console account, the calls are billed as API usage. The worker never runs between your prompt and the start of Claude's answer.
+
+Extraction is on by default, because the file that Monot writes when `extract.toml` is missing turns it on. To use another model, add a line such as `model = "claude-opus-5-5"`, with a model ID that `claude --model` accepts. Without a `model` line, Monot uses `claude-sonnet-5-5`. To turn on [picks](#picks), add `pick = true`.
 
 Each session takes two calls to the model. The first call writes the facts. The second call compares them with your stored memories, so that one fact is not stored twice. For both calls:
 
@@ -266,9 +298,9 @@ To check extraction:
 2. End the session.
 3. Read `~/.monot/log/monot.jsonl`. The worker logs each run there. If a run stops, for example because `claude` is not logged in, the worker logs the reason.
 
-The worker starts each time a session starts or ends, and after each turn. It takes each session that ended, or that is quiet. Quiet means that the last line of the session's transcript is 30 minutes old or older, by the line's `timestamp`. While a session has turns that the worker did not read, the worker checks again each minute. Then it stops. The worker reads only the turns that it did not read before. It sends the earlier turns too, but only as context. Only one worker runs at a time.
+The worker starts each time a session starts or ends, and after each turn. It takes each session that ended, or that is quiet. Quiet means that the last line of the session's transcript is 30 minutes old or older, by the line's `timestamp`. While a session has turns that the worker did not read, the worker checks again each minute. When no such turns are left, the worker stops. The worker reads only the turns that it did not read before. It sends the earlier turns too, but only as context. Only one worker runs at a time.
 
-The worker sends a short form of the session. The short form holds your prompts, Claude's text, and one line per tool call. A tool line keeps the first 200 characters of the call. An MCP call with a text body, such as a comment, keeps the first 1,000 characters of the body. The short form also holds Claude's text and tool calls after a task notification, under a line that holds none of the notification's own text. It holds no tool output, and it leaves out calls to Monot's own tools, `recall`, `remember`, `forget` and `stats`. Monot replaces each secret in it with `[REDACTED:<rule-id>]` first.
+The worker sends a short form of the session. The short form holds your prompts, Claude's text, and one line per tool call. A tool line keeps the first 200 characters of the call. An MCP call with a text body, such as a comment, keeps the first 1,000 characters of the body. The short form also holds Claude's text and tool calls after a task notification, which is the message that Claude Code sends to itself when background work finishes. They go under a line that holds none of the notification's own text. It holds no tool output, and it leaves out calls to Monot's own tools, `recall`, `remember`, `forget` and `stats`. Monot replaces each secret in it with `[REDACTED:<rule-id>]` first.
 
 The second call to the model stops duplicate facts and fixes old ones. This step is dedupe. Dedupe compares each new fact with the 10 most similar memories. It also adds up to 10 more memories that name the same ticket ID, PR number or path as the fact. It also adds each memory that the session received, so a session can correct a memory that it used even when no fact looks like that memory. A state fact past its expiry date is never on the list. The model sees when the last new turn of the session ended, and when each memory last changed. A memory that changed later is newer than the fact, and the newer text wins. Then the model picks one of three actions for the fact:
 
@@ -282,13 +314,13 @@ Monot keeps the old text of each `replace` and `reconcile` in `replaced/`. To un
 
 Sometimes the model finds a standing rule: a rule for every session in the repo, such as a coding standard. Extraction writes such rules to `~/.monot/repos/<host>/<owner>/<repo>/claude-md-suggestions.md`. You copy the rules that you want into CLAUDE.md by hand. Monot never recalls that file.
 
-## Picks (optional)
+### Picks
 
-A pick is the one memory, or none, that an LLM chooses for your prompt. The LLM also reads the session so far, so a pick can find a memory that the words of the prompt do not match. Picks send your session text, and the text of a document that your prompt names, through the same `claude` program as extraction. So Anthropic sees that text. Each pick is one more call, on the same plan or account as extraction. Picks are off until you turn them on.
+A pick is the one memory, or none, that an LLM (a large language model, such as Claude) chooses for your prompt. The LLM also reads the session so far, so a pick can find a memory that the words of the prompt do not match. Picks send your session text, and the text of a document that your prompt names, through the same `claude` program as extraction. So Anthropic sees that text. Each pick is one more call, on the same plan or account as extraction. Picks are off until you turn them on.
 
 The prompt hook is the hook that Claude Code runs when you send a prompt. On each prompt that recall does not skip, and on a short prompt that recall skips, the prompt hook starts a background job. A short prompt such as `yes` or `merge it` gets a pick because the LLM reads the session. The job sends one request to the provider. The request holds four parts:
 
-- The memories that recall searches for this repo, one line each, with its name and its description. The list leaves out each memory that this context window already got. When there are 50 memories or fewer, the request holds all of them. When there are more, it holds the 50 that best match the words of your prompt and of the newest turn.
+- The memories that recall searches for this repo, one line each, with its name and its description. The list leaves out each memory that this context window already got. The context window is all the text that Claude sees at one time. When there are 50 memories or fewer, the request holds all of them. When there are more, it holds the 50 that best match the words of your prompt and of the newest turn.
 - The text of each document that your prompt names, when the prompt has 10 words or fewer besides the paths: a `.md`, `.txt`, `.rst`, `.org` or `.adoc` file of 256 KB or less. Monot replaces each secret in it with `[REDACTED:<rule-id>]` first. Then it cuts the texts to 8,000 characters in total.
 - The short form of the session, newest turn first: your prompts, Claude's text, and one line per tool call, with no tool output. It is the short form that extraction sends, without task notifications, and every tool line keeps only the first 200 characters. Monot replaces each secret in it with `[REDACTED:<rule-id>]` first.
 - Your prompt.
@@ -297,11 +329,11 @@ The request holds at most 32,000 characters. Monot cuts the oldest turns first. 
 
 The prompt hook does not wait for the job. Claude starts its answer while the job runs. So the call to the provider never delays the start of Claude's answer.
 
-The plugin also has a tool hook. Claude Code runs it after each tool call that Claude makes. A pick reaches Claude with the result of the turn's first tool call that finds it ready, never inside a subagent, and a turn with no tool call drops it.
+The plugin also has a tool hook. Claude Code runs it after each tool call that Claude makes. A pick reaches Claude with the result of a tool call: the first tool call of the turn that finds the pick ready. Monot never gives a pick to a subagent, which is a helper agent that Claude starts for one part of the work. If the turn has no tool call, Monot drops the pick.
 
 A picked memory skips the gate. Monot still drops a pick in each case where it does not inject a memory, as listed in [Recalled memories](#recalled-memories). It also drops a pick that is an echo of the prompt.
 
-Each pick makes at most one call to the model. A context window makes at most 10 calls, and a compaction starts a new count. To change the limit, add a line such as `pick_cap = 20` to `~/.monot/extract.toml`.
+Each pick makes at most one call to the model. A context window makes at most 10 calls. A compaction starts a new count. In a compaction, Claude Code replaces the earlier part of the conversation with a summary. To change the limit, add a line such as `pick_cap = 20` to `~/.monot/extract.toml`.
 
 Picks need Claude Code 2.1.196 or later. On an older version, the prompt hook starts no job, so nothing is sent and nothing is spent.
 
@@ -327,11 +359,11 @@ On each prompt, Monot writes one line, such as `recall 3 · 4 ms`, to `~/.monot/
 - The first number is the total of memories and handoff records that Monot injected in this session so far.
 - The second number is the time that Monot took on the last prompt, in milliseconds.
 
-Monot injects nothing for a task notification or for a prompt inside a subagent. For these prompts, the line shows `skipped` in place of the time, such as `recall 3 · skipped`. The total stays the same.
+Monot injects nothing for a task notification or for a prompt inside a subagent. A task notification is the message that Claude Code sends to itself when background work finishes. A subagent is a helper agent that Claude starts for one part of the work. For these prompts, the line shows `skipped` in place of the time, such as `recall 3 · skipped`. The total stays the same.
 
-The total starts at 0 in each new session. `/clear` starts a new session with a new session ID, so the total starts at 0 again. A compaction or a resume keeps the session ID, so the total continues. In a new session, the line is empty until the first prompt.
+The total starts at 0 in each new session. `/clear` starts a new session with a new session ID, so the total starts at 0 again. A compaction or a resume keeps the session ID, so the total continues. In a compaction, Claude Code replaces the earlier part of the conversation with a summary. In a new session, the line is empty until the first prompt.
 
-To show the line, add these two lines to your own statusline script:
+Claude Code sends the session data as JSON to your statusline script on standard input. The two lines below expect that your script already saved that JSON in the variable `input`, for example with `input=$(cat)`. To show the line, add these two lines to your own statusline script:
 
 ```sh
 sid=$(printf '%s' "$input" | jq -r .session_id)

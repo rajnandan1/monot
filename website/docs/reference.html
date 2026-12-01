@@ -5,9 +5,20 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Reference · Monot docs</title>
 <meta name="description" content="This page covers the statusline, the files under ~/.monot/, how to turn Monot off or remove it, and how to work on Monot.">
+<link rel="canonical" href="https://monot.dev/docs/reference.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Monot">
 <meta property="og:title" content="Reference · Monot docs">
 <meta property="og:description" content="This page covers the statusline, the files under ~/.monot/, how to turn Monot off or remove it, and how to work on Monot.">
-<meta property="og:type" content="website">
+<meta property="og:url" content="https://monot.dev/docs/reference.html">
+<meta property="og:image" content="https://monot.dev/assets/og/docs-reference.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The Monot docs page Reference: Statusline, files, removal and development.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Reference · Monot docs">
+<meta name="twitter:description" content="This page covers the statusline, the files under ~/.monot/, how to turn Monot off or remove it, and how to work on Monot.">
+<meta name="twitter:image" content="https://monot.dev/assets/og/docs-reference.png">
 <meta name="theme-color" content="#ffffff">
 <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -15,6 +26,13 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Azeret+Mono:wght@400;500;600&amp;display=swap">
 <link rel="stylesheet" href="../style.css">
 <script src="../site.js" defer></script>
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-XY8P7ZVPV5"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+  gtag('config', 'G-XY8P7ZVPV5');
+</script>
 </head>
 <body class="docs">
 <a class="skip" href="#main">skip to content</a>
@@ -23,14 +41,14 @@
   <nav class="nav-links" aria-label="main">
     <a href="../docs/index.html" aria-current="page">docs</a>
     <a href="../index.html#how">how it works</a>
-    <a href="https://github.com/rajnandan1/monot">github ↗</a>
+    <a href="https://github.com/rajnandan1/monot">github ↗<span class="stars" data-stars></span></a>
   </nav>
   <a class="btn btn-cta" href="../docs/install.html">install</a>
 </div></header>
 <div class="docs-grid">
-  <nav class="side" aria-label="docs"><div class="side-group"><p># start</p><a href="index.html">introduction</a><a href="install.html">install</a></div><div class="side-group"><p># how it works</p><a href="handoff-records.html">handoff records</a><a href="recall.html">recalled memories</a><a href="mcp-tools.html">mcp tools</a><a href="extraction.html">extraction</a></div><div class="side-group"><p># optional</p><a href="picks.html">picks</a></div><div class="side-group"><p># more</p><a href="reference.html" aria-current="page">reference</a></div></nav>
+  <nav class="side" aria-label="docs"><div class="side-group"><p># start</p><a href="index.html">introduction</a><a href="install.html">install</a></div><div class="side-group"><p># how it works</p><a href="handoff-records.html">handoff records</a><a href="recall.html">recalled memories</a><a href="mcp-tools.html">mcp tools</a></div><div class="side-group"><p># configure</p><a href="configuration.html">configuration</a></div><div class="side-group"><p># more</p><a href="reference.html" aria-current="page">reference</a></div></nav>
   <main class="doc" id="main">
-    <details class="side-mobile"><summary>docs menu · reference</summary><nav class="side" aria-label="docs"><div class="side-group"><p># start</p><a href="index.html">introduction</a><a href="install.html">install</a></div><div class="side-group"><p># how it works</p><a href="handoff-records.html">handoff records</a><a href="recall.html">recalled memories</a><a href="mcp-tools.html">mcp tools</a><a href="extraction.html">extraction</a></div><div class="side-group"><p># optional</p><a href="picks.html">picks</a></div><div class="side-group"><p># more</p><a href="reference.html" aria-current="page">reference</a></div></nav></details>
+    <details class="side-mobile"><summary>docs menu · reference</summary><nav class="side" aria-label="docs"><div class="side-group"><p># start</p><a href="index.html">introduction</a><a href="install.html">install</a></div><div class="side-group"><p># how it works</p><a href="handoff-records.html">handoff records</a><a href="recall.html">recalled memories</a><a href="mcp-tools.html">mcp tools</a></div><div class="side-group"><p># configure</p><a href="configuration.html">configuration</a></div><div class="side-group"><p># more</p><a href="reference.html" aria-current="page">reference</a></div></nav></details>
     <article>
       <p class="eyebrow"># more</p>
       <h1 id="reference">Reference</h1>
@@ -38,9 +56,9 @@
 <h2 id="statusline">Statusline</h2>
 <p>On each prompt, Monot writes one line, such as <code>recall 3 · 4 ms</code>, to <code>~/.monot/status/&lt;session_id&gt;</code>. The line has two numbers:</p>
 <ul><li>The first number is the total of memories and handoff records that Monot injected in this session so far.</li><li>The second number is the time that Monot took on the last prompt, in milliseconds.</li></ul>
-<p>Monot injects nothing for a task notification or for a prompt inside a subagent. For these prompts, the line shows <code>skipped</code> in place of the time, such as <code>recall 3 · skipped</code>. The total stays the same.</p>
-<p>The total starts at 0 in each new session. <code>/clear</code> starts a new session with a new session ID, so the total starts at 0 again. A compaction or a resume keeps the session ID, so the total continues. In a new session, the line is empty until the first prompt.</p>
-<p>To show the line, add these two lines to your own statusline script:</p>
+<p>Monot injects nothing for a task notification or for a prompt inside a subagent. A task notification is the message that Claude Code sends to itself when background work finishes. A subagent is a helper agent that Claude starts for one part of the work. For these prompts, the line shows <code>skipped</code> in place of the time, such as <code>recall 3 · skipped</code>. The total stays the same.</p>
+<p>The total starts at 0 in each new session. <code>/clear</code> starts a new session with a new session ID, so the total starts at 0 again. A compaction or a resume keeps the session ID, so the total continues. In a compaction, Claude Code replaces the earlier part of the conversation with a summary. In a new session, the line is empty until the first prompt.</p>
+<p>Claude Code sends the session data as JSON to your statusline script on standard input. The two lines below expect that your script already saved that JSON in the variable <code>input</code>, for example with <code>input=$(cat)</code>. To show the line, add these two lines to your own statusline script:</p>
 <div class="code" data-copy-root><div class="code-bar"><span>[ sh ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code>sid=$(printf '%s' "$input" | jq -r .session_id)
 monot=$(cat "${MONOT_HOME:-$HOME/.monot}/status/$sid" 2&gt;/dev/null)</code></pre></div>
 <p>Then print <code>$monot</code> where you want the text to appear.</p>
@@ -62,7 +80,7 @@ python3 eval/test_harness.py     <span class="c"># Runs the tests of the eval ha
 <h2 id="license">License</h2>
 <p>Monot uses the MIT license. The text is in <code>LICENSE</code>. <code>third_party/gitleaks/</code> holds the default rules of gitleaks v8.30.1. These rules also use the MIT license. Its text is in the same folder.</p>
     </article>
-    <nav class="pager" aria-label="previous and next"><a class="prev" href="picks.html"><span>← previous</span>Picks</a></nav>
+    <nav class="pager" aria-label="previous and next"><a class="prev" href="configuration.html"><span>← previous</span>Configuration</a></nav>
   </main>
   <aside class="toc" aria-label="on this page"><p>on this page</p><a href="#statusline">Statusline</a><a href="#where-things-live">Where things live</a><a href="#disable-or-remove-monot">Disable or remove Monot</a><a href="#working-on-monot">Working on Monot</a><a href="#license">License</a></aside>
 </div>

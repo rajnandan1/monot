@@ -5,9 +5,20 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Monot · memory for Claude Code</title>
 <meta name="description" content="Monot gives a new Claude Code session the state that the last session on the same task left: the goal, the identifiers, the last ask and the last answer.">
+<link rel="canonical" href="https://monot.dev/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Monot">
 <meta property="og:title" content="Monot · memory for Claude Code">
 <meta property="og:description" content="Monot gives a new Claude Code session the state that the last session on the same task left: the goal, the identifiers, the last ask and the last answer.">
-<meta property="og:type" content="website">
+<meta property="og:url" content="https://monot.dev/">
+<meta property="og:image" content="https://monot.dev/assets/og/home.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Monot: the next session starts where the last one stopped.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Monot · memory for Claude Code">
+<meta name="twitter:description" content="Monot gives a new Claude Code session the state that the last session on the same task left: the goal, the identifiers, the last ask and the last answer.">
+<meta name="twitter:image" content="https://monot.dev/assets/og/home.png">
 <meta name="theme-color" content="#ffffff">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -15,6 +26,13 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Azeret+Mono:wght@400;500;600&amp;display=swap">
 <link rel="stylesheet" href="style.css">
 <script src="site.js" defer></script>
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-XY8P7ZVPV5"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+  gtag('config', 'G-XY8P7ZVPV5');
+</script>
 </head>
 <body class="paper">
 <a class="skip" href="#main">skip to content</a>
@@ -23,7 +41,7 @@
   <nav class="nav-links" aria-label="main">
     <a href="docs/index.html">docs</a>
     <a href="index.html#how">how it works</a>
-    <a href="https://github.com/rajnandan1/monot">github ↗</a>
+    <a href="https://github.com/rajnandan1/monot">github ↗<span class="stars" data-stars></span></a>
   </nav>
   <a class="btn btn-cta" href="docs/install.html">install</a>
 </div></header>
@@ -31,14 +49,32 @@
   <section class="hero"><div class="wrap">
     <p class="eyebrow"># memory for claude code</p>
     <h1 class="display">The next session starts where the last one stopped.</h1>
-    <p class="lede">Monot gives a new Claude Code session the state that the last session on the same task left: the goal, the identifiers, the last ask and the last answer. A task is one branch of one repo.</p>
-    <div class="hero-actions">
-      <div class="cmd" data-copy-root style="flex: 1 1 520px"><span class="cmd-sign" aria-hidden="true">$</span><code>curl -fsSL https://raw.githubusercontent.com/rajnandan1/monot/main/install.sh | sh</code><button class="copy" type="button" aria-label="copy the install command"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div>
-      <a class="btn btn-primary" href="docs/index.html" style="height: 44px">read the docs</a>
-    </div>
-    <p class="note">You need macOS on Apple silicon. The <a href="docs/install.html">install guide</a> adds the plugin with two more commands.</p>
+    <p class="lede">Monot gives a new Claude Code session the state that the last session on the same task left: the goal, the identifiers (exact names such as tickets, PRs and paths), the last ask and the last answer. A task is one branch of one repo.</p>
+    <p class="lede">Monot needs no API key and no model endpoint. It runs on Claude Code's own <code>claude</code> command and the login that you already have.</p>
+    <div class="hero-install">
+      <div class="install">
+        <div class="install-tabs" role="tablist" aria-label="how to install">
+          <button class="install-tab" id="hero-term-tab" role="tab" aria-selected="true" aria-controls="hero-term" type="button">in your terminal</button>
+          <button class="install-tab" id="hero-claude-tab" role="tab" aria-selected="false" aria-controls="hero-claude" type="button">paste into claude code</button>
+        </div>
+        <div class="install-panel code" id="hero-term" role="tabpanel" aria-labelledby="hero-term-tab" tabindex="0" data-copy-root><div class="code-bar"><span>[ sh ]</span><button class="copy" type="button" aria-label="copy the three install commands"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code>curl -fsSL https://raw.githubusercontent.com/rajnandan1/monot/main/install.sh | sh
+claude plugin marketplace add rajnandan1/monot
+claude plugin install monot@monot</code></pre></div>
+        <div class="install-panel code" id="hero-claude" role="tabpanel" aria-labelledby="hero-claude-tab" tabindex="0" data-copy-root><div class="code-bar"><span>[ prompt ]</span><button class="copy" type="button" aria-label="copy the install prompt"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre class="wrap-pre"><code>Install Monot, the memory plugin for Claude Code, on this machine. Show me each command before you run it.
 
-    <p class="fig-cap hero-cap">A made-up example. Yesterday a session worked on ticket ABC-12, on the branch <code>abc-12-empty-rows</code>. Today you open a new session in the same repo and send one prompt. The first block is the handoff record of the branch. The last line is one recalled memory.</p>
+1. Run `uname -sm`. Monot supports only macOS on Apple silicon, which prints `Darwin arm64`. If it prints anything else, stop and tell me.
+2. Run the install command: `curl -fsSL https://raw.githubusercontent.com/rajnandan1/monot/main/install.sh | sh`
+3. Check that `~/.local/bin` is on my PATH. If it is not, ask me before you edit any shell profile.
+4. Run `monot version`. It must print a version number.
+5. Run `claude plugin marketplace add rajnandan1/monot`.
+6. Run `claude plugin install monot@monot`.
+7. Tell me to restart Claude Code or start a new session, because the hooks load when a session starts.
+8. Tell me how to check the install: open a session in a git repo, on a branch other than main or master. Send one prompt and wait for the answer. Then run `find ~/.monot/repos -path '*/handoffs/*.md'`. It must list a handoff record for that branch.</code></pre></div>
+      </div>
+      <p class="note">You need macOS on Apple silicon and Claude Code with a login. You set up no API key: the first session writes Monot's settings file. The prompt runs the same three commands, and also checks the machine, the PATH and the result. The <a href="docs/install.html">install guide</a> covers updates, source builds and how to check that Monot works.</p>
+    </div>
+
+    <p class="fig-cap hero-cap">A made-up example. Yesterday a session worked on ticket ABC-12, on the branch <code>abc-12-empty-rows</code>. Today you open a new session in the same repo and send one prompt. The first block is the handoff record of the branch. The last line is one recalled memory. Each memory has an address, a stable ID such as <code>github.com/acme/exporter/windows-runner-timeout</code>, that Claude can use to read the whole memory.</p>
     <figure class="fig hero-fig">
       <div class="fig-bar" aria-hidden="true"><span class="fig-ico">&gt;_</span><span class="fig-rule"></span><span class="fig-title">[ fig. 1 · what claude sees ]</span><span class="fig-rule"></span><span class="fig-ico">⌗</span></div>
       <div class="fig-body">
@@ -117,14 +153,15 @@ Opened #48. CI passes except the Windows job, which times out in `cargo test exp
     </figure>
   </div></section>
 
+
   <section class="section" id="how"><div class="wrap">
     <p class="eyebrow"># how it works</p>
     <h2 class="h2">Plain files and one small binary.</h2>
     <p class="lede">Monot is a Claude Code plugin and one Rust binary, <code>monot</code>. The plugin holds hooks, which Claude Code runs at fixed moments, and an MCP server, which gives Claude tools. Every hook and the MCP server run the binary.</p>
     <div class="rail">
       <div class="rail-list" role="tablist" aria-label="parts of monot" aria-orientation="vertical">
-        <button class="rail-tab" id="p-records-tab" role="tab" aria-selected="false" aria-controls="p-records" type="button"><span class="rail-num">01</span><span class="rail-title">Handoff records</span><span class="rail-text">At the end of each turn, Monot updates the record of the task in the background. A new session that continues the task gets it.</span></button>
-        <button class="rail-tab" id="p-recall-tab" role="tab" aria-selected="false" aria-controls="p-recall" type="button"><span class="rail-num">02</span><span class="rail-title">Recall</span><span class="rail-text">On each prompt, Monot finds the stored memories that match. A rule called the gate lets at most 3 of them through, about 400 tokens in all.</span></button>
+        <button class="rail-tab" id="p-records-tab" role="tab" aria-selected="false" aria-controls="p-records" type="button"><span class="rail-num">01</span><span class="rail-title">Handoff records</span><span class="rail-text">At the end of each turn (one prompt and Claude's answer), Monot updates the record of the task in the background. A new session that continues the task gets it.</span></button>
+        <button class="rail-tab" id="p-recall-tab" role="tab" aria-selected="false" aria-controls="p-recall" type="button"><span class="rail-num">02</span><span class="rail-title">Recall</span><span class="rail-text">On each prompt, recall finds the stored memories that match the prompt. A memory is a short fact about the repo or the task. A rule called the gate lets at most 3 of them through, about 400 tokens in all.</span></button>
         <button class="rail-tab" id="p-tools-tab" role="tab" aria-selected="false" aria-controls="p-tools" type="button"><span class="rail-num">03</span><span class="rail-title">MCP tools</span><span class="rail-text">When Claude needs a whole memory, a memory that the gate blocked, or a new fact, it calls one of four tools.</span></button>
         <button class="rail-tab" id="p-extract-tab" role="tab" aria-selected="false" aria-controls="p-extract" type="button"><span class="rail-num">04</span><span class="rail-title">Extraction</span><span class="rail-text">A background worker reads each finished session and writes the facts that a later session would still need.</span></button>
       </div>
@@ -137,7 +174,7 @@ Opened #48. CI passes except the Windows job, which times out in `cargo test exp
         <div class="rail-panel fig" id="p-recall" role="tabpanel" aria-labelledby="p-recall-tab" tabindex="0"><div class="fig-bar" aria-hidden="true"><span class="fig-ico">&gt;_</span><span class="fig-rule"></span><span class="fig-title">[ fig. 4 · the gate ]</span><span class="fig-rule"></span><span class="fig-ico">⌗</span></div><div class="fig-body"><pre><span class="k">MAX_LINES</span>  3      <span class="c"># the most memories on one prompt</span>
 <span class="k">MAX_CHARS</span>  1040   <span class="c"># about 400 tokens</span>
 <span class="k">GATE</span>       1.50   <span class="c"># the lowest score that passes</span>
-<span class="k">MIN_ROWS</span>   10     <span class="c"># below this index size, inject nothing</span></pre><p class="say">The score says how well a memory matches the prompt. A memory with a lower score still passes when it shares a ticket ID, a PR number or a path with the prompt.</p></div></div>
+<span class="k">MIN_ROWS</span>   10     <span class="c"># with fewer memories stored, inject nothing</span></pre><p class="say">The score says how well a memory matches the prompt. A higher score is a better match. A memory with a lower score still passes when it shares a ticket ID, a PR number or a path with the prompt.</p></div></div>
         <div class="rail-panel fig" id="p-tools" role="tabpanel" aria-labelledby="p-tools-tab" tabindex="0"><div class="fig-bar" aria-hidden="true"><span class="fig-ico">&gt;_</span><span class="fig-rule"></span><span class="fig-title">[ fig. 5 · mcp tools ]</span><span class="fig-rule"></span><span class="fig-ico">⌗</span></div><div class="fig-body"><pre><span class="k">recall</span>     reads a memory by its address, or searches past the gate
 <span class="k">remember</span>   stores a new fact
 <span class="k">forget</span>     deletes one fact that Monot wrote
@@ -146,19 +183,54 @@ Opened #48. CI passes except the Windows job, which times out in `cargo test exp
 <span class="k">preference</span>   how you want the work done
 <span class="k">pointer</span>      where something lives: a path and a symbol name
 <span class="k">state</span>        the status or the next step of a ticket, PR or branch
-<span class="k">gotcha</span>       surprising behavior that someone found</pre><p class="say">Extraction runs through your own <code>claude</code> program, and it is on by default. A state fact expires 14 days after Monot writes or replaces it.</p></div></div>
+<span class="k">gotcha</span>       surprising behavior that someone found</pre><p class="say">Each fact that Monot writes has one of these five types. A state fact expires 14 days after Monot writes or replaces it.</p></div></div>
       </div>
     </div>
+  </div></section>
+
+  <section class="section" id="layers"><div class="wrap">
+    <p class="eyebrow"># memory layers</p>
+    <h2 class="h2">Each memory has a scope.</h2>
+    <p class="lede">A handoff record belongs to one task. Facts and Claude Code's built-in memory (the memory files that Claude Code itself keeps for a project) belong to the repo, so every branch and worktree can recall them. Global memories belong to no repo, so every repo can recall them.</p>
+    <figure class="fig layers-fig">
+      <div class="fig-bar" aria-hidden="true"><span class="fig-ico">&gt;_</span><span class="fig-rule"></span><span class="fig-title">[ fig. 7 · memory layers ]</span><span class="fig-rule"></span><span class="fig-ico">⌗</span></div>
+      <div class="fig-body layers-body">
+        <div class="layer layer-global">
+          <div class="layer layer-repo">
+            <div class="layer layer-task">
+              <h3 class="layer-head"><span class="layer-tag">task</span> one branch of one repo</h3>
+              <ul class="layer-items">
+                <li><b>handoff record</b>, one per task: <code>handoffs/&lt;branch&gt;.md</code></li>
+              </ul>
+              <p class="layer-way">Monot adds it to Claude's context when a new session continues the task.</p>
+            </div>
+            <h3 class="layer-head"><span class="layer-tag">repo</span> every branch and worktree of the repo</h3>
+            <ul class="layer-items">
+              <li><b>facts that Monot writes</b>: <code>~/.monot/repos/<wbr>&lt;host&gt;/<wbr>&lt;owner&gt;/<wbr>&lt;repo&gt;/</code></li>
+              <li><b>Claude Code's built-in memory</b>, which Monot only reads: <code>~/.claude/projects/<wbr>&lt;slug&gt;/<wbr>memory/</code></li>
+            </ul>
+          </div>
+          <h3 class="layer-head"><span class="layer-tag">global</span> every repo</h3>
+          <ul class="layer-items">
+            <li><b>global memories</b>: <code>~/.monot/global/</code></li>
+          </ul>
+        </div>
+        <p class="layers-way">The repo and global layers reach Claude in two ways: recall adds at most 3 of their memories to each prompt, through the gate, and the MCP tools read them when Claude calls a tool. Extraction writes new facts after a session ends.</p>
+      </div>
+      <figcaption class="layers-cap">Figure 7. Three nested boxes: the task, inside the repo, inside the global layer. The narrowest scope is at the top.</figcaption>
+    </figure>
   </div></section>
 
   <section class="section"><div class="wrap">
     <p class="eyebrow"># where your data goes</p>
     <h2 class="h2">Your memories live in plain files on your machine.</h2>
-    <p class="lede"><a href="docs/extraction.html">Extraction</a>, which is on by default, sends each finished session and the stored memories that it compares the session with to Anthropic, through your own <code>claude</code> program. With a Claude plan login, that costs nothing extra. <a href="docs/picks.html">Picks</a>, which ask an LLM to choose one memory for your prompt, stay off until you turn them on. Nothing else leaves your machine.</p>
+    <p class="lede"><a href="docs/configuration.html#extraction">Extraction</a> is on by default. It sends each finished session to Anthropic through <code>claude</code>, the command that runs Claude Code. It also sends the stored memories that are most like the new facts, so that Monot does not store one fact twice. With a Claude plan login, the calls cost nothing extra. With an Anthropic Console login, they are billed as API usage. <a href="docs/configuration.html#picks">Picks</a> ask an LLM (a large language model, such as Claude) to choose one memory for your prompt. They stay off until you turn them on. Nothing else leaves your machine. To turn Monot off for one session, start Claude with <code>MONOT=0 claude</code>. The <a href="docs/configuration.html">configuration page</a> has the details.</p>
     <div class="cells">
-      <div class="cell"><b>0 model calls</b><span>between your prompt and the start of Claude's answer.</span></div>
-      <div class="cell"><b>~/.monot/</b><span>holds Monot's memories and handoff records as plain Markdown files.</span></div>
-      <div class="cell"><b>[REDACTED]</b><span>Monot replaces each secret, such as an API key, with <code>[REDACTED:&lt;rule-id&gt;]</code> before it writes a record. The rules come from gitleaks, a secret scanner.</span></div>
+      <div class="cell"><b>no API key</b><span>Extraction runs through your own <code>claude</code> command and its login. You set up no API key and no model endpoint.</span></div>
+      <div class="cell"><b>0 model calls</b><span>between your prompt and the start of Claude's answer. Picks, which are off by default, call a model in the background and never delay that start.</span></div>
+      <div class="cell"><b>~/.monot/</b><span>holds Monot's memories and handoff records as plain Markdown files. The search index, <code>~/.monot/index.db</code>, is a local SQLite file and only a cache.</span></div>
+      <div class="cell"><b>one binary</b><span><code>monot</code> runs every hook and the MCP server. Claude Code starts them, so you run no service of your own.</span></div>
+      <div class="cell"><b>[REDACTED]</b><span>Monot replaces each secret, such as an API key, with <code>[REDACTED:&lt;rule-id&gt;]</code> before it writes a handoff record, and before extraction or a pick sends text to Anthropic. The rules come from gitleaks, a secret scanner.</span></div>
       <div class="cell"><b>MONOT=0</b><span>Start Claude with <code>MONOT=0 claude</code> to turn Monot off for one session.</span></div>
     </div>
   </div></section>
@@ -167,10 +239,15 @@ Opened #48. CI passes except the Windows job, which times out in `cargo test exp
     <div>
       <p class="eyebrow eyebrow-on"># install</p>
       <h2 class="h2">Three commands install Monot.</h2>
-      <p>You need macOS on Apple silicon, and you need no Rust. The first command checks the SHA-256 hash of the latest release and puts the binary at <code>~/.local/bin/monot</code>, so <code>~/.local/bin</code> must be on your <code>PATH</code>.</p>
+      <p>Run the three commands in your terminal, or paste the prompt into Claude Code and it runs them for you. You need macOS on Apple silicon. You need no Rust and no API key. The first command checks the SHA-256 hash of the latest release and puts the binary at <code>~/.local/bin/monot</code>, so <code>~/.local/bin</code> must be on your <code>PATH</code>.</p>
       <div class="hero-actions"><a class="btn btn-white" href="docs/install.html">read the install guide</a></div>
     </div>
-    <div class="code" data-copy-root><div class="code-bar"><span>[ sh ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code><span class="c"># Download the latest release of the monot binary into ~/.local/bin.</span>
+    <div class="install">
+        <div class="install-tabs" role="tablist" aria-label="how to install">
+          <button class="install-tab" id="band-term-tab" role="tab" aria-selected="true" aria-controls="band-term" type="button">in your terminal</button>
+          <button class="install-tab" id="band-claude-tab" role="tab" aria-selected="false" aria-controls="band-claude" type="button">paste into claude code</button>
+        </div>
+        <div class="install-panel code" id="band-term" role="tabpanel" aria-labelledby="band-term-tab" tabindex="0" data-copy-root><div class="code-bar"><span>[ sh ]</span><button class="copy" type="button" aria-label="copy the three install commands"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code><span class="c"># Download the latest release of the monot binary into ~/.local/bin.</span>
 curl -fsSL https://raw.githubusercontent.com/rajnandan1/monot/main/install.sh | sh
 
 <span class="c"># Add this repo as a plugin marketplace, so Claude Code can find the plugin.</span>
@@ -178,6 +255,17 @@ claude plugin marketplace add rajnandan1/monot
 
 <span class="c"># Install the plugin: the hooks and the MCP server. They all run the binary.</span>
 claude plugin install monot@monot</code></pre></div>
+        <div class="install-panel code" id="band-claude" role="tabpanel" aria-labelledby="band-claude-tab" tabindex="0" data-copy-root><div class="code-bar"><span>[ prompt ]</span><button class="copy" type="button" aria-label="copy the install prompt"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre class="wrap-pre"><code>Install Monot, the memory plugin for Claude Code, on this machine. Show me each command before you run it.
+
+1. Run `uname -sm`. Monot supports only macOS on Apple silicon, which prints `Darwin arm64`. If it prints anything else, stop and tell me.
+2. Run the install command: `curl -fsSL https://raw.githubusercontent.com/rajnandan1/monot/main/install.sh | sh`
+3. Check that `~/.local/bin` is on my PATH. If it is not, ask me before you edit any shell profile.
+4. Run `monot version`. It must print a version number.
+5. Run `claude plugin marketplace add rajnandan1/monot`.
+6. Run `claude plugin install monot@monot`.
+7. Tell me to restart Claude Code or start a new session, because the hooks load when a session starts.
+8. Tell me how to check the install: open a session in a git repo, on a branch other than main or master. Send one prompt and wait for the answer. Then run `find ~/.monot/repos -path '*/handoffs/*.md'`. It must list a handoff record for that branch.</code></pre></div>
+      </div>
   </div></section>
 </main>
 <footer class="foot"><div class="wrap">
