@@ -256,7 +256,7 @@ Claude sees the tools as `mcp__plugin_monot_monot__recall`, `__remember`, `__for
 
 ## Configuration
 
-Monot reads its settings from `~/.monot/extract.toml`. The settings control [extraction](#extraction), the background worker that writes facts after a session ends, and [picks](#picks), one extra memory that an LLM chooses for each prompt. The provider is the program that Monot sends its model calls through. The only provider is `claude-code`: your own `claude` program. When a session starts and `~/.monot/extract.toml` does not exist, Monot writes the file with three lines. They turn extraction and picks on:
+Monot reads its settings from `~/.monot/extract.toml`. The settings control [extraction](#extraction), the background worker that writes facts after a session ends, and [picks](#picks), one extra memory that an LLM chooses for each prompt. The provider is the program that Monot sends its model calls through. The only provider is `claude-code`: your own `claude` program. When a session starts and `~/.monot/extract.toml` does not exist, Monot writes the file with the three lines below. With this file, extraction and picks are both on. The `pick = true` line turns picks on. No line in it turns extraction on: extraction is on because the file has no `extract = false` line.
 
 ```toml
 provider = "claude-code"
@@ -271,9 +271,9 @@ Monot never replaces a file that exists, so you can edit it. The file below sets
 provider = "claude-code"
 # A model ID that claude --model accepts. Without this line, Monot uses claude-sonnet-5-5.
 model = "claude-opus-5-5"
-# Turns extraction off. Without this line, extraction is on.
-extract = false
-# Turns picks on. Without this line, picks stay off.
+# Extraction is on with or without this line. Change true to false to turn extraction off.
+extract = true
+# Turns picks on. The file that Monot writes has this line. In a file with no pick line, picks are off.
 pick = true
 # The most pick calls in one context window. Without this line, the limit is 10.
 pick_cap = 10
@@ -283,7 +283,7 @@ A context window, which the `pick_cap` comment names, is all the text that Claud
 
 You can turn off each feature that calls a model, or all of Monot:
 
-- To turn extraction off for good, add the line `extract = false` to `~/.monot/extract.toml`. Picks stay as they are. Do not delete the file: Monot writes it again, with extraction on, when the next session starts. While extraction is off, sessions still join its queue. If you turn extraction on again, the worker also reads those sessions, if Claude Code still has their transcripts.
+- To turn extraction off for good, add the line `extract = false` to `~/.monot/extract.toml`. Picks stay as they are. Do not delete the file: Monot writes it again, with extraction on, when the next session starts. While extraction is off, sessions still join its queue. To turn extraction on again, remove that line or change it to `extract = true`. The worker then also reads the sessions from the time it was off, if Claude Code still has their transcripts.
 - To turn picks off, set `pick = false` in the same file. Extraction stays as it is.
 - To turn all of Monot off for one session, start Claude with `MONOT=0 claude`.
 
@@ -291,7 +291,7 @@ You can turn off each feature that calls a model, or all of Monot:
 
 Extraction writes the facts that a later session would still need. A background worker reads each finished session and sends it to Claude through your own `claude` program. So Anthropic sees your session text. Extraction needs no API key. If your `claude` program is logged in with a Claude plan, the calls count against the usage limits of your plan and cost nothing extra. If it is logged in with an Anthropic Console account, the calls are billed as API usage. The worker never runs between your prompt and the start of Claude's answer.
 
-Extraction is on by default: the file that Monot writes when `extract.toml` is missing names the provider, so extraction runs with no setup. To turn it off, add the line `extract = false`. To use another model, add a line such as `model = "claude-opus-5-5"`, with a model ID that `claude --model` accepts. Without a `model` line, Monot uses `claude-sonnet-5-5`. The [Picks](#picks) section says how to turn picks off.
+Extraction is on by default and needs no setup. Monot writes `extract.toml` when it is missing, and extraction runs unless the file holds the line `extract = false`. To turn extraction off, add that line. To use another model, add a line such as `model = "claude-opus-5-5"`, with a model ID that `claude --model` accepts. Without a `model` line, Monot uses `claude-sonnet-5-5`. The [Picks](#picks) section says how to turn picks off.
 
 Each session takes two calls to the model. The first call writes the facts. The second call compares them with your stored memories, so that one fact is not stored twice. For both calls:
 
@@ -339,7 +339,7 @@ The request holds at most 32,000 characters. Monot cuts the oldest turns first. 
 
 The prompt hook does not wait for the job. Claude starts its answer while the job runs. So the call to the provider never delays the start of Claude's answer.
 
-The plugin also has a tool hook. Claude Code runs it after each tool call that Claude makes. A pick reaches Claude with the result of a tool call: the first tool call of the turn that finds the pick ready. Monot never gives a pick to a subagent, which is a helper agent that Claude starts for one part of the work. If the turn has no tool call, Monot drops the pick.
+The plugin also has a tool hook. Claude Code runs it after each tool call that Claude makes. A pick reaches Claude in the same answer, the one to your prompt: it arrives with the result of the first tool call that finds the pick ready. Monot drops the pick when the answer makes no tool call after the pick is ready, or when the answer ends before the pick is ready. Monot never gives a pick to a subagent, which is a helper agent that Claude starts for one part of the work.
 
 A picked memory skips the gate. Monot still drops a pick in each case where it does not inject a memory, as listed in [Recalled memories](#recalled-memories). It also drops a pick that is an echo of the prompt.
 
