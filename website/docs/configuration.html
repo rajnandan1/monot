@@ -53,10 +53,10 @@
       <p class="eyebrow"># configure</p>
       <h1 id="configuration">Configuration</h1>
       <p class="doc-lede">This page shows the default extract.toml and every key that Monot reads, then explains extraction and picks.</p>
-<p>Monot reads its settings from <code>~/.monot/extract.toml</code>. The settings control <a href="#extraction">extraction</a> and <a href="#picks">picks</a>. The provider is the program that Monot sends its model calls through. The only provider is <code>claude-code</code>: your own <code>claude</code> program. When a session starts and <code>~/.monot/extract.toml</code> does not exist, Monot writes the file with one line:</p>
+<p>Monot reads its settings from <code>~/.monot/extract.toml</code>. The settings control <a href="#extraction">extraction</a>, the background worker that writes facts after a session ends, and <a href="#picks">picks</a>, an optional extra memory that an LLM chooses for each prompt. The provider is the program that Monot sends its model calls through. The only provider is <code>claude-code</code>: your own <code>claude</code> program. When a session starts and <code>~/.monot/extract.toml</code> does not exist, Monot writes the file with one line:</p>
 <div class="code" data-copy-root><div class="code-bar"><span>[ toml ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code><span class="k">provider</span> = <span class="s">"claude-code"</span></code></pre></div>
 <h2 id="every-key">Every key</h2>
-<p>Monot never replaces a file that exists, so you can edit it. The file below sets every key that Monot reads:</p>
+<p>Monot never replaces a file that exists, so you can edit it. The file below sets every key that Monot reads. If you copy it as it is, it turns picks on:</p>
 <div class="code" data-copy-root><div class="code-bar"><span>[ toml ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code><span class="c"># The provider is your own claude program. It is the only provider.</span>
 <span class="k">provider</span> = <span class="s">"claude-code"</span>
 <span class="c"># A model ID that claude --model accepts. Without this line, Monot uses claude-sonnet-5-5.</span>

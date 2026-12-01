@@ -256,13 +256,13 @@ Claude sees the tools as `mcp__plugin_monot_monot__recall`, `__remember`, `__for
 
 ## Configuration
 
-Monot reads its settings from `~/.monot/extract.toml`. The settings control [extraction](#extraction) and [picks](#picks). The provider is the program that Monot sends its model calls through. The only provider is `claude-code`: your own `claude` program. When a session starts and `~/.monot/extract.toml` does not exist, Monot writes the file with one line:
+Monot reads its settings from `~/.monot/extract.toml`. The settings control [extraction](#extraction), the background worker that writes facts after a session ends, and [picks](#picks), an optional extra memory that an LLM chooses for each prompt. The provider is the program that Monot sends its model calls through. The only provider is `claude-code`: your own `claude` program. When a session starts and `~/.monot/extract.toml` does not exist, Monot writes the file with one line:
 
 ```toml
 provider = "claude-code"
 ```
 
-Monot never replaces a file that exists, so you can edit it. The file below sets every key that Monot reads:
+Monot never replaces a file that exists, so you can edit it. The file below sets every key that Monot reads. If you copy it as it is, it turns picks on:
 
 ```toml
 # The provider is your own claude program. It is the only provider.
