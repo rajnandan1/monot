@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Extraction and picks · Monot docs</title>
+<meta name="description" content="A short introduction to the two features that call a model.">
+<link rel="canonical" href="https://monot.dev/docs/extraction-and-picks.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Monot">
+<meta property="og:title" content="Extraction and picks · Monot docs">
+<meta property="og:description" content="A short introduction to the two features that call a model.">
+<meta property="og:url" content="https://monot.dev/docs/extraction-and-picks.html">
+<meta property="og:image" content="https://monot.dev/assets/og/docs-extraction-and-picks.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The Monot docs page Extraction and picks: What each one does, and what leaves your machine.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Extraction and picks · Monot docs">
+<meta name="twitter:description" content="A short introduction to the two features that call a model.">
+<meta name="twitter:image" content="https://monot.dev/assets/og/docs-extraction-and-picks.png">
+<meta name="theme-color" content="#1f1e1c">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Azeret+Mono:wght@400;500;600&amp;display=swap">
+<link rel="stylesheet" href="../style.css">
+<script src="../site.js" defer></script>
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-XY8P7ZVPV5"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+  gtag('config', 'G-XY8P7ZVPV5');
+</script>
+</head>
+<body class="docs">
+<a class="skip" href="#main">skip to content</a>
+<header class="nav"><div class="wrap">
+  <a class="brand" href="../index.html"><img src="../assets/monot-symbol.svg" alt="" width="26" height="26">monot</a>
+  <span class="nav-cc">for <span class="cc-badge"><img src="../assets/claude-code-logo.svg" alt="Claude Code" width="80" height="11"></span></span>
+  <nav class="nav-links" aria-label="main">
+    <a href="../docs/index.html" aria-current="page">docs</a>
+    <a href="../index.html#how">how it works</a>
+    <a href="https://github.com/rajnandan1/monot">github ↗<span class="stars" data-stars></span></a>
+  </nav>
+  <a class="btn btn-cta" href="../docs/install.html">install</a>
+</div></header>
+<div class="docs-grid">
+  <nav class="side" aria-label="docs"><div class="side-group"><p># start</p><a href="index.html">introduction</a><a href="install.html">install</a></div><div class="side-group"><p># how it works</p><a href="handoff-records.html">handoff records</a><a href="recall.html">recalled memories</a><a href="mcp-tools.html">mcp tools</a><a href="extraction-and-picks.html" aria-current="page">extraction and picks</a></div><div class="side-group"><p># configure</p><a href="configuration.html">configuration</a></div><div class="side-group"><p># more</p><a href="reference.html">reference</a></div></nav>
+  <main class="doc" id="main">
+    <details class="side-mobile"><summary>docs menu · extraction and picks</summary><nav class="side" aria-label="docs"><div class="side-group"><p># start</p><a href="index.html">introduction</a><a href="install.html">install</a></div><div class="side-group"><p># how it works</p><a href="handoff-records.html">handoff records</a><a href="recall.html">recalled memories</a><a href="mcp-tools.html">mcp tools</a><a href="extraction-and-picks.html" aria-current="page">extraction and picks</a></div><div class="side-group"><p># configure</p><a href="configuration.html">configuration</a></div><div class="side-group"><p># more</p><a href="reference.html">reference</a></div></nav></details>
+    <article>
+      <p class="eyebrow"># how it works</p>
+      <h1 id="extraction-and-picks">Extraction and picks</h1>
+      <p class="doc-lede">A short introduction to the two features that call a model.</p>
+<p>Extraction is a background worker that reads a session after it ends, or after 30 minutes without a new line in its transcript, and writes the facts that a later session would still need. A pick is one extra memory that an LLM (a large language model, such as Claude) chooses for your prompt in the background. Both are on by default for a new install. Both send text to Anthropic through your own <code>claude</code> program: extraction sends your session and some stored memories, and a pick sends your prompt, the session so far, the names and descriptions of stored memories, and sometimes a document that your prompt names. <a href="configuration.html">Configuration</a> has the keys that turn them off, and all the details.</p>
+    </article>
+    <nav class="pager" aria-label="previous and next"><a class="prev" href="mcp-tools.html"><span>← previous</span>MCP tools</a><a class="next" href="configuration.html"><span>next →</span>Configuration</a></nav>
+  </main>
+  <aside class="toc" aria-label="on this page"></aside>
+</div>
+<footer class="foot"><div class="wrap">
+  <div class="foot-name"><img src="../assets/monot-symbol.svg" alt="" width="22" height="22"><span>monot is Assamese for “remember”. MIT license.</span></div>
+  <nav aria-label="footer">
+    <a href="../docs/index.html">docs</a>
+    <a href="../docs/install.html">install</a>
+    <a href="../docs/reference.html">reference</a>
+    <a href="https://github.com/rajnandan1/monot">github</a>
+    <a href="https://github.com/rajnandan1/monot/releases">releases</a>
+  </nav>
+  <p class="foot-tm">Claude and Claude Code are trademarks of Anthropic. Monot is not affiliated with or endorsed by Anthropic.</p>
+</div></footer>
+<div id="live" class="sr-only" aria-live="polite"></div>
+</body>
+</html>

@@ -254,6 +254,10 @@ Claude sees the tools as `mcp__plugin_monot_monot__recall`, `__remember`, `__for
 }
 ```
 
+### Extraction and picks
+
+Extraction is a background worker that reads a session after it ends, or after 30 minutes without a new line in its transcript, and writes the facts that a later session would still need. A pick is one extra memory that an LLM (a large language model, such as Claude) chooses for your prompt in the background. Both are on by default for a new install. Both send text to Anthropic through your own `claude` program: extraction sends your session and some stored memories, and a pick sends your prompt, the session so far, the names and descriptions of stored memories, and sometimes a document that your prompt names. [Configuration](#configuration) has the keys that turn them off, and all the details.
+
 ## Configuration
 
 Monot reads its settings from `~/.monot/extract.toml`. The settings control [extraction](#extraction), the background worker that writes facts after a session ends, and [picks](#picks), one extra memory that an LLM chooses for each prompt. The provider is the program that Monot sends its model calls through. The only provider is `claude-code`: your own `claude` program. When a session starts and `~/.monot/extract.toml` does not exist, Monot writes the file with the three lines below. With this file, extraction and picks are both on. No line in it turns extraction on: extraction is on because the file has no `extract = false` line.
@@ -283,7 +287,7 @@ A context window, which the `pick_cap` comment names, is all the text that Claud
 
 You can turn off each feature that calls a model, or Monot's hooks:
 
-- To turn extraction off for good, add the line `extract = false` to `~/.monot/extract.toml`. Picks keep their own setting. Do not delete the file: Monot writes it again, with extraction on, when the next session starts. While extraction is off, Monot still adds each session to the list of sessions that wait for extraction. To turn extraction on again, remove that line or change it to `extract = true`. The worker then also extracts the sessions that joined the list while extraction was off, if Claude Code still has their transcripts. Each of them costs the same `claude -p` calls as any other session.
+- To turn extraction off for good, add the line `extract = false` to `~/.monot/extract.toml`. Picks keep their own setting. Do not delete the file: Monot writes it again, with extraction on, when the next session starts, and it then skips the sessions that wait for extraction. While extraction is off, Monot still adds each session to the list of sessions that wait for extraction. To turn extraction on again, remove that line or change it to `extract = true`. The worker then also extracts the sessions that joined the list while extraction was off, if Claude Code still has their transcripts. Each of them costs the same `claude -p` calls as any other session.
 - To turn picks off, set `pick = false` in the same file. Extraction keeps its own setting.
 - To turn Monot's hooks off for one session, start Claude with `MONOT=0 claude`. [Disable or remove Monot](#disable-or-remove-monot) says what still works.
 
@@ -292,6 +296,8 @@ You can turn off each feature that calls a model, or Monot's hooks:
 Extraction writes the facts that a later session would still need. A background worker reads each finished session and sends it to Claude through your own `claude` program. So Anthropic sees your session text. Extraction needs no API key. It needs the `claude` program on your `PATH`, logged in. If your `claude` program is logged in with a Claude plan, the calls count against the usage limits of your plan and cost nothing extra. If it is logged in with an Anthropic Console account, the calls are billed as API usage. The worker never runs between your prompt and the start of Claude's answer.
 
 Extraction is on by default and needs no setup. Monot writes `extract.toml` when it is missing, and extraction runs unless the file holds the line `extract = false`. To turn extraction off, add that line. To use another model, add a line such as `model = "claude-opus-5-5"`, with a model ID that `claude --model` accepts. Without a `model` line, Monot uses `claude-sonnet-5-5`. The [Picks](#picks) section says how to turn picks off.
+
+When Monot writes `extract.toml`, it marks the sessions that already wait for extraction as read, so a session that ended before then is not sent. If such a session continues later, the worker sends its earlier turns as context and asks for facts only from the new turns.
 
 Each time the worker reads a session, it makes up to two calls to the model. The first call writes the facts. The second call compares them with your stored memories, so that one fact is not stored twice. Monot skips the second call when there is nothing to compare: there is no new fact, or no stored memory to compare a fact with. When the reply to a call is not in the form that Monot asked for, Monot sends that call once more. For each call:
 
