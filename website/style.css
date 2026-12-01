@@ -125,10 +125,13 @@ h1, h2, h3 { font-weight: 500; margin: 0; text-wrap: balance; }
 .hero-install .hero-actions { margin-top: 20px; }
 
 @media (min-width: 1100px) {
-  .hero-grid { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 56px; align-items: start; }
-  .hero-grid .display { font-size: clamp(40px, 3.6vw, 44px); letter-spacing: -1.5px; }
+  .hero-grid { --display: clamp(40px, 3.6vw, 44px); display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: stretch; }
+  .hero-text { padding-right: 56px; }
+  .hero-grid .display { font-size: var(--display); letter-spacing: -1.5px; }
   .hero-grid .lede { max-width: none; }
-  .hero-install { max-width: none; margin-top: 0; padding-top: calc(12px * 1.65 + 18px); }
+  .hero-install { display: flex; flex-direction: column; max-width: none; margin-top: 0; padding-top: calc(12px * 1.65 + 18px + 0.182 * var(--display)); }
+  .hero-install .install-panel pre { max-height: 112px; overflow-y: auto; }
+  .hero-install .note { margin-top: auto; padding-top: 14px; }
 }
 .install { min-width: 0; }
 .install-tabs { display: flex; flex-wrap: wrap; }
@@ -164,7 +167,8 @@ h1, h2, h3 { font-weight: 500; margin: 0; text-wrap: balance; }
 .fig-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .fig-body { padding: 28px; background-image: radial-gradient(circle at 1px 1px, var(--line) 1.2px, transparent 0); background-size: 26px 26px; }
 .fig-cap { margin: 14px 0 0; max-width: 60em; color: var(--fg-muted); font-size: 12px; }
-.hero-cap { margin-top: 56px; }
+.hero-cap { margin-top: 40px; }
+@media (min-width: 900px) { .hero-cap { max-width: calc(66.667% + 8px); } }
 .hero-fig { margin-top: 14px; }
 
 /* fig 1: what claude sees */
@@ -295,7 +299,8 @@ h1, h2, h3 { font-weight: 500; margin: 0; text-wrap: balance; }
 .doc li { margin: 8px 0; padding-left: 4px; }
 .doc li::marker { color: var(--accent); }
 .doc li > p { margin: 8px 0; }
-:not(pre) > code { padding: 1px 6px; border: 1px solid var(--line); background: var(--bg-2); color: var(--fg); font-size: inherit; overflow-wrap: anywhere; }
+:not(pre) > code { padding: 1px 6px; border: 1px solid var(--line); background: var(--bg-2); color: var(--fg); font-size: inherit; white-space: nowrap; }
+:not(pre) > code.long { white-space: normal; overflow-wrap: anywhere; }
 .doc a { color: var(--accent); }
 .table { margin: 20px 0; overflow-x: auto; border: 1px solid var(--border); }
 .table table { width: 100%; border-collapse: collapse; font-size: 12.5px; }

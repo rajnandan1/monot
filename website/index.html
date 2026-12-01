@@ -80,7 +80,7 @@ claude plugin install monot@monot</code></pre></div>
     </div>
     </div>
 
-    <p class="fig-cap hero-cap">A made-up example. Yesterday a session worked on ticket ABC-12, on the branch <code>abc-12-empty-rows</code>. Today you open a new session in the same repo and send one prompt. The first block is the handoff record of the branch. The last line is one recalled memory. Each memory has an address, a stable ID such as <code>github.com/acme/exporter/windows-runner-timeout</code>, that Claude can use to read the whole memory.</p>
+    <p class="fig-cap hero-cap">A made-up example. Yesterday a session worked on ticket ABC-12, on the branch <code>abc-12-empty-rows</code>. Today you open a new session in the same repo and send one prompt. The first block is the handoff record of the branch. The last line is one recalled memory. Each memory has an address, a stable ID such as <code class="long">github.com/acme/exporter/windows-runner-timeout</code>, that Claude can use to read the whole memory.</p>
     <figure class="fig hero-fig">
       <div class="fig-bar" aria-hidden="true"><span class="fig-ico">&gt;_</span><span class="fig-rule"></span><span class="fig-title">[ fig. 1 · what claude sees ]</span><span class="fig-rule"></span><span class="fig-ico">⌗</span></div>
       <div class="fig-body">
@@ -212,8 +212,8 @@ Opened #48. CI passes except the Windows job, which times out in `cargo test exp
             </div>
             <h3 class="layer-head"><span class="layer-tag">repo</span> every branch and worktree of the repo</h3>
             <ul class="layer-items">
-              <li><b>facts that Monot writes</b>: <code>~/.monot/repos/<wbr>&lt;host&gt;/<wbr>&lt;owner&gt;/<wbr>&lt;repo&gt;/</code></li>
-              <li><b>Claude Code's built-in memory</b>, which Monot only reads: <code>~/.claude/projects/<wbr>&lt;slug&gt;/<wbr>memory/</code></li>
+              <li><b>facts that Monot writes</b>: <code class="long">~/.monot/repos/<wbr>&lt;host&gt;/<wbr>&lt;owner&gt;/<wbr>&lt;repo&gt;/</code></li>
+              <li><b>Claude Code's built-in memory</b>, which Monot only reads: <code class="long">~/.claude/projects/<wbr>&lt;slug&gt;/<wbr>memory/</code></li>
             </ul>
           </div>
           <h3 class="layer-head"><span class="layer-tag">global</span> every repo</h3>
