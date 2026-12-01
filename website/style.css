@@ -186,6 +186,9 @@ h1, h2, h3 { font-weight: 500; margin: 0; text-wrap: balance; }
 .hero-cap { margin-top: 40px; }
 @media (min-width: 900px) { .hero-cap { max-width: 80ch; } }
 .hero-fig { margin-top: 14px; }
+.film { margin-top: 48px; }
+.film .eyebrow { margin-bottom: 14px; }
+.film-video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; background: var(--bg); }
 
 .fig-key { list-style: none; margin: 16px 0 0; padding: 0; max-width: 86ch; display: grid; gap: 10px; font-size: 12.5px; }
 .fig-key li { display: grid; grid-template-columns: 13ch minmax(0, 1fr); gap: 2px 12px; }
@@ -477,7 +480,7 @@ h1, h2, h3 { font-weight: 500; margin: 0; text-wrap: balance; }
   .section .wrap > .eyebrow { grid-column: 1; grid-row: 1; }
   .section .wrap > .h2 { grid-column: 1; grid-row: 2; padding-right: 48px; margin-bottom: 36px; }
   .section .wrap > .lede { grid-column: 2; grid-row: 2; align-self: start; max-width: none; padding-left: 24px; margin: calc((0.04 + 0.242) * 34px - (0.265 + 0.242) * 14px) 0 36px; }
-  .hero-fig, .section .wrap > .fig, .rail, .cells, .rules, .flows { margin-inline: calc(-1 * var(--gutter)); }
+  .hero-fig, .film-fig, .section .wrap > .fig, .rail, .cells, .rules, .flows { margin-inline: calc(-1 * var(--gutter)); }
   .rules li { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0; padding-inline: 0 24px; }
   .rules b { padding-left: 46px; }
   .rules span { padding-left: 24px; }
