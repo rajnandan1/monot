@@ -91,7 +91,7 @@ Contrast: ink on white is about 17.5:1, fg-muted about 7.6:1, orange on white an
 
 - One family: `"Azeret Mono", ui-monospace, SFMono-Regular, Menlo, monospace`, loaded from Google Fonts at 400, 500 and 600. So every page view sends a request to fonts.googleapis.com.
 - Every page loads gtag.js (Google Analytics, measurement ID G-XY8P7ZVPV5) from www.googletagmanager.com.
-- Display 56px / 1.05 / -2px (40px under 900px, 32px under 760px). Section headlines 34px / 1.25 / -1.5px. Both are weight 500 and sentence case. Headlines end with a full stop.
+- Display 56px / 1.05 / -2px (40px under 900px, 32px under 760px; in the two-column hero at 1100px and wider, clamp(40px, 3.6vw, 44px) / -1.5px, so it stays three lines). Section headlines 34px / 1.25 / -1.5px. Both are weight 500 and sentence case. Headlines end with a full stop.
 - Landing body 13px / 1.65 at 500 in fg-muted; ledes 14px. Docs body 14px / 1.75 at 400 in fg, at most 46rem wide.
 - Labels, buttons, nav and eyebrows are lowercase at 12px. Eyebrows read `# section name` in orange. Nothing is set under 12px.
 
@@ -99,7 +99,7 @@ Contrast: ink on white is about 17.5:1, fg-muted about 7.6:1, orange on white an
 
 - Max width 1180px with 24px gutters (16px under 760px).
 - The landing page sits on graph paper: a 22px dot grid and fixed column rules at sixths of the max width. Docs pages are plain white, for reading.
-- Landing order: hero (eyebrow, display, two ledes, install choices, figure 1), "without monot" (figure 2), "how it works" (feature rail with figures 3 to 6), "memory layers" (figure 7), "where your data goes" (six stat cells), the orange install band, footer.
+- Landing order: hero (eyebrow, display and two ledes on the left, install choices on the right at 1100px and wider, one column below 1100px; then figure 1 at full width), "without monot" (figure 2), "how it works" (feature rail with figures 3 to 6), "memory layers" (figure 7), "where your data goes" (six stat cells), the orange install band, footer.
 - Docs grid: 220px sidebar, the article, a 200px "on this page" list. The "on this page" list drops under 1100px. Under 760px the sidebar becomes a "docs menu" disclosure at the top of the article.
 
 ## Components

@@ -120,6 +120,13 @@ h1, h2, h3 { font-weight: 500; margin: 0; text-wrap: balance; }
 /* install choices */
 .hero-install { max-width: 760px; margin-top: 32px; }
 .hero-install .hero-actions { margin-top: 20px; }
+
+@media (min-width: 1100px) {
+  .hero-grid { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 56px; align-items: start; }
+  .hero-grid .display { font-size: clamp(40px, 3.6vw, 44px); letter-spacing: -1.5px; }
+  .hero-grid .lede { max-width: none; }
+  .hero-install { max-width: none; margin-top: 0; padding-top: calc(12px * 1.65 + 18px); }
+}
 .install { min-width: 0; }
 .install-tabs { display: flex; flex-wrap: wrap; }
 .install-tab { height: 44px; padding: 0 14px; border: 1px solid var(--border); border-bottom: 0; background: var(--bg); color: var(--fg-muted); font: 600 12px/1 var(--font); cursor: pointer; }
