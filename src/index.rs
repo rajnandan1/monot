@@ -439,11 +439,13 @@ fn candidate(r: &rusqlite::Row) -> rusqlite::Result<Candidate> {
 }
 
 /// The candidates that pass, best score first, each with how: from `MIN_ROWS` rows, at the threshold (`"score"`), or
-/// when its file name, name or description shares an identifier with the query (`"identifier"`).
+/// when its file name, name or description shares an identifier with the query, or its description or body holds a
+/// URL of the query (`"identifier"`).
 pub fn gate<'a>(kept: &'a [Candidate], scores: &[f64], size: i64, query: &str) -> Vec<(&'a Candidate, &'static str)> {
     if size < MIN_ROWS {
         return vec![];
     }
+    let asked = urls(query);
     let mut out: Vec<(&Candidate, f64, &str)> = kept
         .iter()
         .zip(scores)
@@ -451,7 +453,9 @@ pub fn gate<'a>(kept: &'a [Candidate], scores: &[f64], size: i64, query: &str) -
             let stem = c.address.rsplit('/').next().unwrap_or("");
             let via = if score >= GATE {
                 "score"
-            } else if shares_identifier(query, &format!("{stem} {} {}", c.name, c.description)) {
+            } else if shares_identifier(query, &format!("{stem} {} {}", c.name, c.description))
+                || urls(&format!("{} {}", c.description, c.body)).iter().any(|u| asked.contains(u))
+            {
                 "identifier"
             } else {
                 return None;
@@ -481,6 +485,20 @@ pub(crate) fn shares_identifier(a: &str, b: &str) -> bool {
     rule_identifiers(a)
         .iter()
         .any(|x| b.iter().any(|y| x == y || x.ends_with(&format!("/{y}")) || y.ends_with(&format!("/{x}"))))
+}
+
+/// Each URL in the text, once, without its query string, `#fragment`, trailing punctuation and trailing `/`.
+pub(crate) fn urls(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = vec![];
+    for m in URL.find_iter(text) {
+        let u = m.as_str();
+        let u = u[..u.find(['?', '#']).unwrap_or(u.len())]
+            .trim_end_matches(['.', ',', ';', ':', '!', ')', ']', '}', '>', '\'', '"', '`', '*', '/']);
+        if u.split_once("://").is_some_and(|(_, host)| !host.is_empty()) && !out.iter().any(|o| o == u) {
+            out.push(u.to_string());
+        }
+    }
+    out
 }
 
 fn phrase(term: &str) -> String {
@@ -563,8 +581,8 @@ pub fn query_of(prompt: &str) -> Result<&str, &'static str> {
     }
 }
 
-/// Search terms: identifiers first, then the PR number of a PR URL when it has 3 to 6 digits (issue 13), then every
-/// other word, each once. Paths stay whole so they match as phrases.
+/// Search terms: identifiers first, then the PR number of a PR URL when it has 3 to 6 digits (issue 13), then each URL
+/// (`urls`), then every other word, each once. Paths and URLs stay whole so they match as phrases.
 // ken: the first 40 terms; weigh terms by rarity if long pasted prompts show up as false injections.
 pub fn terms(query: &str) -> Vec<String> {
     let mut out: Vec<String> = idents(query)
@@ -581,6 +599,7 @@ pub fn terms(query: &str) -> Vec<String> {
             out.push(p);
         }
     }
+    out.extend(urls(query));
     for w in WORD.find_iter(&URL.replace_all(query, " ")) {
         let w = w.as_str().trim_matches(['-', '_']).to_lowercase();
         if w.chars().count() >= 2 && !out.iter().any(|o| o.eq_ignore_ascii_case(&w)) {
@@ -894,30 +913,58 @@ mod tests {
         assert_eq!(query_of("please fix the export bug"), Ok("please fix the export bug"));
         assert_eq!(
             terms("Fix ABC-12 in src/export.py: the `run_export` call, see https://x.y/z"),
-            ["ABC-12", "src/export.py", "run_export", "fix", "in", "src", "export", "py", "the", "call", "see"]
+            ["ABC-12", "src/export.py", "run_export", "https://x.y/z", "fix", "in", "src", "export", "py", "the", "call", "see"]
         );
     }
 
     #[test]
     fn pr_urls() {
         let pr = "https://github.com/acme/web-app/pull/345";
-        assert_eq!(terms(pr), ["345"]);
+        assert_eq!(terms(pr), ["345", pr]);
         let review = query_of("/review https://github.com/acme/web-app/pull/345");
         assert_eq!(review, Ok(pr));
-        assert_eq!(terms(review.unwrap()), ["345"]);
+        assert_eq!(terms(review.unwrap()), ["345", pr]);
         for none in [
             "https://github.com/acme/web-app/pull/7",
             "https://github.com/acme/web-app/pull/12",
             "https://github.com/acme/web-app/issues/345",
         ] {
-            assert_eq!(terms(none), Vec::<String>::new(), "{none}");
+            assert_eq!(terms(none), [none], "{none}");
         }
-        assert_eq!(terms("PR #345 is https://github.com/acme/web-app/pull/345"), ["345", "pr", "is"]);
-        assert_eq!(terms("see https://github.com/acme/web-app/pull/345 now"), ["345", "see", "now"]);
+        assert_eq!(terms("PR #345 is https://github.com/acme/web-app/pull/345"), ["345", pr, "pr", "is"]);
+        assert_eq!(terms("see https://github.com/acme/web-app/pull/345?w=1 now"), ["345", pr, "see", "now"]);
         assert_eq!(
             terms("https://tracker.example/issue/ABC-123/export-drops-the-currency-column i think the fix is in the exporter"),
-            ["ABC-123", "think", "the", "fix", "is", "in", "exporter"]
+            [
+                "ABC-123",
+                "https://tracker.example/issue/ABC-123/export-drops-the-currency-column",
+                "think", "the", "fix", "is", "in", "exporter"
+            ]
         );
+    }
+
+    #[test]
+    fn urls_drop_the_query_the_fragment_and_trailing_punctuation() {
+        assert_eq!(
+            urls("See [doc](https://docs.example.com/a/b/?x=1#top), <https://h.example/p/>, `https://h.example/q`."),
+            ["https://docs.example.com/a/b", "https://h.example/p", "https://h.example/q"]
+        );
+        assert_eq!(urls("\"http://h.example/r#s\" and (https://h.example/t).) and https://h.example/t/"), ["http://h.example/r", "https://h.example/t"]);
+        assert_eq!(urls("https://h.example"), ["https://h.example"]);
+        assert_eq!(urls("only https:// here, or https://?x"), Vec::<String>::new());
+        assert_eq!(urls("no url in src/a.py or ABC-12"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_identifier_rule_passes_a_memory_whose_description_or_body_holds_the_prompt_url() {
+        let pass = |d: &str, body: &str, q: &str| passing(&[candidate(d, body)], &[0.4], 10, q);
+        let body = "The runbook is https://wiki.example/team/runbook?ref=nav.";
+        assert_eq!(pass("Deploy steps", body, "follow https://wiki.example/team/runbook/ again"), [("Deploy steps".into(), "identifier")]);
+        assert_eq!(pass("See https://wiki.example/team/runbook", "b", "open https://wiki.example/team/runbook#step-2").len(), 1);
+        assert_eq!(pass("Deploy steps", body, "follow https://wiki.example/team/runbook/v2"), [], "a longer path");
+        assert_eq!(pass("Deploy steps", body, "follow https://wiki.example/team"), [], "a shorter path");
+        assert_eq!(pass("Deploy steps", body, "follow the team runbook"), [], "no URL in the prompt");
+        assert_eq!(passing(&[candidate("Deploy steps", body)], &[0.4], 9, "follow https://wiki.example/team/runbook"), [], "9 rows");
     }
 
     #[test]
@@ -1090,6 +1137,22 @@ mod tests {
         ix.sync(&scopes).unwrap();
         let top = |q: &str| ix.search(&terms(q), &scopes, 5).unwrap().first().map(|c| c.address.clone());
         assert_eq!(top("https://github.com/acme/web-app/pull/345").as_deref(), Some("global/b"));
+        fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn a_url_finds_the_fact_whose_body_holds_it_as_a_phrase() {
+        let tmp = std::env::temp_dir().join(format!("monot-url-{}", std::process::id()));
+        fs::create_dir_all(tmp.join("global")).unwrap();
+        let fact = |body: &str| format!("---\nname: n\ndescription: d\nmetadata:\n  type: pointer\n---\n\n{body}\n");
+        fs::write(tmp.join("global/a.md"), fact("The runbook is https://wiki.example/team/runbook?ref=nav.")).unwrap();
+        fs::write(tmp.join("global/b.md"), fact("The team wiki has a runbook page for each service.")).unwrap();
+        let scopes = scopes(&tmp, &tmp, None, None);
+        let mut ix = Index::open(&tmp).unwrap();
+        ix.sync(&scopes).unwrap();
+        let found = |q: &str| ix.search(&[q.to_string()], &scopes, 5).unwrap().into_iter().map(|c| c.address).collect::<Vec<_>>();
+        assert_eq!(found("https://wiki.example/team/runbook"), ["global/a"]);
+        assert_eq!(found("https://wiki.example/runbook/team"), Vec::<String>::new());
         fs::remove_dir_all(tmp).unwrap();
     }
 
