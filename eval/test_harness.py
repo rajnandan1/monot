@@ -673,6 +673,7 @@ class HarnessTest(unittest.TestCase):
         log = [recall(ms(0), "plan the export fix for the empty rows", [address + "filler-1"]),
                dict(event="deliver", session="frozen", at=ms(6), prompt_id="q0", memory=address + "filler-2"),
                recall(ms(10), p1, []),
+               dict(event="pick", session="frozen", at=ms(10, 1), ms=10, prompt_id="q1", memory=None, skip="running"),
                dict(event="pick", session="frozen", at=ms(10, 3), ms=2990, prompt_id="q1", memory=address + "filler-3",
                     skip=None)]
         log += [dict(event="pick", session="frozen", at=ms(11 + i), ms=100, prompt_id="q%d" % (i + 2), memory=None,

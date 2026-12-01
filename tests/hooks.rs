@@ -2437,6 +2437,104 @@ fn the_pick_input_fits_32000_characters_and_cuts_the_oldest_turns_first() {
     assert_eq!(session_of(&w, "S")["picks"], Value::Null, "a too_big input does not count");
 }
 
+/// Every `pick` line of one prompt, once the jobs have logged `n` of them.
+fn pick_lines(w: &World, id: &str, n: usize) -> Vec<Value> {
+    let started = Instant::now();
+    loop {
+        let lines: Vec<Value> = log_of(w, "pick").into_iter().filter(|e| e["prompt_id"] == id).collect();
+        if lines.len() >= n {
+            return lines;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "{} of {n} pick lines for {id}", lines.len());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// A provider stand-in that holds its first reply until the returned sender sends, and a memory for it to pick.
+fn held_pick(w: &World) -> (Provider, std::sync::mpsc::Sender<()>) {
+    w.branch("feat/x");
+    let repo = w.home.join(".monot/repos/github.com/someone/app");
+    w.memory(&repo, "walrus-header", "decision", "", "The walrus export puts the header row first", "The header row comes first.");
+    let (go, wait) = std::sync::mpsc::channel();
+    let p = Provider::start_with(vec![answer(json!({"ids": ["m1"]})), answer(json!({"ids": []}))], move |i| {
+        if i == 0 {
+            wait.recv().unwrap();
+        }
+    });
+    picks_on(w, &p);
+    transcript(w, "S", &[user("plan the walrus export"), said("ok", None)]);
+    (p, go)
+}
+
+fn first_request(p: &Provider) {
+    let started = Instant::now();
+    while p.requests().is_empty() {
+        assert!(started.elapsed() < Duration::from_secs(20), "no pick request");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_second_pick_job_for_one_prompt_skips_while_the_first_one_runs() {
+    let w = World::new("pick-race");
+    let (p, go) = held_pick(&w);
+    let ask = "why does the walrus export drop the header row today";
+    prompt(&w, "S", "p1", ask);
+    first_request(&p);
+    prompt(&w, "S", "p1", "and what about the footer row of the walrus export");
+    let second = pick_lines(&w, "p1", 1).remove(0);
+    assert_eq!((&second["skip"], &second["memory"]), (&json!("running"), &Value::Null), "{second}");
+    assert!(pick_file(&w, "S", "p1.running").exists(), "the second job leaves the first job's marker");
+
+    go.send(()).unwrap();
+    let first = pick_lines(&w, "p1", 2).into_iter().find(|l| l["skip"] != "running").unwrap();
+    assert_eq!((&first["memory"], &first["skip"]), (&json!("github.com/someone/app/walrus-header"), &Value::Null), "{first}");
+    let result: Value = serde_json::from_str(&fs::read_to_string(pick_file(&w, "S", "p1.json")).unwrap()).unwrap();
+    assert_eq!(result["address"], "github.com/someone/app/walrus-header");
+    assert_eq!(p.requests().len(), 1, "one call for one prompt");
+    assert_eq!(session_of(&w, "S")["picks"], 1, "the skipped job does not count");
+}
+
+#[test]
+fn a_pick_whose_marker_the_stop_hook_took_logs_that_it_was_not_published() {
+    let w = World::new("pick-unpublished");
+    let (p, go) = held_pick(&w);
+    prompt(&w, "S", "p1", "why does the walrus export drop the header row today");
+    first_request(&p);
+    w.hook(&["capture"], "S", json!({"transcript_path": w.root.join("S.jsonl"), "last_assistant_message": "ok"}));
+    assert_eq!(log_of(&w, "pick_drop")[0]["reason"], "late");
+
+    go.send(()).unwrap();
+    let line = pick_line(&w, "p1");
+    assert_eq!((&line["memory"], &line["skip"]), (&json!("github.com/someone/app/walrus-header"), &json!("unpublished")), "{line}");
+    assert!(line["error"].as_str().is_some_and(|e| !e.is_empty()), "{line}");
+    assert!(!pick_file(&w, "S", "p1.json").exists() && !pick_file(&w, "S", "p1.running").exists());
+}
+
+#[test]
+fn a_running_marker_older_than_a_job_can_live_does_not_block_the_prompt() {
+    let w = World::new("pick-stale");
+    w.branch("feat/x");
+    let repo = w.home.join(".monot/repos/github.com/someone/app");
+    w.memory(&repo, "walrus-header", "decision", "", "The walrus export puts the header row first", "The header row comes first.");
+    let p = Provider::start(vec![answer(json!({"ids": ["m1"]}))]);
+    picks_on(&w, &p);
+    transcript(&w, "S", &[user("plan the walrus export"), said("ok", None)]);
+    let marker = pick_file(&w, "S", "p1.running");
+    fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    fs::write(&marker, "").unwrap();
+    let ask = "why does the walrus export drop the header row today";
+    prompt(&w, "S", "p1", ask);
+    assert_eq!(pick_lines(&w, "p1", 1)[0]["skip"], "running", "a marker from a job that may still run blocks");
+
+    let killed = SystemTime::now() - Duration::from_secs(601);
+    fs::File::options().write(true).open(&marker).unwrap().set_modified(killed).unwrap();
+    prompt(&w, "S", "p1", ask);
+    let line = pick_lines(&w, "p1", 2).remove(1);
+    assert_eq!((&line["memory"], &line["skip"]), (&json!("github.com/someone/app/walrus-header"), &Value::Null), "{line}");
+    assert!(pick_file(&w, "S", "p1.json").exists() && !marker.exists());
+}
+
 const PICK_SYSTEM_FILE: &str = "You pick memories for a coding assistant (Claude Code) that is about to act on the user's prompt. You get the list of memories (id, name and description), the text of the files the prompt names, the session so far, newest turn first, and the prompt. Pick at most one memory, and only one that states a fact, decision, pointer or gotcha that the assistant needs to act on this prompt and that neither the prompt, the named files nor the session already contains. A memory about the same project but another task, or one that only repeats what the prompt, the named files or the session says, is a wrong pick. Most prompts need no memory: pick none unless you are sure. Return its id, or no id.";
 
 /// One prompt's pick: its `pick` line, its system prompt, and the named text of its request (None without one).
