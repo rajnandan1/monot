@@ -1635,7 +1635,7 @@ def freeze_set(out, since, until):
             shown = x.get("injected") or [] if x["event"] == "recall" else [x.get("memory")] if x["event"] == "deliver" else []
             ledger += [a for a in shown if a and a not in ledger and x["at"] >= cut]
         calls = sum(1 for x in mine if x["event"] == "pick" and x["at"] - x.get("ms", 0) < e["started_at"]
-                    and x.get("skip") not in ("too_big", "cap"))
+                    and x.get("skip") not in ("too_big", "cap", "running"))
         c["state"] = dict(ledger=ledger, picks=calls)
         pick = next((x for x in by_session[sid] if x["event"] == "pick" and abs(x["at"] - x.get("ms", 0) - e["started_at"]) < 2000), None)
         deliver = pick and next((x for x in by_session[sid] if x["event"] == "deliver" and x["prompt_id"] == pick["prompt_id"]

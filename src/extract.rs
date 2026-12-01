@@ -1144,7 +1144,7 @@ pub fn post(s: &Settings, body: &Value, usage: &mut Usage) -> Result<String, Fai
     plan(&s.model, body, &dir, usage)
 }
 
-const DEADLINE: Duration = Duration::from_secs(300);
+pub const DEADLINE: Duration = Duration::from_secs(300);
 /// `claude -p` refuses piped stdin over 10 MB.
 const PLAN_STDIN: usize = 10 * 1024 * 1024;
 const EXTRACT_EFFORT: &str = "xhigh";

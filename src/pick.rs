@@ -6,6 +6,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::time::Duration;
 
 /// 16,000 tokens at 2.0 characters a token, the system prompt included (spec 3.3).
 const MAX_INPUT: usize = 32_000;
@@ -31,6 +32,8 @@ const SYSTEM_FILE: &str = "You pick memories for a coding assistant (Claude Code
 const NAMED_CHARS: usize = 8000;
 const MAX_DOC_BYTES: u64 = 262_144;
 const FILE_LED_WORDS: usize = 10;
+/// Twice the `claude -p` deadline: a `.running` this old belongs to a job that was killed.
+const STALE: Duration = Duration::from_secs(2 * extract::DEADLINE.as_secs());
 
 /// The prompt hook starts the job for a prompt that passed every skip rule or failed only the short rule, when picks
 /// are on, the prompt has a plain `prompt_id` and the session has calls left (spec 3.2). The hook never waits for the job.
@@ -53,7 +56,8 @@ pub fn start(input: &Value, s: &Value) -> crate::Result<()> {
     Ok(())
 }
 
-/// `monot pick --job`: at most one call for one prompt. `.running` marks the job until its result or its end.
+/// `monot pick --job`: at most one job at a time for one prompt (issue #56). `.running` marks the job until its result
+/// or its end, and a second job that finds it logs the skip `running`.
 pub fn job(started: u128) -> crate::Result<()> {
     let input = crate::read_input()?;
     let sid = crate::session_id(&input)?;
@@ -61,7 +65,11 @@ pub fn job(started: u128) -> crate::Result<()> {
     let dir = dir(&sid);
     fs::create_dir_all(&dir)?;
     let running = dir.join(format!("{id}.running"));
-    fs::write(&running, "")?;
+    if !claim(&running)? {
+        crate::log(json!({"event": "pick", "session": sid, "prompt_id": id, "memory": null, "skip": "running",
+                          "ms": crate::now_ms() - started}));
+        return Ok(());
+    }
     let mut line = json!({"event": "pick", "session": sid, "prompt_id": id, "tokens_in": 0, "tokens_out": 0,
                           "cost": 0.0, "memory": null, "skip": null, "named_docs": 0, "named_chars": 0,
                           "named_sent": 0, "short": index::query_of(input["prompt"].as_str().unwrap_or("")) == Err("short")});
@@ -70,8 +78,11 @@ pub fn job(started: u128) -> crate::Result<()> {
         line["error"] = json!(e.to_string());
         None
     });
-    if let Some(result) = result {
-        let _ = publish(&running, &result);
+    if let Some(result) = result
+        && let Err(e) = publish(&running, &result)
+    {
+        line["skip"] = json!("unpublished");
+        line["error"] = json!(e.to_string());
     }
     let _ = fs::remove_file(&running);
     line["ms"] = json!(crate::now_ms() - started);
@@ -305,7 +316,7 @@ fn take(taken: &Path, sid: &str, id: &str, started: u128) -> crate::Result<()> {
 }
 
 /// The Stop hook drops what the turn left (spec 3.8). `.running` goes first: a job that publishes meanwhile leaves a
-/// `.json` for the second pass, and a job that publishes later finds no `.running`.
+/// `.json` for the second pass, and a job that publishes later finds no `.running` and logs the skip `unpublished`.
 pub fn end_turn(sid: &str) {
     let dir = dir(sid);
     let files = |ext: &str| -> Vec<(String, PathBuf)> {
@@ -343,6 +354,20 @@ pub fn end_session(sid: &str) {
 /// A session's pick results: `<prompt_id>.running` while the job works, then `.json`, then `.taken` in the tool hook.
 fn dir(sid: &str) -> PathBuf {
     crate::home().join("picks").join(sid)
+}
+
+/// Creates the job's `.running`, or false while another job holds one that is not `STALE`.
+fn claim(running: &Path) -> std::io::Result<bool> {
+    match fs::File::create_new(running) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        created => return created.map(|_| true),
+    }
+    let age = fs::metadata(running).and_then(|m| m.modified()).map(|t| t.elapsed().unwrap_or_default());
+    if !age.is_ok_and(|a| a > STALE) {
+        return Ok(false);
+    }
+    let _ = fs::remove_file(running);
+    Ok(fs::File::create_new(running).is_ok())
 }
 
 fn prompt_id(input: &Value) -> Option<&str> {
