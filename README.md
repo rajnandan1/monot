@@ -293,11 +293,11 @@ Extraction writes the facts that a later session would still need. A background 
 
 Extraction is on by default and needs no setup. Monot writes `extract.toml` when it is missing, and extraction runs unless the file holds the line `extract = false`. To turn extraction off, add that line. To use another model, add a line such as `model = "claude-opus-5-5"`, with a model ID that `claude --model` accepts. Without a `model` line, Monot uses `claude-sonnet-5-5`. The [Picks](#picks) section says how to turn picks off.
 
-Each session takes two calls to the model. The first call writes the facts. The second call compares them with your stored memories, so that one fact is not stored twice. For both calls:
+Each time the worker reads a session, it makes up to two calls to the model. The first call writes the facts. The second call compares them with your stored memories, so that one fact is not stored twice. Monot skips the second call when there is nothing to compare: there is no new fact, or no stored memory to compare a fact with. When the reply to a call is not in the form that Monot asked for, Monot sends that call once more. For each call:
 
 - Each call runs `claude -p` with no tools and no settings files, and Claude Code saves no transcript of the call.
 - Monot removes `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and the cloud provider variables, such as `CLAUDE_CODE_USE_BEDROCK`, from each call. If one of them were set, it would win over the login of your `claude` program.
-- Monot stops a call that runs longer than 5 minutes. The session then gets a strike, a failed try that Monot counts, and the worker logs a line whose `strike` field is `deadline`. A later run of the worker tries the session again. After 3 strikes in a row, Monot marks the session as failed and does not read it again.
+- Monot stops a call that runs longer than 5 minutes. The session then gets a strike, a failed try that Monot counts, and the worker logs a line whose `strike` field is `deadline`. A later run of the worker tries the session again. A second reply in the wrong form also gives the session a strike. After 3 strikes in a row, Monot marks the session as failed and does not read it again.
 - `claude` must be on the `PATH` and logged in.
 
 A successful run that calls the model logs its tokens to `~/.monot/log/monot.jsonl`. The `cost` field is 0 for every call, because Monot gets no price for these calls. It is 0 also when your login is an Anthropic Console account, which is billed. So the log does not show what your account is billed.
