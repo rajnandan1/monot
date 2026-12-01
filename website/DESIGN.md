@@ -100,6 +100,7 @@ Contrast: ink on white is about 17.5:1, fg-muted about 7.6:1, orange on white an
 - Max width 1180px with 24px gutters (16px under 760px).
 - The landing page sits on graph paper: a 22px dot grid and fixed column rules at sixths of the max width. Docs pages are plain white, for reading.
 - Landing order: hero (eyebrow, display and two ledes on the left, install choices on the right at 1100px and wider, one column below 1100px; then figure 1 at full width), "without monot" (figure 2), "how it works" (feature rail with figures 3 to 6), "memory layers" (figure 7), "where your data goes" (six stat cells), the orange install band, footer.
+- At 1100px and wider every section splits at the middle column rule: eyebrow and h2 on the left half, the lede on the right half (24px inside the rule, its cap height level with the h2's). Boxes (figures, the feature rail, the stat cells, the hero's install box) reach the outer column rules, and their inner dividers sit on rules: the rail and figure 2 split at the middle rule, the stat cells at the thirds.
 - Docs grid: 220px sidebar, the article, a 200px "on this page" list. The "on this page" list drops under 1100px. Under 760px the sidebar becomes a "docs menu" disclosure at the top of the article.
 
 ## Components

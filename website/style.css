@@ -380,3 +380,17 @@ h1, h2, h3 { font-weight: 500; margin: 0; text-wrap: balance; }
   .section, .band { padding: 56px 0; }
   .doc h1 { font-size: 28px; }
 }
+
+/* page grid: at 1100px and wider, sections split at the middle column rule and boxes reach the outer rules */
+@media (min-width: 1100px) {
+  .section .wrap { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .section .wrap > * { grid-column: 1 / -1; }
+  .section .wrap > .eyebrow { grid-column: 1; grid-row: 1; }
+  .section .wrap > .h2 { grid-column: 1; grid-row: 2; padding-right: 48px; margin-bottom: 36px; }
+  .section .wrap > .lede { grid-column: 2; grid-row: 2; align-self: start; max-width: none; padding-left: 24px; margin: calc((0.04 + 0.242) * 34px - (0.265 + 0.242) * 14px) 0 36px; }
+  .hero-fig, .section .wrap > .fig, .rail, .cells { margin-inline: calc(-1 * var(--gutter)); }
+  .hero-install .install { margin-right: calc(-1 * var(--gutter)); }
+  .rail { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .band .wrap { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0; }
+  .band .wrap > div:first-child { padding-right: 48px; }
+}
