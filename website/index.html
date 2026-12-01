@@ -178,11 +178,19 @@ Opened #48. CI passes except the Windows job, which times out in `cargo test exp
         <button class="rail-tab" id="p-extract-tab" role="tab" aria-selected="false" aria-controls="p-extract" type="button"><span class="rail-num">04</span><span class="rail-title">Extraction</span><span class="rail-text">After a session ends or goes quiet, a background worker writes the facts that a later session will need.</span></button>
       </div>
       <div class="rail-panels">
-        <div class="rail-panel fig" id="p-records" role="tabpanel" aria-labelledby="p-records-tab" tabindex="0"><div class="fig-bar" aria-hidden="true"><span class="fig-ico">&gt;_</span><span class="fig-rule"></span><span class="fig-title">[ fig. 3 · ~/.monot ]</span><span class="fig-rule"></span><span class="fig-ico">⌗</span></div><div class="fig-body"><pre>~/.monot/repos/github.com/acme/exporter/
-├── windows-runner-timeout.md   <span class="c"># a fact</span>
-└── handoffs/
-    ├── abc-12-empty-rows.md    <span class="c"># one record per branch</span>
-    └── retired/                <span class="c"># not updated for 7 days</span></pre><p class="say"><code>main</code> and <code>master</code> get no record. A <code>/</code> in the branch name becomes <code>--</code>. A section that you add by hand stays. <a href="docs/handoff-records.html">Handoff records in the docs</a></p></div></div>
+        <div class="rail-panel fig" id="p-records" role="tabpanel" aria-labelledby="p-records-tab" tabindex="0"><div class="fig-bar" aria-hidden="true"><span class="fig-ico">&gt;_</span><span class="fig-rule"></span><span class="fig-title">[ fig. 3 · ~/.monot ]</span><span class="fig-rule"></span><span class="fig-ico">⌗</span></div><div class="fig-body"><ul class="tree fig-tree">
+            <li><span class="node">~/.monot/repos/github.com/<wbr>acme/exporter/</span>
+              <ul>
+                <li><span class="node">windows-runner-timeout.md</span><span class="what">a fact</span></li>
+                <li><span class="node">handoffs/</span>
+                  <ul>
+                    <li><span class="node">abc-12-empty-rows.md</span><span class="what">one record per branch</span></li>
+                    <li><span class="node">retired/</span><span class="what">not updated for 7 days</span></li>
+                  </ul>
+                </li>
+              </ul>
+            </li>
+          </ul><p class="say"><code>main</code> and <code>master</code> get no record. A <code>/</code> in the branch name becomes <code>--</code>. A section that you add by hand stays. <a href="docs/handoff-records.html">Handoff records in the docs</a></p></div></div>
         <div class="rail-panel fig" id="p-recall" role="tabpanel" aria-labelledby="p-recall-tab" tabindex="0"><div class="fig-bar" aria-hidden="true"><span class="fig-ico">&gt;_</span><span class="fig-rule"></span><span class="fig-title">[ fig. 4 · the gate ]</span><span class="fig-rule"></span><span class="fig-ico">⌗</span></div><div class="fig-body"><pre><span class="k">MAX_LINES</span>  3      <span class="c"># the most memories on one prompt</span>
 <span class="k">MAX_CHARS</span>  1040   <span class="c"># about 400 tokens</span>
 <span class="k">GATE</span>       1.50   <span class="c"># the lowest score that passes</span>
