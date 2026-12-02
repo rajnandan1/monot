@@ -288,7 +288,7 @@ impl Record {
     pub fn named_in(&self, text: &str, folder: &str, home: &str) -> bool {
         paths_in(text)
             .into_iter()
-            .filter_map(|p| norm_path(p.strip_prefix('@').unwrap_or(p), folder, home))
+            .filter_map(|p| norm_path(p, folder, home))
             .any(|p| self.paths.contains(&p))
             || prs_in(text).iter().any(|(_, n)| self.prs.contains(n))
             || commits_in(text).any(|c| {

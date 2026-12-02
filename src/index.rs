@@ -799,6 +799,7 @@ mod tests {
         assert_eq!(pass("The check is in src/a/b.rs", "fix b/x/src/a/b.rs:12 now").len(), 1);
         assert_eq!(pass("The check is in ./b/x/src/a/b.rs:12-30", "fix src/a/b.rs now").len(), 1);
         assert_eq!(pass("The check is in src/a/b.rs", "fix src/c/b.rs now"), []);
+        assert_eq!(pass("The plan is in docs/plan.md", "update @docs/plan.md now").len(), 1, "an @ mention");
         assert_eq!(pass("PR #345 moved the check", "review #345 today").len(), 1);
         assert_eq!(pass("PR #34 moved the check", "review PR #34 today"), [], "2 digits");
         let mut by_name = named("Totals round");
