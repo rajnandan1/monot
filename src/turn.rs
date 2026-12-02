@@ -425,6 +425,7 @@ pub(crate) fn commits_in(text: &str) -> impl Iterator<Item = &str> {
 
 /// Path-like tokens that are not the tail of a longer token (a URL, a glob, an expansion such as `"$d"/x.py`): not after
 /// a word character, one of `/:@$.-})]` or a closing quote, an absolute one not after `*`; not before a word character or `/`.
+/// A Claude Code `@` mention such as `@docs/plan.md` comes back without its `@`.
 pub(crate) fn paths_in(text: &str) -> Vec<&str> {
     let mut out = vec![];
     let mut at = 0;
@@ -444,7 +445,7 @@ pub(crate) fn paths_in(text: &str) -> Vec<&str> {
             (Some(c), _) => !joins(c) && !"/:@$.-]".contains(c),
         };
         if free_before && free_after(s) {
-            out.push(s);
+            out.push(s.strip_prefix('@').unwrap_or(s));
             at = m.start() + s.len();
         } else {
             at = m.start() + text[m.start()..].chars().next().map_or(1, char::len_utf8);
@@ -603,6 +604,10 @@ mod tests {
         assert_eq!(
             paths_in("see a/b.c:12x and `docs/x.md`."),
             ["a/b.c", "docs/x.md"]
+        );
+        assert_eq!(
+            paths_in("update @docs/plan.md and node_modules/@types/a.ts"),
+            ["docs/plan.md", "node_modules/@types/a.ts"]
         );
         assert_eq!(tickets("ABC-12 and abc-12 and ABCDEF-1"), ["ABC-12"]);
     }
