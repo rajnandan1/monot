@@ -1121,9 +1121,9 @@ fn setting(toml: &str, key: &str) -> Option<String> {
         .filter(|v| !v.is_empty())
 }
 
-/// The hot cache is on unless `extract.toml` holds `hot = false`; it needs no provider.
+/// The hot cache is on only when `extract.toml` holds `hot = true`; it needs no provider.
 pub fn hot_on(toml: &str) -> bool {
-    setting(toml, "hot").as_deref() != Some("false")
+    setting(toml, "hot").as_deref() == Some("true")
 }
 
 /// Demotion is on only when `extract.toml` holds `demote = true`; it needs no provider.
@@ -1806,11 +1806,11 @@ mod tests {
     }
 
     #[test]
-    fn hot_is_on_and_demote_off_unless_extract_toml_says_otherwise() {
-        assert!(hot_on("") && !demote_on(""));
-        assert!(hot_on(DEFAULT_SETTINGS) && !demote_on(DEFAULT_SETTINGS));
-        let other = "provider = \"other\"\nhot = false\ndemote = true\n";
-        assert!(!hot_on(other) && demote_on(other), "neither needs a provider");
-        assert!(hot_on("hot = true\n") && !demote_on("demote = false\n"));
+    fn hot_and_demote_are_off_unless_extract_toml_turns_them_on() {
+        assert!(!hot_on("") && !demote_on(""));
+        assert!(!hot_on(DEFAULT_SETTINGS) && !demote_on(DEFAULT_SETTINGS));
+        let other = "provider = \"other\"\nhot = true\ndemote = true\n";
+        assert!(hot_on(other) && demote_on(other), "neither needs a provider");
+        assert!(!hot_on("hot = false\n") && !demote_on("demote = false\n"));
     }
 }
