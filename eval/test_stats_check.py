@@ -4,6 +4,7 @@ import os
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 import harness
 import stats_check
@@ -67,18 +68,23 @@ class StatsCheck(unittest.TestCase):
         self.assertEqual((day["read"], day["total"], day["models"]), (90, 100, {"model-a": 1}))
         self.assertEqual((r["over"], r["uses_differences"]), ([], []))
 
-    def test_an_identifier_inside_a_longer_one_of_the_prompt_is_named_as_the_cause(self):
+    def test_an_identifier_inside_a_longer_one_of_the_prompt_is_a_use(self):
+        longer = PROMPT.replace("/pull/345", "/pull/3456")
+        with mock.patch(__name__ + ".PROMPT", longer):
+            r = self.run_check([user(1, longer), said(2, "m1", "opening /pull/345 now")],
+                               dict(delivered=1, used=1, sessions_used=1))
+        self.assertEqual(r["uses_differences"], [])
+
+    def test_an_identifier_the_prompt_holds_is_not_a_use(self):
         r = self.run_check([user(1, PROMPT), said(2, "m1", "opening /pull/345 now")],
-                           dict(delivered=1, used=1, sessions_used=1))
-        why = stats_check.CAUSES[0][0]
-        self.assertEqual([d[1:] for d in r["uses_differences"]],
-                         [("used", 1, 0, why), ("sessions_used", 1, 0, why)])
+                           dict(delivered=1, used=0, sessions_used=0))
+        self.assertEqual(r["uses_differences"], [])
 
     def test_a_queued_prompt_does_not_take_a_neighbouring_turn(self):
         queued = dict(type="queue-operation", operation="enqueue", timestamp=stamp(1), content=PROMPT)
         r = self.run_check([user(3, "another prompt"), queued, said(4, "m1", "per export-notes")],
                            dict(delivered=1, used=1, sessions_used=1))
-        self.assertEqual({d[4] for d in r["uses_differences"]}, {stats_check.CAUSES[2][0]})
+        self.assertEqual({d[4] for d in r["uses_differences"]}, {stats_check.CAUSES[1][0]})
 
     def test_a_quoted_file_name_is_a_use_and_a_wrong_count_is_unexplained(self):
         r = self.run_check([user(1, PROMPT), said(2, "m1", "per export-notes, done")],

@@ -176,6 +176,12 @@ class HarnessTest(unittest.TestCase):
         self.assertEqual((ask.call_count, len(first["memories"]), len(first["memories"]["m1"])), (2, 5, 4096))
         self.assertEqual(questions["m1"]["instructions"], "Read `memories.m1`. Does it say that ABC-12 is open?")
 
+    def test_an_identifier_inside_a_longer_one_is_lacked(self):
+        prompt = "see ABC-123, src/a.py_old, x/y-z and /w/src/b.py; also aa/aa/aab"
+        ids = ["ABC-12", "src/a.py", "x/y", "src/b.py", "ABC-123", "aa/aa"]
+        self.assertEqual(harness.lacked(ids, prompt), ["ABC-12", "src/a.py", "x/y"])
+        self.assertEqual(harness.lacked(["aa/aa"], "aa/aa/aa."), [], "an overlapping occurrence holds it")
+
     def test_level_two_metrics(self):
         cases = [dict(id="C1", session="new", at="2026-01-05T10:40:00Z", prompt="check src/export.py again", repo="github.com/x/app"),
                  dict(id="C2", session="new", at="2026-01-05T10:30:01Z", prompt="/implement continue the export work", repo=None)]

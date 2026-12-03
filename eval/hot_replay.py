@@ -71,14 +71,13 @@ def answered(t):
 
 def used(t, ids, address):
     """src/stats.rs `used`: the turn's assistant text or tool inputs name the memory's file name as a whole word, or
-    hold an identifier of the line that the turn's prompt does not hold."""
-    asked = set(harness.IDENT.findall(t["ask"]))
+    hold an identifier of the line that the turn's prompt lacks (`harness.lacked`)."""
     texts = [x for g in t["groups"] for x in g["text"]]
     inputs = [json.dumps(i, separators=(",", ":"), ensure_ascii=False, sort_keys=True) for _, i in t["tools"]]
     after = "\n".join(texts) + "\n" + "\n".join(inputs)
     stem = address.rsplit("/", 1)[-1]
     named = bool(stem) and re.search(r"(?<![A-Za-z0-9_-])%s(?![A-Za-z0-9_-])" % re.escape(stem), after)
-    return bool(named) or any(i not in asked and i in after for i in ids)
+    return bool(named) or any(i in after for i in harness.lacked(ids, t["ask"]))
 
 
 def gate_injections(e):

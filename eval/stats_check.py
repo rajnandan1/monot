@@ -143,16 +143,16 @@ def queued_of(lines):
             if line.get("type") == "queue-operation" and line.get("operation") == "enqueue"]
 
 
-def was_used(turn, address, idents, whole_tokens=False):
+def was_used(turn, address, idents):
     """The used signal: Claude's text or tool inputs quote the address or its file name, or repeat an identifier of
-    the memory that the prompt lacks. The prompt lacks it when its text does not hold it, or with `whole_tokens` when
-    no identifier of the prompt equals it."""
+    the memory that the prompt lacks. The prompt lacks it unless its text holds it with no letter, digit, _ or - right
+    after it."""
     after = "\n".join(turn["said"])
     stem = re.escape(address.rsplit("/", 1)[-1])
     if re.search(r"(?<![A-Za-z0-9_-])%s(?![A-Za-z0-9_-])" % stem, after):
         return True
-    held = set(harness.IDENT.findall(turn["ask"])) if whole_tokens else turn["ask"]
-    return any(i not in held and i in after for i in idents)
+    held = lambda i: re.search(re.escape(i) + r"(?![A-Za-z0-9_-])", turn["ask"])
+    return any(i in after and not held(i) for i in idents)
 
 
 def logged_idents(listed, address, home):
@@ -162,7 +162,7 @@ def logged_idents(listed, address, home):
     return harness.line_idents(path) if path and os.path.exists(path) else None
 
 
-def uses(log, transcripts, queued, home, odd, whole_tokens=False, need_file=False, guard=True):
+def uses(log, transcripts, queued, home, odd, need_file=False, guard=True):
     """address -> delivered, used, sessions_used over the whole log: the gate's injections and the delivered picks.
     With `need_file`, a line without identifiers whose memory file is gone is not judged. Without `guard`, a queued
     prompt's recall line takes the nearest turn."""
@@ -197,7 +197,7 @@ def uses(log, transcripts, queued, home, odd, whole_tokens=False, need_file=Fals
             idents = logged_idents(listed.get(address), address, home)
             if idents is None and need_file:
                 continue
-            if was_used(turn, address, idents or [], whole_tokens):
+            if was_used(turn, address, idents or []):
                 c["used"] += 1
                 c["sessions"].add(e.get("session"))
     return {a: dict(delivered=c["delivered"], used=c["used"], sessions_used=len(c["sessions"])) for a, c in count.items()}
@@ -211,11 +211,10 @@ def differs(mine, theirs, count):
 
 
 CAUSES = (
-    ("the prompt holds the identifier inside a longer one, which the binary counts as lacked", dict(whole_tokens=True)),
     ("the line has no identifiers and the memory file is gone, so the binary does not judge it",
-     dict(whole_tokens=True, need_file=True)),
+     dict(need_file=True)),
     ("the binary gives a queued prompt's recall line the nearest turn, which the harness does not",
-     dict(whole_tokens=True, need_file=True, guard=False)),
+     dict(need_file=True, guard=False)),
 )
 
 

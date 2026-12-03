@@ -214,6 +214,20 @@ pub fn turns(transcript: &[u8]) -> Vec<(Turn, usize)> {
     out
 }
 
+/// Each prompt queued while a turn ran, as its enqueue line's time in ms and the hash of its text, as the harness's
+/// `scan` keeps them.
+pub fn queued(transcript: &[u8]) -> Vec<(i64, String)> {
+    transcript
+        .split(|&b| b == b'\n')
+        .filter_map(|raw| serde_json::from_slice::<Value>(raw).ok())
+        .filter(|line| line["type"] == "queue-operation" && line["operation"] == "enqueue")
+        .filter_map(|line| {
+            let at = line["timestamp"].as_str().and_then(ms_of)?;
+            Some((at, crate::fnv(line["content"].as_str().unwrap_or(""))))
+        })
+        .collect()
+}
+
 /// An ISO 8601 UTC time such as `2026-01-10T08:00:01.250Z` in ms since 1970.
 pub(crate) fn ms_of(time: &str) -> Option<i64> {
     let secs = crate::record::parse_iso(time)? as i64;

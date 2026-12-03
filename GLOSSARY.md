@@ -326,7 +326,7 @@ A candidate labeled useful that the gate did not inject.
 _Avoid_: false negative, gap
 
 **Used signal**:
-The mechanical check that an injected memory was used: the next assistant turn quotes its address, expands it, or repeats one of its identifiers that the prompt lacked. It only sends a label to a person when it disagrees with the judge.
+The mechanical check that an injected memory was used: the next assistant turn quotes its address, expands it, or repeats one of its identifiers that the prompt lacked. The prompt lacks an identifier unless its text holds it with no letter, digit, `_` or `-` right after it, and a queued prompt, which has no transcript line of its own, gets no turn. It only sends a label to a person when it disagrees with the judge.
 _Avoid_: citation check, usage metric
 
 **False injection**:

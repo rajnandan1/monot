@@ -14,6 +14,9 @@ const DAY_SECS: u64 = 24 * 60 * 60;
 const FINAL_MS: u64 = 72 * 60 * 60 * 1000;
 /// The harness's `turn_of`: a transcript writes a prompt's line up to about 10 s after the hook runs.
 const NEAR_MS: i64 = 15_000;
+/// The harness's `OWN_TURN_MS` and `QUEUED_MS`: how near its hook a prompt's own line and a queued line land.
+const OWN_TURN_MS: i64 = 1000;
+const QUEUED_MS: std::ops::RangeInclusive<i64> = -2500..=3000;
 /// The harness's `line_idents`: the identifiers an injected line of at most this many characters carries.
 const LINE_CHARS: usize = 200;
 const EDITS: [&str; 4] = ["Edit", "Write", "NotebookEdit", "MultiEdit"];
@@ -330,7 +333,7 @@ fn write_uses(lines: &[(String, Value)], files: &HashMap<String, PathBuf>) -> cr
         let Some(data) = files.get(sid).and_then(|p| fs::read(p).ok()) else {
             continue;
         };
-        let s = Session::new(turn::turns(&data).into_iter().map(|(t, _)| t).collect());
+        let s = Session::new(&data);
         for (day, e) in items {
             let yes: Vec<&str> = if e["event"] == "recall" {
                 let verdicts = injections_used(&s, e).map(|(_, v)| v).unwrap_or_default();
@@ -576,7 +579,7 @@ fn check_transcripts(lines: &[(String, Value)], rows: &mut BTreeMap<&str, Row>, 
         let Some(data) = files.get(sid).and_then(|p| fs::read(p).ok()) else {
             continue;
         };
-        let s = Session::new(turn::turns(&data).into_iter().map(|(t, _)| t).collect());
+        let s = Session::new(&data);
         for (day, e) in checks.remove(sid).unwrap_or_default() {
             let row = rows.get_mut(day).expect("a check only for an open day");
             match e["event"].as_str().unwrap_or("") {
@@ -765,6 +768,8 @@ struct Session {
     real: Vec<usize>,
     /// The tickets the real prompts name, a lower-case form in upper case (the harness's `tickets_in`).
     tickets: HashSet<String>,
+    /// The queued prompts, by time and hash.
+    queued: Vec<(i64, String)>,
 }
 
 enum Verdict {
@@ -774,7 +779,8 @@ enum Verdict {
 }
 
 impl Session {
-    fn new(turns: Vec<Turn>) -> Session {
+    fn new(transcript: &[u8]) -> Session {
+        let turns: Vec<Turn> = turn::turns(transcript).into_iter().map(|(t, _)| t).collect();
         let real: Vec<usize> = (0..turns.len())
             .filter(|&i| turns[i].real && (turns[i].answered || !turns[i].ask.starts_with('/')))
             .collect();
@@ -786,7 +792,7 @@ impl Session {
                 turn::tickets(ask).into_iter().chain(lower)
             })
             .collect();
-        Session { turns, real, tickets }
+        Session { turns, real, tickets, queued: turn::queued(transcript) }
     }
 
     /// The harness's `verdict`: right when the session names an alias of the record or does 2 or more real turns on
@@ -822,7 +828,7 @@ impl Session {
     }
 
     /// The harness's `turn_of`: the turn of the line's prompt hash nearest in time, else the turn nearest in time within
-    /// 15 s, else none.
+    /// 15 s, else none. A queued prompt has no line of its own, so after a hash miss it gets no turn.
     fn turn_of(&self, e: &Value) -> Option<usize> {
         let at = e["started_at"].as_i64().or(e["at"].as_i64());
         let gap = |t: &Turn| at.map_or(0, |a| (t.at - a).abs());
@@ -833,14 +839,19 @@ impl Session {
             return same.map(|(i, _)| i);
         }
         let (i, near) = all.min_by_key(|(_, t)| gap(t))?;
-        (gap(near) <= NEAR_MS).then_some(i)
+        let at = at?;
+        let queued = self.queued.iter().any(|(q, h)| {
+            hash == Some(h.as_str()) && (q - at).abs() <= NEAR_MS
+                || gap(near) > OWN_TURN_MS && QUEUED_MS.contains(&(q - at))
+        });
+        (gap(near) <= NEAR_MS && !queued).then_some(i)
     }
 }
 
 /// The harness's `used_signal`: the turn's assistant text or tool inputs name the memory's file name, the end of its
-/// address, as a whole word (issue 37), or hold an identifier of the line that the prompt does not hold.
+/// address, as a whole word (issue 37), or hold an identifier of the line that the prompt lacks: its text nowhere holds it
+/// with no letter, digit, `_` or `-` right after it.
 fn used(t: &Turn, ids: &[String], address: &str) -> bool {
-    let asked: HashSet<&str> = IDENT.find_iter(&t.ask).map(|m| m.as_str()).collect();
     let mut texts = vec![];
     let mut inputs = vec![];
     for e in &t.events {
@@ -855,7 +866,11 @@ fn used(t: &Turn, ids: &[String], address: &str) -> bool {
     let word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
     let named = !stem.is_empty()
         && after.match_indices(stem).any(|(i, _)| !word(after[..i].chars().next_back()) && !word(after[i + stem.len()..].chars().next()));
-    named || ids.iter().any(|i| !asked.contains(i.as_str()) && after.contains(i.as_str()))
+    // every start, as `match_indices` skips an occurrence that overlaps the one before
+    let held = |i: &str| {
+        t.ask.char_indices().any(|(at, _)| t.ask[at..].strip_prefix(i).is_some_and(|rest| !word(rest.chars().next())))
+    };
+    named || ids.iter().any(|i| after.contains(i.as_str()) && !held(i))
 }
 
 /// The fallback for a line from before 0.10.0: the identifiers of the memory's file as it stands now, by the harness's
