@@ -480,6 +480,10 @@ class Arm:
                 r = dict(is_error=True, result="", total_cost_usd=0.0, error=(p.stdout + p.stderr)[-400:])
             if not r.get("is_error") and p.returncode == 0 and r.get("result"):
                 return r
+        if r.get("is_error") or p.returncode != 0:
+            # A usage limit or an outage is not a wrong answer: stop before the question's row is written, so the run
+            # resumes at this question.
+            sys.exit("claude failed twice, run stopped: %s" % (r.get("result") or r.get("error") or "exit %d" % p.returncode)[:300])
         return r
 
 
@@ -555,6 +559,8 @@ def ask(arm, t, q, num, total, feedback, notice, calls):
 
 
 def run(args):
+    global MODEL
+    MODEL = args.model
     verify()
     t = templates()
     pre, post = questions()
@@ -663,6 +669,7 @@ def main(argv=None):
     r.add_argument("--questions", type=int, default=PRE + POST)
     r.add_argument("--max-usd", type=float, default=15.0, help="stop before the next question past this list spend")
     r.add_argument("--binary", default=BINARY)
+    r.add_argument("--model", default=MODEL, help="the answering agent's model")
     r.add_argument("--out", help="run directory; an existing one resumes after its last question")
     rep = sub.add_parser("report")
     rep.add_argument("dirs", nargs="+")
