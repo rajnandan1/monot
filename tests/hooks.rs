@@ -1406,12 +1406,16 @@ fn the_stats_tool_prints_the_ranges_rows_and_their_totals() {
         "prompts": 12, "injections": 4, "used_signal": {"yes": 2, "judged": 4}, "picks_delivered": 1,
         "pushes": {"settle": 1}, "right_pushes": {"right": 1, "wrong": 0, "unjudged": 0},
         "late_pushes": {"late": 0, "judged": 1}, "extraction_runs": 2, "facts": {"new": 3, "replaced": 0, "skipped": 0, "dropped": 0},
-        "strikes": 0, "pick_cost": 0.0, "extraction_cost": 0.333, "hook_ms": {"median": 35, "p95": 90}, "errors": 1}));
+        "strikes": 0, "pick_cost": 0.0, "extraction_cost": 0.333, "hook_ms": {"median": 35, "p95": 90}, "errors": 1,
+        "models": {"claude-x": {"sessions": 2, "injections": 1, "used_signal": {"yes": 1, "judged": 1}},
+                   "claude-y": {"sessions": 1, "injections": 3, "used_signal": {"yes": 0, "judged": 2}}}}));
     older.as_object_mut().unwrap().remove("picks_used");
     let file: Vec<String> = [
         stats_row("2026-01-08", 1_767_900_000_000, json!({})),
         older,
-        stats_row("2026-01-10", 1_768_100_000_000, json!({})),
+        stats_row("2026-01-10", 1_768_100_000_000, json!({"added_tokens": {"injections": 100, "picks": 50, "pushes": 300},
+            "cached_input": {"read": 900, "total": 1000},
+            "models": {"claude-x": {"sessions": 1, "injections": 2, "used_signal": {"yes": 1, "judged": 2}}}})),
         stats_row("2026-01-11", 1_768_521_600_000, json!({})),
     ]
     .iter()
@@ -1426,7 +1430,11 @@ fn the_stats_tool_prints_the_ranges_rows_and_their_totals() {
         "{}: the newest row was written at 2026-01-16 05:30:00 local time.\n{STATS_HEADER}\n\
          2026-01-09 0.8.0,0.9.0 3 12 4 2/4 1 - 1 1/1 0/1 2 3 0 - 0 0.33 35/90 1\n\
          2026-01-10 0.9.0 2 10 3 1/3 2 1/2 3 2/3 1/3 5 7 1 2 1 1.81 40/70 0\n\
-         total - - 22 7 3/7 3 - 4 3/4 1/4 7 10 1 - 1 2.14 - 1",
+         total - - 22 7 3/7 3 - 4 3/4 1/4 7 10 1 - 1 2.14 - 1\n\
+         Extraction cost per used memory: 0.46 USD (1.83 USD of extraction over 4 used-signal yes: 3 injections, 1 picks).\n\
+         Added tokens, estimated as characters / 4: injections 100, picks 50, pushes 300. Cached input share: 900/1000 tokens (90%).\n\
+         By model, sessions counted once a day: claude-x: sessions 3, injections 3, used_signal 2/3; claude-y: sessions 1, \
+         injections 3, used_signal 0/2.",
         rows.display()
     );
     assert!(!err);
@@ -1494,7 +1502,7 @@ fn the_stats_tool_waits_for_the_lock_then_recomputes_the_open_days() {
     assert!(waited >= Duration::from_millis(900) && waited < Duration::from_secs(10), "{waited:?}");
     let lines: Vec<&str> = text.lines().collect();
     assert!(!err && !lines[0].contains("lock"), "{text}");
-    assert_eq!(lines.len(), 5, "6 days back is in the range, 7 days back is not: {text}");
+    assert_eq!(lines.len(), 8, "6 days back is in the range, 7 days back is not, then 3 summary lines: {text}");
     assert_eq!((prompts(lines[3]), prompts(lines[4])), ("2", "3"), "{text}");
     m.close();
 }
@@ -3037,6 +3045,8 @@ fn the_first_tool_call_after_a_pick_delivers_it() {
     assert_eq!(lines.len(), 1);
     assert_eq!((&lines[0]["session"], &lines[0]["prompt_id"], &lines[0]["memory"]), (&json!("S"), &json!("p1"), &json!(address)));
     assert!(lines[0]["ms"].is_u64() && lines[0]["at"].is_u64(), "{}", lines[0]);
+    let given = serde_json::from_str::<Value>(out.trim()).unwrap()["hookSpecificOutput"]["additionalContext"].clone();
+    assert_eq!(lines[0]["chars"], given.as_str().unwrap().chars().count(), "the characters the pick added");
     assert!(!pick_file(&w, "S", "p1.json").exists() && !pick_file(&w, "S", "p1.taken").exists());
 
     assert_eq!(w.hook(&["deliver"], "S", json!({"prompt_id": "p1", "tool_name": "Read"})), "", "a later tool call finds nothing");
@@ -3162,9 +3172,10 @@ fn the_log_keeps_the_identifiers_given_to_claude_and_the_pushed_records_branch_a
     start(&w, "E");
     turn(&w, "E", "Build ABC-12 in the docs", "Started.");
     start(&w, "A");
-    assert!(w.pushed("A", "where is ABC-12 now?").is_some());
+    let record = w.pushed("A", "where is ABC-12 now?").expect("the record is pushed");
     let pushed = log_of(&w, "pushed");
     assert_eq!((&pushed[0]["branch"], &pushed[0]["aliases"]), (&json!("feat/x"), &json!(["ABC-12"])), "{pushed:?}");
+    assert_eq!(pushed[0]["chars"], record.chars().count(), "the characters the push added: {record}");
 
     let repo = w.home.join(".monot/repos/github.com/someone/app");
     w.fillers(&repo);
@@ -3177,6 +3188,8 @@ fn the_log_keeps_the_identifiers_given_to_claude_and_the_pushed_records_branch_a
         json!({"github.com/someone/app/export-null-rows": ["ABC-12", "src/export.py", "#345"]}),
         "the line's identifiers after its address: {recall}"
     );
+    let block = &ctx[ctx.find("Recalled memories").expect("the gate's block")..];
+    assert_eq!(recall["chars"], block.chars().count(), "the characters the gate's lines added: {ctx}");
 
     let w = World::new("log-fields-pick");
     w.branch("feat/x");

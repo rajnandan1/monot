@@ -159,7 +159,8 @@ def scan(path, until=None):
                 continue
             mid = o.get("message", {}).get("id") or o.get("requestId") or o.get("uuid")
             if mid not in groups:
-                groups[mid] = dict(ts=t, text=[])
+                msg = o.get("message") or {}
+                groups[mid] = dict(ts=t, text=[], model=msg.get("model"), usage=msg.get("usage") or {})
                 cur["groups"].append(groups[mid])
             for b in blocks:
                 if b.get("type") == "text" and b.get("text"):
@@ -1468,6 +1469,8 @@ def daily(orhome):
 
     count = lambda values: dict(sorted(Counter(values).items()))
     total = lambda lines, key: sum(e.get(key) or 0 for e in lines)
+    model_of = lambda t: next((g["model"] for g in t["groups"] if g["model"] and g["model"] != "<synthetic>"), None)
+    local = lambda t: datetime.fromtimestamp(t["start"].timestamp()).date().isoformat()
     cost = lambda lines: sum((e.get("cost") or 0.0 for e in lines), 0.0)
     last = None
     for day, by in sorted(days.items()):
@@ -1478,13 +1481,28 @@ def daily(orhome):
         versions = list(dict.fromkeys(seen)) or ([last] if last else [])
         last = seen[-1] if seen else last
         rec, ex = by["recall"], by["extract"]
-        used, picked, verdicts, late = Counter(), Counter(), Counter(), Counter()
+        used, picked, verdicts, late, cached = Counter(), Counter(), Counter(), Counter(), Counter()
+        models = defaultdict(lambda: dict(sessions=set(), injections=0, used=Counter()))
         gate = [(e, a) for e in rec for a in e.get("injected") or [] if a in {c["address"] for c in e.get("candidates") or []}]
         for e, a in gate:
             s = by_sid.get(e.get("session"))
-            v = signal(s, turn_of(e, s["turns"], queued=s["queued"]) if s else None, e["identifiers"].get(a, []) if "identifiers" in e else None, a)
+            t = turn_of(e, s["turns"], queued=s["queued"]) if s else None
+            v = signal(s, t, e["identifiers"].get(a, []) if "identifiers" in e else None, a)
             used["judged"] += v is not None
             used["yes"] += bool(v)
+            if t and t["groups"] and model_of(t):
+                m = models[model_of(t)]
+                m["injections"] += 1
+                m["used"]["judged"] += v is not None
+                m["used"]["yes"] += bool(v)
+        sids = {e["session"] for lines in by.values() for e in lines if e.get("session")}
+        for t, sid in ((t, sid) for sid in sids & set(by_sid) for t in by_sid[sid]["turns"] if local(t) == day):
+            for u in (g["usage"] for g in t["groups"]):
+                hit = u.get("cache_read_input_tokens") or 0
+                cached["read"] += hit
+                cached["total"] += (u.get("input_tokens") or 0) + (u.get("cache_creation_input_tokens") or 0) + hit
+            if model_of(t):
+                models[model_of(t)]["sessions"].add(sid)
         for e in by["deliver"]:
             s = by_sid.get(e.get("session"))
             t = next((t for t in s["turns"] if t["prompt_id"] == e.get("prompt_id")), None) if s else None
@@ -1526,7 +1544,12 @@ def daily(orhome):
             failed_sessions=sum(bool(e.get("failed")) for e in ex), stops=sum("stop" in e for e in ex),
             extraction_cost=cost(ex), extraction_ms=pct([e["ms"] for e in ex if "ms" in e], 0.5),
             redactions=len(by["redacted"]), own_tool_calls=count(e.get("tool") for e in by["mcp"]),
-            update_check=count("%s_%s" % (e.get("step"), e.get("result")) for e in by["update"]), errors=len(by["error"])),
+            update_check=count("%s_%s" % (e.get("step"), e.get("result")) for e in by["update"]), errors=len(by["error"]),
+            added_tokens=dict(injections=total(rec, "chars") // 4, picks=total(by["deliver"], "chars") // 4,
+                              pushes=total(by["pushed"], "chars") // 4),
+            cached_input=dict(read=cached["read"], total=cached["total"]),
+            models={m: dict(sessions=len(c["sessions"]), injections=c["injections"],
+                            used_signal=dict(yes=c["used"]["yes"], judged=c["used"]["judged"])) for m, c in sorted(models.items())}),
             separators=(",", ":")))
 
 

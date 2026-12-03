@@ -7,12 +7,12 @@ use std::process::{Command, Stdio};
 /// UTC+05:30 all year, so a line at 20:00 UTC counts on the next local day.
 const TZ: &str = "Asia/Kolkata";
 
-const FIELDS: [&str; 36] = [
+const FIELDS: [&str; 39] = [
     "day", "written_at", "versions", "sessions", "prompts", "searched", "prompt_skips", "injections",
     "identifier_rule", "echoes", "used_signal", "hook_ms", "index_size", "pick_jobs", "picks", "pick_skips",
     "picks_delivered", "pick_drops", "picks_used", "pick_cost", "pick_ms", "pushes", "right_pushes", "late_pushes",
     "extraction_runs", "facts", "suggestions", "strikes", "failed_sessions", "stops", "extraction_cost",
-    "extraction_ms", "redactions", "own_tool_calls", "update_check", "errors",
+    "extraction_ms", "redactions", "own_tool_calls", "update_check", "errors", "added_tokens", "cached_input", "models",
 ];
 
 /// A made-up user home: `HOME` is `root`, the Monot home is `root/.monot`.
@@ -227,7 +227,7 @@ fn each_local_day_with_log_lines_gets_one_row_of_counts() {
     assert_eq!(days, ["2026-01-08", "2026-01-10", "2026-01-12"], "a day with no log lines gets no row");
     for line in h.text().lines() {
         let at: Vec<usize> = FIELDS.iter().map(|f| line.find(&format!("\"{f}\":")).unwrap()).collect();
-        assert!(at.is_sorted(), "the 36 fields in order: {line}");
+        assert!(at.is_sorted(), "the 39 fields in order: {line}");
     }
     let written = rows[1]["written_at"].as_u64().unwrap();
     assert!((before..=after).contains(&written));
@@ -245,7 +245,8 @@ fn each_local_day_with_log_lines_gets_one_row_of_counts() {
                "strikes": 2,
                "failed_sessions": 1, "stops": 1, "extraction_cost": 0.5, "extraction_ms": 20000, "redactions": 1,
                "own_tool_calls": {"recall": 2, "forget": 1}, "update_check": {"binary_updated": 1, "plugin_updated": 1},
-               "errors": 1})
+               "errors": 1, "added_tokens": {"injections": 0, "picks": 0, "pushes": 0},
+               "cached_input": {"read": 0, "total": 0}, "models": {}})
     );
     assert_eq!(
         without_written_at(rows[0].clone()),
@@ -257,7 +258,9 @@ fn each_local_day_with_log_lines_gets_one_row_of_counts() {
                "right_pushes": {"right": 0, "wrong": 0, "unjudged": 0}, "late_pushes": {"late": 0, "judged": 0},
                "extraction_runs": 0, "facts": {"new": 0, "replaced": 0, "reconciled": 0, "skipped": 0, "dropped": 0},
                "suggestions": 0, "strikes": 0, "failed_sessions": 0, "stops": 0, "extraction_cost": 0.0,
-               "extraction_ms": 0, "redactions": 0, "own_tool_calls": {}, "update_check": {}, "errors": 0}),
+               "extraction_ms": 0, "redactions": 0, "own_tool_calls": {}, "update_check": {}, "errors": 0,
+               "added_tokens": {"injections": 0, "picks": 0, "pushes": 0}, "cached_input": {"read": 0, "total": 0},
+               "models": {}}),
         "a day before any update line has no version"
     );
     assert_eq!(rows[2]["versions"], json!(["0.9.0"]), "a day with no update line takes the last version before it");
@@ -279,6 +282,183 @@ fn an_extract_lines_reconciles_count_in_the_row_and_in_the_stats_text() {
     let at = header.iter().position(|c| *c == "facts_new").unwrap();
     assert_eq!(header[at..at + 3], ["facts_new", "facts_replaced", "facts_reconciled"], "{text}");
     assert_eq!(row[at..at + 3], ["3", "1", "2"], "{text}");
+    assert!(
+        text.contains("\nExtraction cost per used memory: - (0.50 USD of extraction over 0 used-signal yes: 0 injections, 0 picks).\n"),
+        "{text}"
+    );
+}
+
+/// The characters each injection, delivered pick and push added, summed for the day and divided by 4.
+#[test]
+fn a_days_added_tokens_are_its_lines_characters_over_4() {
+    let h = Home::new("added");
+    h.log(&[
+        recall("2026-01-10T05:00:00Z", "S1", 30, json!({"chars": 401})),
+        recall("2026-01-10T05:10:00Z", "S1", 30, json!({"chars": 3})),
+        at("2026-01-10T05:00:01Z", json!({"event": "deliver", "session": "S1", "prompt_id": "q", "ms": 1, "memory": "app/m", "chars": 80})),
+        at("2026-01-10T05:00:02Z", json!({"event": "pushed", "session": "S1", "how": "settle", "branch": "b", "aliases": [], "chars": 7})),
+        at("2026-01-10T05:00:03Z", json!({"event": "pushed", "session": "S1", "how": "settle", "branch": "b", "aliases": []})),
+    ]);
+    h.job();
+    assert_eq!(h.row("2026-01-10")["added_tokens"], json!({"injections": 101, "picks": 20, "pushes": 1}));
+}
+
+/// The cached input share and the split by model read the turns that started on the day, in the sessions with a line
+/// that day. A message written on two lines counts once, `<synthetic>` is no model, and a model name goes through the
+/// secret scan.
+#[test]
+fn a_days_models_and_cached_input_come_from_its_sessions_turns() {
+    let h = Home::new("models");
+    let token = format!("ghp_{}", "Zq8Xw3Kp9Lm2Nv7Bc4Rt6Yh1Jd5Fg0Sa3Ew8");
+    h.log(&[
+        recall("2026-01-10T05:00:00Z", "S1", 30, injected("one", "app/m1", json!({"identifiers": {"app/m1": ["KEY-42"]}}))),
+        recall("2026-01-11T05:00:00Z", "S1", 30, json!({})),
+        recall("2026-01-10T06:00:00Z", "S2", 30, json!({})),
+    ]);
+    let reply = |iso: &str, id: &str, model: &str, usage: Value, text: &str| {
+        json!({"type": "assistant", "timestamp": iso,
+               "message": {"id": id, "model": model, "usage": usage, "content": [{"type": "text", "text": text}]}})
+    };
+    h.transcript("S1", &[
+        user("2026-01-10T05:00:01Z", "one", json!({})),
+        reply("2026-01-10T05:00:05Z", "a", "<synthetic>", json!({}), "wait"),
+        reply("2026-01-10T05:00:06Z", "b", "claude-small", json!({"input_tokens": 10, "cache_read_input_tokens": 30}), "KEY-42"),
+        reply("2026-01-10T05:00:07Z", "b", "claude-small", json!({"input_tokens": 10, "cache_read_input_tokens": 30}), "more"),
+        user("2026-01-10T05:10:01Z", "two", json!({})),
+        reply("2026-01-10T05:10:05Z", "c", &token, json!({"input_tokens": 60}), "ok"),
+        user("2026-01-11T05:00:01Z", "three", json!({})),
+        reply("2026-01-11T05:00:05Z", "d", "claude-small", json!({"cache_creation_input_tokens": 5}), "ok"),
+    ]);
+    h.transcript("S2", &[user("2026-01-10T06:00:01Z", "four", json!({})), reply("2026-01-10T06:00:05Z", "e", "claude-small", json!({}), "ok")]);
+    h.job();
+    let row = h.row("2026-01-10");
+    assert_eq!(row["cached_input"], json!({"read": 30, "total": 100}));
+    assert_eq!(
+        row["models"],
+        json!({"[REDACTED:github-pat]": {"sessions": 1, "injections": 0, "used_signal": {"yes": 0, "judged": 0}},
+               "claude-small": {"sessions": 2, "injections": 1, "used_signal": {"yes": 1, "judged": 1}}})
+    );
+    assert!(!h.text().contains(&token));
+    assert_eq!(h.row("2026-01-11")["cached_input"], json!({"read": 0, "total": 5}));
+}
+
+fn uses_text(h: &Home) -> String {
+    fs::read_to_string(h.path(".monot/uses.jsonl")).unwrap_or_default()
+}
+
+/// The uses file counts the gate's injections and the delivered picks of the whole log, a final day included. A push,
+/// a `hot` line and every other kind count nothing. A second run writes the same file.
+#[test]
+fn the_uses_file_counts_each_memorys_deliveries_and_used_signal_over_the_whole_log() {
+    let h = Home::new("uses");
+    let ids = |address: &str| json!({"identifiers": {address: ["KEY-42"]}});
+    h.log(&[
+        recall("2026-01-10T05:00:00Z", "S1", 30, injected("go", "app/m1", ids("app/m1"))),
+        recall("2026-01-10T05:10:00Z", "S2", 30, injected("go on", "app/m1", ids("app/m1"))),
+        recall("2026-01-11T05:00:00Z", "S2", 30, injected("and then", "app/m1", ids("app/m1"))),
+        at("2026-01-11T05:20:00Z", json!({"event": "pick", "session": "S2", "prompt_id": "q1", "memory": "app/m2", "skip": null,
+                                          "cost": 0.0, "ms": 10, "identifiers": ["KEY-77"]})),
+        at("2026-01-11T05:20:01Z", json!({"event": "deliver", "session": "S2", "prompt_id": "q1", "ms": 1, "memory": "app/m2"})),
+        at("2026-01-11T05:30:00Z", json!({"event": "hot", "session": "S2", "memory": "app/m1", "chars": 50})),
+        at("2026-01-11T05:31:00Z", json!({"event": "pushed", "session": "S2", "address": "app/handoffs/feat--x", "how": "settle",
+                                          "branch": "feat/x", "aliases": []})),
+    ]);
+    h.transcript("S1", &[user("2026-01-10T05:00:01Z", "go", json!({})), said("2026-01-10T05:00:05Z", "KEY-42 it is")]);
+    h.transcript("S2", &[
+        user("2026-01-10T05:10:01Z", "go on", json!({})),
+        said("2026-01-10T05:10:05Z", "KEY-42 again"),
+        user("2026-01-11T05:00:01Z", "and then", json!({})),
+        said("2026-01-11T05:00:05Z", "KEY-42 once more"),
+        user("2026-01-11T05:19:59Z", "next", json!({"promptId": "q1"})),
+        said("2026-01-11T05:20:05Z", "KEY-42 is not the pick's"),
+    ]);
+    let final_row = format!(r#"{{"day":"2026-01-10","written_at":{},"versions":[]}}"#, ms("2026-01-20T00:00:00Z"));
+    h.put(".monot/stats/daily.jsonl", format!("{final_row}\n"));
+    h.job();
+    let want = "{\"address\":\"app/m1\",\"delivered\":3,\"used\":3,\"sessions_used\":2,\"last_used\":\"2026-01-11\"}\n\
+                {\"address\":\"app/m2\",\"delivered\":1,\"used\":0,\"sessions_used\":0,\"last_used\":null}\n";
+    assert_eq!(uses_text(&h), want);
+    assert!(h.text().starts_with(&final_row), "the final day's row stays: {}", h.text());
+    assert_eq!(fs::read_to_string(h.path(".monot/stats/uses-days.jsonl")).unwrap().lines().count(), 2, "both days are final");
+    fs::remove_file(h.path(".claude/projects/-w-app/S1.jsonl")).unwrap();
+    h.again();
+    h.job();
+    assert_eq!(uses_text(&h), want, "a second run counts nothing twice and keeps the final days' counts");
+}
+
+/// An open day's counts are not kept: the next run counts the day's later lines.
+#[test]
+fn the_uses_file_counts_an_open_days_later_lines() {
+    let h = Home::new("uses-open");
+    let start = now_ms() - 60_000;
+    let line = |start: u64| recall_at(start, "A", 5, json!({"candidates": [{"address": "app/m1"}], "injected": ["app/m1"]}));
+    h.log(&[line(start)]);
+    h.job();
+    assert!(uses_text(&h).contains(r#""delivered":1,"#), "{}", uses_text(&h));
+    h.log(&[line(start + 1000)]);
+    h.again();
+    h.job();
+    assert!(uses_text(&h).contains(r#""delivered":2,"#), "{}", uses_text(&h));
+    assert!(!h.path(".monot/stats/uses-days.jsonl").exists());
+}
+
+/// With `memories`, the `stats` tool and `monot stats --memories` add the most used memories and those delivered 5 or
+/// more times and never used.
+#[test]
+fn the_stats_tool_and_command_show_the_memory_lists_of_the_uses_file() {
+    let h = Home::new("memories");
+    let line = |a: &str, delivered: u64, used: u64, sessions: u64, last: Value| {
+        json!({"address": a, "delivered": delivered, "used": used, "sessions_used": sessions, "last_used": last})
+    };
+    h.append(".monot/uses.jsonl", &[
+        line("app/b", 7, 0, 0, Value::Null),
+        line("app/c", 4, 0, 0, Value::Null),
+        line("app/d", 1, 1, 1, json!("2026-01-08")),
+        line("app/a", 6, 5, 2, json!("2026-01-09")),
+    ]);
+    let args = json!({"from": "2026-01-10", "to": "2026-01-10", "memories": true});
+    let text = h.stats_text(args);
+    let lists = format!(
+        "Most used memories, over every day of {}:\n\
+         app/a used 5 of 6 delivered, in 2 sessions, last used 2026-01-09\n\
+         app/d used 1 of 1 delivered, in 1 sessions, last used 2026-01-08\n\
+         Delivered 5 or more times and never used:\n\
+         app/b used 0 of 7 delivered, in 0 sessions, last used never",
+        h.path(".monot/uses.jsonl").display()
+    );
+    assert!(text.ends_with(&format!("\n{lists}")), "{text}");
+    assert!(!h.stats_text(json!({})).contains("Most used"));
+
+    let empty = Home::new("memories-empty");
+    let text = empty.stats_text(json!({"memories": true}));
+    assert!(text.ends_with(&format!("\n{} has no lines yet; the stats job writes it.", empty.path(".monot/uses.jsonl").display())), "{text}");
+    let many = Home::new("memories-many");
+    let unused: Vec<Value> = (1..=22).map(|i| line(&format!("app/u{i:02}"), 30 - i, 0, 0, Value::Null)).collect();
+    many.append(".monot/uses.jsonl", &unused);
+    let text = many.stats_text(json!({"memories": true}));
+    let tail: Vec<&str> = text.lines().rev().take(2).collect();
+    assert_eq!(tail, ["and 2 more", "app/u20 used 0 of 10 delivered, in 0 sessions, last used never"], "{text}");
+    let cli = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_monot"))
+            .arg("stats")
+            .args(args)
+            .env_clear()
+            .env("HOME", &h.root)
+            .env("MONOT_HOME", h.path(".monot"))
+            .env("TZ", TZ)
+            .output()
+            .unwrap()
+    };
+    let out = cli(&["--memories", "2026-01-10", "2026-01-10"]);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(stdout.ends_with(&format!("\nNo row from 2026-01-10 to 2026-01-10.\n{lists}\n")), "{stdout}");
+    let out = cli(&["2026-01-10", "2026-01-11", "2026-01-12"]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.code() == Some(1) && out.stdout.is_empty() && stderr.starts_with("monot: Usage: monot stats"), "{out:?}");
+    let out = cli(&["--help"]);
+    assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).starts_with("Usage: monot stats"), "{out:?}");
+    let out = cli(&["--memories", "2026-02-30"]);
+    assert!(out.status.code() == Some(1) && String::from_utf8_lossy(&out.stderr).contains("\"2026-02-30\" is not a date"), "{out:?}");
 }
 
 /// Spec tests 4 and 5: the used signal reads the line's identifiers, else the memory file. No transcript, no turn or
