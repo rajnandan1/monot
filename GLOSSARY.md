@@ -139,7 +139,7 @@ A rule that stops Monot for a session or a prompt. It is either a session skip o
 _Avoid_: blacklist, exclusion, filter
 
 **Session skip**:
-A skip rule that turns off every hook for a whole session, such as a headless session, so no hook writes anything, not even a record of the skip. The MCP tools still answer when Claude calls them: `remember` and `forget` change memory files, and each call is logged.
+A skip rule that turns off every hook for a whole session, such as a headless session, so no hook writes anything, not even a record of the skip. The MCP tools still answer when Claude calls them: `remember` and `forget` change memory files, `flag` adds a flag, and each call is logged.
 _Avoid_: disabled session, opt-out
 
 **Prompt skip**:
@@ -221,12 +221,16 @@ The step in extraction that compares each proposed fact with the existing memori
 _Avoid_: merge, consolidation, cleanup
 
 **Reconcile**:
-The part of dedupe that rewrites each other memory of the repo that a new fact makes out of date. It can reach the memories the session received, even when no fact looks like them. A memory whose last change is later than the end of the session's last turn is newer than the fact and wins where they disagree.
+The part of dedupe that rewrites each other memory of the repo that a new fact makes out of date. It can reach the memories the session received, even when no fact looks like them. A memory whose last change is later than the end of the session's last turn is newer than the fact and wins where they disagree. Reconcile also gets each flagged memory of the repo with its flag's note, and can rewrite it from the note whatever its last change.
 _Avoid_: strike (that is a failed extraction run), update, sync
 
 **Replaced copy**:
 The old text of a fact that dedupe or a restore rewrote, kept beside it as `replaced/<stem>.<UTC second>.md`. `monot restore <address>` lists a fact's replaced copies and puts one back; the text it overwrites becomes a replaced copy too. Forget deletes them with the fact.
 _Avoid_: backup, version, history
+
+**Flag**:
+Claude's report, through the `flag` MCP tool, that a memory is wrong or out of date, with a short note on what is true now. A flagged memory is not injected and not picked until its file changes, such as by a rewrite, or 14 days pass. The next extraction run of its repo hands the memory and the note to reconcile. The flag lives in `flags.jsonl` in the home and in the index, so recall reads no new file.
+_Avoid_: report, downvote, strike (that is a failed extraction run)
 
 **Provider**:
 The LLM service that extraction and picks send session text to. Monot has one, the Plan provider: SessionStart writes `provider = "claude-code"` to `extract.toml` when the file is missing, and never replaces a file that exists.
@@ -253,7 +257,7 @@ A line that extraction proposes for a repo's CLAUDE.md, kept in a per-repo file 
 _Avoid_: rule (a rule lives in CLAUDE.md), tip, recommendation
 
 **Own tool call**:
-A call Claude makes to one of Monot's four MCP tools: recall, remember, forget or stats. Extraction and picks never see one, since a memory about using memory is noise and a remembered fact is already stored.
+A call Claude makes to one of Monot's five MCP tools: recall, remember, forget, flag or stats. Extraction and picks never see one, since a memory about using memory is noise and a remembered fact is already stored.
 _Avoid_: self call, meta call, memory tool use
 
 **Secret scan**:
