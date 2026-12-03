@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -7,12 +9,13 @@ use std::process::{Command, Stdio};
 /// UTC+05:30 all year, so a line at 20:00 UTC counts on the next local day.
 const TZ: &str = "Asia/Kolkata";
 
-const FIELDS: [&str; 39] = [
+const FIELDS: [&str; 41] = [
     "day", "written_at", "versions", "sessions", "prompts", "searched", "prompt_skips", "injections",
     "identifier_rule", "echoes", "used_signal", "hook_ms", "index_size", "pick_jobs", "picks", "pick_skips",
     "picks_delivered", "pick_drops", "picks_used", "pick_cost", "pick_ms", "pushes", "right_pushes", "late_pushes",
     "extraction_runs", "facts", "suggestions", "strikes", "failed_sessions", "stops", "extraction_cost",
     "extraction_ms", "redactions", "own_tool_calls", "update_check", "errors", "added_tokens", "cached_input", "models",
+    "hot_delivered", "hot_used",
 ];
 
 /// A made-up user home: `HOME` is `root`, the Monot home is `root/.monot`.
@@ -249,8 +252,8 @@ fn each_local_day_with_log_lines_gets_one_row_of_counts() {
                "strikes": 2,
                "failed_sessions": 1, "stops": 1, "extraction_cost": 0.5, "extraction_ms": 20000, "redactions": 1,
                "own_tool_calls": {"recall": 2, "forget": 1}, "update_check": {"binary_updated": 1, "plugin_updated": 1},
-               "errors": 1, "added_tokens": {"injections": 0, "picks": 0, "pushes": 0},
-               "cached_input": {"read": 0, "total": 0}, "models": {}})
+               "errors": 1, "added_tokens": {"injections": 0, "picks": 0, "pushes": 0, "hot": 0},
+               "cached_input": {"read": 0, "total": 0}, "models": {}, "hot_delivered": 0, "hot_used": {"yes": 0, "judged": 0}})
     );
     assert_eq!(
         without_written_at(rows[0].clone()),
@@ -263,8 +266,8 @@ fn each_local_day_with_log_lines_gets_one_row_of_counts() {
                "extraction_runs": 0, "facts": {"new": 0, "replaced": 0, "reconciled": 0, "skipped": 0, "dropped": 0},
                "suggestions": 0, "strikes": 0, "failed_sessions": 0, "stops": 0, "extraction_cost": 0.0,
                "extraction_ms": 0, "redactions": 0, "own_tool_calls": {}, "update_check": {}, "errors": 0,
-               "added_tokens": {"injections": 0, "picks": 0, "pushes": 0}, "cached_input": {"read": 0, "total": 0},
-               "models": {}}),
+               "added_tokens": {"injections": 0, "picks": 0, "pushes": 0, "hot": 0}, "cached_input": {"read": 0, "total": 0},
+               "models": {}, "hot_delivered": 0, "hot_used": {"yes": 0, "judged": 0}}),
         "a day before any update line has no version"
     );
     assert_eq!(rows[2]["versions"], json!(["0.9.0"]), "a day with no update line takes the last version before it");
@@ -302,9 +305,10 @@ fn a_days_added_tokens_are_its_lines_characters_over_4() {
         at("2026-01-10T05:00:01Z", json!({"event": "deliver", "session": "S1", "prompt_id": "q", "ms": 1, "memory": "app/m", "chars": 80})),
         at("2026-01-10T05:00:02Z", json!({"event": "pushed", "session": "S1", "how": "settle", "branch": "b", "aliases": [], "chars": 7})),
         at("2026-01-10T05:00:03Z", json!({"event": "pushed", "session": "S1", "how": "settle", "branch": "b", "aliases": []})),
+        at("2026-01-10T05:00:04Z", json!({"event": "hot", "session": "S1", "memory": "app/h", "chars": 41})),
     ]);
     h.job();
-    assert_eq!(h.row("2026-01-10")["added_tokens"], json!({"injections": 101, "picks": 20, "pushes": 1}));
+    assert_eq!(h.row("2026-01-10")["added_tokens"], json!({"injections": 101, "picks": 20, "pushes": 1, "hot": 10}));
 }
 
 /// The cached input share and the split by model read the turns that started on the day, in the sessions with a line
@@ -897,6 +901,7 @@ fn a_hot_line_counts_in_no_column_of_the_row() {
     h.job();
     let row = h.row("2026-01-10");
     assert_eq!((&row["sessions"], &row["injections"], &row["picks_delivered"]), (&json!(1), &json!(1), &json!(0)), "{row}");
+    assert_eq!((&row["hot_delivered"], &row["hot_used"]), (&json!(1), &json!({"yes": 0, "judged": 0})), "no transcript, so not judged: {row}");
     let db = rusqlite::Connection::open(h.path(".monot/index.db")).unwrap();
     let loaded: i64 = db.query_row("SELECT delivered FROM uses WHERE address = 'app/m1'", [], |r| r.get(0)).unwrap();
     assert_eq!(loaded, 1, "the job loads the uses file into the index");

@@ -215,7 +215,7 @@ The per-context-window record of which memories were already injected or added b
 _Avoid_: seen-set, cache
 
 **Hot cache**:
-Up to 3 memories that the session start hook adds to Claude's context on startup, clear and compact, before any prompt: the memories of the session's scopes that the used signal said yes to in 3 or more sessions, the most sessions first, then the latest yes, in a budget of 1,500 characters. It skips what recall would drop, never holds a handoff record, and puts each memory in the session ledger. Its `hot` log line is neither an injection nor a pick, so the uses file never counts it. `hot = false` in `extract.toml` turns it off.
+Up to 3 memories that the session start hook adds to Claude's context on startup, clear and compact, before any prompt: the memories of the session's scopes that the used signal said yes to in 3 or more sessions, the most sessions first, then the latest yes, in a budget of 1,500 characters. It skips what recall would drop, never holds a handoff record, and puts each memory in the session ledger. Its `hot` log line is neither an injection nor a pick, so the uses file never counts it. Daily stats count it apart: `hot_delivered`, `hot_used` (the used signal over the answered turns of its context window, from the hot line to the next compaction) and the `hot` part of the added tokens. `hot = false` in `extract.toml` turns it off.
 _Avoid_: L0, tier, hot path (that is the prompt path), pinned memories, preload
 
 **Demotion**:
@@ -379,7 +379,7 @@ One row of counts per day that the binary keeps in the home, so Claude can say h
 _Avoid_: metrics, telemetry, analytics, dashboard
 
 **Added tokens**:
-An estimate of the tokens that the gate's injections, the delivered picks and the handoff record pushes of a day added to context windows: their characters divided by 4. The log records the characters from 0.17.0 on, so an older line counts 0.
+An estimate of the tokens that the gate's injections, the delivered picks, the handoff record pushes and the hot cache of a day added to context windows, each counted apart: their characters divided by 4. The log records the characters from 0.17.0 on, so an older line counts 0.
 _Avoid_: token cost, context size
 
 **Cached input share**:

@@ -1459,6 +1459,10 @@ def daily(orhome):
             recalls[e.get("session")].append(e)
         days[datetime.fromtimestamp(e["at"] / 1000).date().isoformat()][e.get("event")].append(e)
     picks = {(e.get("prompt_id"), e.get("memory")): e for e in events if e.get("event") == "pick"}
+    cleared = defaultdict(list)
+    for e in events:
+        if e.get("event") == "ledger_cleared":
+            cleared[e.get("session")].append(e["at"])
 
     def signal(s, t, idents, address):
         """The used signal of one memory given in turn t, or None when it is not judged."""
@@ -1521,6 +1525,16 @@ def daily(orhome):
             push["turn"] = s["turns"].index(t)
             late["judged"] += 1
             late["late"] += is_late(s, push)
+        hot = Counter()
+        for e in by["hot"]:
+            s = by_sid.get(e.get("session"))
+            end = min((c for c in cleared[e.get("session")] if c > e["at"]), default=None)
+            start_ms = lambda t: t["start"].timestamp() * 1000
+            turns = [t for t in (s["turns"] if s else []) if t["groups"] and e["at"] < start_ms(t) and (end is None or start_ms(t) < end)]
+            hot_verdicts = [signal(s, t, e.get("identifiers"), e.get("memory") or "") for t in turns]
+            if hot_verdicts and hot_verdicts[0] is not None:
+                hot["judged"] += 1
+                hot["yes"] += any(hot_verdicts)
         hooks = [e["ended_at"] - e["started_at"] for e in rec if "started_at" in e and "ended_at" in e]
         print(json.dumps(dict(
             day=day, versions=versions, sessions=len({e["session"] for lines in by.values() for e in lines if e.get("session") and e.get("event") != "hot"}),
@@ -1546,10 +1560,11 @@ def daily(orhome):
             redactions=len(by["redacted"]), own_tool_calls=count(e.get("tool") for e in by["mcp"]),
             update_check=count("%s_%s" % (e.get("step"), e.get("result")) for e in by["update"]), errors=len(by["error"]),
             added_tokens=dict(injections=total(rec, "chars") // 4, picks=total(by["deliver"], "chars") // 4,
-                              pushes=total(by["pushed"], "chars") // 4),
+                              pushes=total(by["pushed"], "chars") // 4, hot=total(by["hot"], "chars") // 4),
             cached_input=dict(read=cached["read"], total=cached["total"]),
             models={m: dict(sessions=len(c["sessions"]), injections=c["injections"],
-                            used_signal=dict(yes=c["used"]["yes"], judged=c["used"]["judged"])) for m, c in sorted(models.items())}),
+                            used_signal=dict(yes=c["used"]["yes"], judged=c["used"]["judged"])) for m, c in sorted(models.items())},
+            hot_delivered=len(by["hot"]), hot_used=dict(yes=hot["yes"], judged=hot["judged"])),
             separators=(",", ":")))
 
 

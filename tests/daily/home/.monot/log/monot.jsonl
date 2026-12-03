@@ -67,3 +67,6 @@
 {"event": "error", "cmd": "mcp", "error": "broken pipe", "at": 1767852000000}
 {"event": "retired", "address": "github.com/acme/app/handoffs/feat--old", "at": 1767852060000}
 {"event": "hot", "session": "hot-only", "memory": "builtin/-w-app/export-rows", "chars": 120, "at": 1767587460000}
+{"event": "ledger_cleared", "session": "gate", "at": 1767587500000}
+{"event": "hot", "session": "gate", "memory": "builtin/-w-app/export-rows", "chars": 400, "identifiers": ["src/export.py"], "at": 1767587399000}
+{"event": "hot", "session": "gate", "memory": "global/release-notes", "chars": 200, "identifiers": ["release branch notes"], "at": 1767587399001}

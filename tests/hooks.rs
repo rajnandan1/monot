@@ -1496,8 +1496,8 @@ fn the_stats_tool_prints_the_ranges_rows_and_their_totals() {
     let file: Vec<String> = [
         stats_row("2026-01-08", 1_767_900_000_000, json!({})),
         older,
-        stats_row("2026-01-10", 1_768_100_000_000, json!({"added_tokens": {"injections": 100, "picks": 50, "pushes": 300},
-            "cached_input": {"read": 900, "total": 1000},
+        stats_row("2026-01-10", 1_768_100_000_000, json!({"added_tokens": {"injections": 100, "picks": 50, "pushes": 300, "hot": 120},
+            "cached_input": {"read": 900, "total": 1000}, "hot_delivered": 3, "hot_used": {"yes": 1, "judged": 2},
             "models": {"claude-x": {"sessions": 1, "injections": 2, "used_signal": {"yes": 1, "judged": 2}}}})),
         stats_row("2026-01-11", 1_768_521_600_000, json!({})),
     ]
@@ -1516,6 +1516,7 @@ fn the_stats_tool_prints_the_ranges_rows_and_their_totals() {
          total - - 22 7 3/7 3 - 4 3/4 1/4 7 10 1 - 1 2.14 - 1\n\
          Extraction cost per used memory: 0.46 USD (1.83 USD of extraction over 4 used-signal yes: 3 injections, 1 picks).\n\
          Added tokens, estimated as characters / 4: injections 100, picks 50, pushes 300. Cached input share: 900/1000 tokens (90%).\n\
+         Hot cache: 3 memories delivered, 120 added tokens, used signal 1/2.\n\
          By model, sessions counted once a day: claude-x: sessions 3, injections 3, used_signal 2/3; claude-y: sessions 1, \
          injections 3, used_signal 0/2.",
         rows.display()
@@ -1585,7 +1586,7 @@ fn the_stats_tool_waits_for_the_lock_then_recomputes_the_open_days() {
     assert!(waited >= Duration::from_millis(900) && waited < Duration::from_secs(10), "{waited:?}");
     let lines: Vec<&str> = text.lines().collect();
     assert!(!err && !lines[0].contains("lock"), "{text}");
-    assert_eq!(lines.len(), 8, "6 days back is in the range, 7 days back is not, then 3 summary lines: {text}");
+    assert_eq!(lines.len(), 9, "6 days back is in the range, 7 days back is not, then 4 summary lines: {text}");
     assert_eq!((prompts(lines[3]), prompts(lines[4])), ("2", "3"), "{text}");
     m.close();
 }

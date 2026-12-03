@@ -202,7 +202,8 @@ fn hot(repo: Option<&git::Repo>, sid: &str, s: &mut Value) -> Result<Option<Stri
     }
     for (c, line) in &lines {
         see(s, &c.address);
-        log(json!({"event": "hot", "session": sid, "memory": c.address, "chars": line.chars().count()}));
+        log(json!({"event": "hot", "session": sid, "memory": c.address, "chars": line.chars().count(),
+                   "identifiers": index::identifiers(c, line)}));
     }
     let block: Vec<&str> = lines.iter().map(|(_, l)| l.as_str()).collect();
     Ok(Some(format!("{}\n{}", index::HOT_FRAME, block.join("\n"))))
