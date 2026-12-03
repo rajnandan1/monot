@@ -6,6 +6,8 @@ Every arm answers the same questions in the same order, one fresh `claude -p` se
   a  no memory: a fresh home per question, and no feedback from the question before;
   b  the Baseline: one home for the run, so Claude Code's built-in memory carries from question to question;
   c  the Baseline plus Monot: recall and a pick on every prompt, capture after every turn, extraction after every question.
+`run --plugin` is arms b and c as a live session has them: Claude runs the SQL through the `query` tool of
+clbench_sql.py, one question is one prompt, and in arm c Claude Code fires Monot's hooks from a copy of plugin/.
 The answering agent runs through the user's own `claude` login. Data and runs live under ~/.monot/eval/clbench/.
 Nothing from the benchmark is committed: the prompts and the questions are read from the pinned clone at run time.
 
@@ -15,6 +17,7 @@ Nothing from the benchmark is committed: the prompts and the questions are read 
   python3 clbench.py report RUN_DIR...             the table per arm
 
 CL-Bench's prompt asks the agent to keep memory notes; `run --no-memory-instruction` leaves that request out.
+`run --plugin` takes the `monot` on PATH and no memory instruction.
 `run --no-picks` turns picks off in arm c; `run --full-system-prompt` keeps the per-machine sections in the system prompt.
 """
 import argparse
@@ -26,11 +29,13 @@ import json
 import os
 import random
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
 import time
 import uuid
+from collections import Counter
 from datetime import datetime, timezone
 
 from harness import BINARY, EVAL, PICK_WAIT, pick_home, plan_env, read, slug
@@ -54,6 +59,16 @@ SEED, PRE, POST, BUDGET = 42, 20, 20, 15  # variants/schema_drift.json at PIN
 ROWS, SQL_SECONDS = 50, 10  # MAX_QUERY_RESULT_ROWS and SQL_QUERY_TIMEOUT_SECONDS in task.py
 CALL_SECONDS = 300  # CL-Bench's Claude system gives one claude call 300 s
 MAX_TURNS = 40
+PLUGIN_CALL_SECONDS = 600  # with --plugin one call holds all of a question's queries
+ENTRY_WAIT = 60  # for the queue entry that the detached capture job writes
+PLUGIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "plugin")
+SQL_SERVER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "clbench_sql.py")
+ENTRYPOINT = "CLAUDE_CODE_ENTRYPOINT=cli"  # Monot skips sdk-cli, which `claude -p` sets
+# Replaces QUESTION_TEMPLATE from "Actions:" to its end, and the JSON schema after it.
+TOOL_PROTOCOL = ('Run SQL with the `query` tool (budget: {budget} queries). Then reply with only '
+                 '{{"action": "ANSWER", "content": "<answer>"}}\n'
+                 'where <answer> is the exact value that answers the question, such as a number or a short name, '
+                 'not a description of how to get it.')
 MODEL, EFFORT = "claude-sonnet-5-5", "low"
 TOOLS = "Read,Write,Edit"  # what built-in memory needs; no Bash, Glob or Grep that could find the database on disk
 PRICE_IN, PRICE_OUT = 2.0, 10.0  # $ per million tokens, Sonnet 5.5 list: prices Monot's calls, which log cost 0.0
@@ -169,6 +184,15 @@ def table(columns, rows):
             widths[i] = max(widths[i], len(v))
     lines = [" | ".join(c.ljust(w) for c, w in zip(columns, widths)), "-+-".join("-" * w for w in widths)]
     return "\n".join(lines + [" | ".join(v.ljust(w) for v, w in zip(row, widths)) for row in cells])
+
+
+def calls_in(count):
+    """The query calls one session made: the lines of its count file."""
+    try:
+        with open(count) as fh:
+            return sum(1 for _ in fh)
+    except FileNotFoundError:
+        return 0
 
 
 def run_sql(conn, sql):
@@ -447,6 +471,9 @@ class Arm:
         if not os.path.exists(self.transcript(sid)):
             return dict(extract="no transcript")
         self.hook(["extract"], dict(hook_event_name="SessionEnd", reason="other"), sid)
+        return self.drain(sid)
+
+    def drain(self, sid):
         path, size = os.path.join(self.mhome, "extract", sid + ".json"), os.path.getsize(self.transcript(sid))
         end, stops = time.monotonic() + EXTRACT_WAIT, 0
         while time.monotonic() < end:
@@ -467,19 +494,25 @@ class Arm:
             time.sleep(2)
         return dict(extract="not done in %d s" % EXTRACT_WAIT)
 
-    def claude(self, text, sid, first):
+    timeout = CALL_SECONDS
+
+    def argv(self, sid):
         args = ["claude", "-p", "--output-format", "json", "--model", MODEL, "--effort", EFFORT,
                 "--permission-mode", "bypassPermissions", "--tools", TOOLS, "--strict-mcp-config"]
         if not self.full_system_prompt:
             args.append("--exclude-dynamic-system-prompt-sections")
         if self.mhome:
             args += ["--settings", self.settings, "--mcp-config", self.mcp]
+        return args
+
+    def claude(self, text, sid, first):
+        args = self.argv(sid)
         r = None
         for attempt in (0, 1):
             resume = not first or (attempt and os.path.exists(self.transcript(sid)))
             try:
                 p = subprocess.run(args + (["--resume", sid] if resume else ["--session-id", sid]) + ["--", text],
-                                   cwd=self.folder, env=self.env, capture_output=True, text=True, timeout=CALL_SECONDS)
+                                   cwd=self.folder, env=self.env, capture_output=True, text=True, timeout=self.timeout)
             except subprocess.TimeoutExpired:
                 return dict(timed_out=True, result="", total_cost_usd=0.0)
             try:
@@ -493,6 +526,143 @@ class Arm:
             # resumes at this question.
             sys.exit("claude failed twice, run stopped: %s" % (r.get("result") or r.get("error") or "exit %d" % p.returncode)[:300])
         return r
+
+
+def plugin_copy(src, dst):
+    """A copy of the plugin whose hooks differ in one thing: each `monot` runs with CLAUDE_CODE_ENTRYPOINT=cli."""
+    shutil.copytree(src, dst, dirs_exist_ok=True)
+    path = os.path.join(dst, "hooks", "hooks.json")
+    with open(os.path.join(src, "hooks", "hooks.json")) as fh:
+        config = json.load(fh)
+    for hook in (h for groups in config["hooks"].values() for g in groups for h in g["hooks"]):
+        if "args" in hook:
+            hook["command"], hook["args"] = "env", [ENTRYPOINT, hook["command"]] + hook["args"]
+        else:
+            # SessionStart is a shell line; a prefix on the whole line would reach only its first command.
+            if hook["command"].count("exec monot ") != 1:
+                sys.exit("hooks.json: no single `exec monot` in a shell hook")
+            hook["command"] = hook["command"].replace("exec monot ", "exec env %s monot " % ENTRYPOINT)
+    with open(path, "w") as fh:
+        json.dump(config, fh, indent=2)
+    return dst
+
+
+class PluginArm(Arm):
+    """Arms b and c as live sessions: SQL through a tool, and in arm c Claude Code runs Monot as a plugin."""
+
+    timeout = PLUGIN_CALL_SECONDS
+
+    def __init__(self, arm, out, binary, result_template, picks=True):
+        super().__init__(arm, out, binary, picks=picks, full_system_prompt=True)
+        self.result_template, self.db_path = result_template, None
+        self.plugin = plugin_copy(PLUGIN, os.path.join(out, "plugin")) if self.mhome else None
+        os.makedirs(os.path.join(out, "queries"), exist_ok=True)
+
+    def new_home(self, name):
+        super().new_home(name)
+        # MONOT_UPDATE=0: a release binary would otherwise replace itself on PATH from a scratch home.
+        self.env.update(PATH=os.path.dirname(self.binary) + ":" + self.env["PATH"], MONOT_UPDATE="0")
+        if self.mhome:
+            self.env.update(MONOT_HOME=self.mhome, MONOT_POLL="0")
+            self.menv.update(PATH=self.env["PATH"], MONOT_UPDATE="0")
+
+    def count(self, sid):
+        return os.path.join(self.out, "queries", sid)
+
+    def argv(self, sid):
+        servers = {"sql": {"command": sys.executable, "args": [SQL_SERVER], "env": {
+            "CLBENCH_DB": self.db_path, "CLBENCH_COUNT": self.count(sid), "CLBENCH_RESULT": self.result_template}}}
+        args = ["claude", "-p", "--output-format", "json", "--model", MODEL, "--effort", EFFORT,
+                "--permission-mode", "bypassPermissions", "--tools", TOOLS, "--strict-mcp-config"]
+        if self.mhome:
+            # --strict-mcp-config drops a plugin's own MCP server, so it is named here.
+            servers["plugin_monot_monot"] = {"command": self.binary, "args": ["mcp"],
+                                             "env": {"MONOT_HOME": self.mhome}}
+            args += ["--plugin-dir", self.plugin]
+        return args + ["--mcp-config", json.dumps({"mcpServers": servers})]
+
+    def end(self, sid):
+        """Claude Code has fired Stop and SessionEnd by now; only the extraction is left to the harness."""
+        if not self.mhome:
+            return {}
+        if not os.path.exists(self.transcript(sid)):
+            return dict(extract="no transcript")
+        path = os.path.join(self.mhome, "extract", sid + ".json")
+        end = time.monotonic() + ENTRY_WAIT
+        while not os.path.exists(path):
+            if time.monotonic() > end:
+                return dict(extract="no queue entry")
+            time.sleep(0.2)
+        with open(path) as fh:
+            ended = json.load(fh)["ended"]
+        if not ended:
+            # SessionEnd ran before the capture job queued the session, so it marked nothing.
+            self.hook(["extract"], dict(hook_event_name="SessionEnd", reason="other"), sid)
+        return dict(self.drain(sid), end_by_harness=not ended)
+
+
+def tool_prompt(t, question, num, total, feedback, notice=None):
+    head, mark, _ = t["QUESTION_TEMPLATE"].partition("Actions:\n")
+    if not mark:
+        sys.exit("the question template has no `Actions:` line")
+    t = dict(t, QUESTION_TEMPLATE=head + TOOL_PROTOCOL, SCHEMA="")
+    t.pop("MEMORY", None)
+    return prompt(t, question, num, total, 0, feedback, None, notice).rstrip("\n")
+
+
+def repair(reply, text):
+    return "\n".join(["Your previous response did not match the required benchmark schema.",
+                      "Validation error: no JSON object with string action and content",
+                      "Previous response:", reply,
+                      "Return ONLY a corrected JSON object for the same task.", "Original prompt:", text])
+
+
+def monot_counts(lines, sid):
+    """What Monot's log says about one session."""
+    mine = [e for e in lines if e.get("session") == sid]
+    of = lambda event: [e for e in mine if e.get("event") == event]
+    return dict(gate_injections=sum(len(e.get("injected") or []) for e in of("recall")),
+                picks_chosen=sum(1 for e in of("pick") if e.get("memory")),
+                picks_delivered=len(of("deliver")),
+                picks_dropped=dict(Counter(e["reason"] for e in of("pick_drop"))),
+                pick_skips=dict(Counter(e["skip"] for e in of("pick") if e.get("skip"))),
+                monot_mcp_calls=len(of("mcp")))
+
+
+def ask_tool(arm, t, q, num, total, feedback, notice, calls):
+    """One question as one session and one prompt, with one repair prompt on `--resume`. Returns the question row."""
+    sid, started, cost, turns, longest = str(uuid.uuid4()), time.monotonic(), 0.0, 0, 0.0
+    sent, found, r = [tool_prompt(t, q["question"], num, total, feedback, notice)], None, None
+    for k, text in enumerate(sent):
+        at = time.monotonic()
+        r = arm.claude(text, sid, k == 0)
+        seconds = round(time.monotonic() - at, 1)
+        turns, longest = turns + 1, max(longest, seconds)
+        cost += r.get("total_cost_usd") or 0.0
+        calls.write(json.dumps(dict(session=sid, question_id=q["question_id"], turn=turns, prompt_chars=len(text),
+                                    reply=(r.get("result") or "")[:2000], cost=r.get("total_cost_usd"),
+                                    seconds=seconds, usage=r.get("usage"), error=r.get("error"),
+                                    timed_out=r.get("timed_out"))) + "\n")
+        calls.flush()
+        if r.get("timed_out"):
+            break
+        found = parse_action(r.get("result"))
+        found = found if found and found[0].strip().upper() == "ANSWER" else None
+        if found:
+            break
+        if k == 0:
+            sent.append(repair(r.get("result") or "", text))
+    used = calls_in(arm.count(sid))
+    h = dict(question_id=q["question_id"], question_num=num, session=sid,
+             submitted_answer=found[1] if found else "", timed_out=not found,
+             unparsed=not found and not r.get("timed_out"), budget_exceeded=used > BUDGET)
+    h.update(correct=bool(found) and used <= BUDGET and evaluate(found[1], q), num_queries=min(used, BUDGET + 1),
+             query_tool_calls=used, turns=turns, cost_usd=round(cost, 6), call_s=longest)
+    h.update(arm.end(sid))
+    h["wall_s"] = round(time.monotonic() - started, 1)
+    if arm.mhome:
+        h.update(monot_counts(read(arm.log), sid))
+    return h
 
 
 def wait_pick(log, sid, pid):
@@ -537,11 +707,7 @@ def ask(arm, t, q, num, total, feedback, notice, calls):
                 break
             found = parse_action(r.get("result"))
             if not found and k == 0:
-                sent.append("\n".join(["Your previous response did not match the required benchmark schema.",
-                                       "Validation error: no JSON object with string action and content",
-                                       "Previous response:", r.get("result") or "",
-                                       "Return ONLY a corrected JSON object for the same task.", "Original prompt:",
-                                       text]))
+                sent.append(repair(r.get("result") or "", text))
         if r.get("timed_out") or not found or turns >= MAX_TURNS:
             h.update(timed_out=True, unparsed=not r.get("timed_out"))
             break
@@ -571,21 +737,30 @@ def run(args):
     MODEL = args.model
     verify()
     t = templates()
-    if args.no_memory_instruction:
+    if args.plugin and args.arm == "a":
+        sys.exit("--plugin runs arms b and c only")
+    if args.no_memory_instruction or args.plugin:
         del t["MEMORY"]
     pre, post = questions()
     sequence = order(pre, post, args.run)[:args.questions]
     out = args.out or os.path.join(RUNS, "%s-run%d-%s" % (now(), args.run, args.arm))
     os.makedirs(out, exist_ok=True)
     binary = os.path.abspath(args.binary)
-    arm = Arm(args.arm, out, binary, picks=not args.no_picks, full_system_prompt=args.full_system_prompt)
+    if args.plugin:
+        # The hooks run `monot` by name, so the harness takes the same one.
+        binary = shutil.which("monot") or sys.exit("--plugin needs monot on PATH")
+        arm = PluginArm(args.arm, out, binary, t["QUERY_RESULT_TEMPLATE"], picks=not args.no_picks)
+    else:
+        arm = Arm(args.arm, out, binary, picks=not args.no_picks, full_system_prompt=args.full_system_prompt)
     arm.new_home("home")
     rows_path = os.path.join(out, "questions.jsonl")
     done = read(rows_path) if os.path.exists(rows_path) else []
     meta = dict(arm=args.arm, run=args.run, questions=len(sequence), model=MODEL, effort=EFFORT, pin=PIN,
                 claude=subprocess.run(["claude", "--version"], capture_output=True, text=True).stdout.strip(),
-                binary=binary, max_usd=args.max_usd, memory_instruction=not args.no_memory_instruction,
-                no_picks=args.no_picks, full_system_prompt=args.full_system_prompt)
+                binary=binary, max_usd=args.max_usd, memory_instruction="MEMORY" in t,
+                no_picks=args.no_picks, full_system_prompt=args.full_system_prompt or args.plugin, plugin=args.plugin,
+                monot=subprocess.run([binary, "version"], capture_output=True, text=True).stdout.strip()
+                if os.path.exists(binary) else "")
     with open(os.path.join(out, "meta.json"), "w") as fh:
         json.dump(meta, fh, indent=2)
     feedback = None
@@ -600,9 +775,14 @@ def run(args):
                 break
             if args.arm == "a":
                 arm.new_home("home-q%02d" % (i + 1))
-            arm.db = connect("products.db" if i < PRE else "products_drifted.db")
+            name = "products.db" if i < PRE else "products_drifted.db"
+            if args.plugin:
+                arm.db_path = data_path(name)
+            else:
+                arm.db = connect(name)
             notice = t["NOTICE"] if i == PRE else None
-            h = ask(arm, t, q, i + 1, len(order(pre, post, args.run)), feedback, notice, calls)
+            one = ask_tool if args.plugin else ask
+            h = one(arm, t, q, i + 1, len(order(pre, post, args.run)), feedback, notice, calls)
             rows.write(json.dumps(h) + "\n")
             rows.flush()
             done.append(h)
@@ -647,6 +827,8 @@ def summary(out):
                  picks=len(picks), picks_with_memory=sum(1 for e in picks if e.get("memory")),
                  pick_skips={k: sum(1 for e in picks if e.get("skip") == k) for k in {e.get("skip") for e in picks} if k},
                  delivered=sum(1 for e in lines if e.get("event") == "deliver"),
+                 pick_drops=dict(Counter(e["reason"] for e in lines if e.get("event") == "pick_drop")),
+                 mcp_calls=sum(1 for e in lines if e.get("event") == "mcp"),
                  extract_runs=len(runs), strikes=sum(1 for e in lines if e.get("event") == "extract" and "strike" in e),
                  rot_drops=sum((e.get("dropped") or {}).get("rot", 0) for e in recalls),
                  facts=facts(os.path.join(out, "monot")))
@@ -687,6 +869,8 @@ def main(argv=None):
     r.add_argument("--no-picks", action="store_true", help="arm c with pick = false: only gate injections reach Claude")
     r.add_argument("--full-system-prompt", action="store_true",
                    help="leave --exclude-dynamic-system-prompt-sections out of the claude call")
+    r.add_argument("--plugin", action="store_true",
+                   help="SQL as a tool, and Monot in arm c as a plugin whose hooks Claude Code fires")
     rep = sub.add_parser("report")
     rep.add_argument("dirs", nargs="+")
     a = p.parse_args(argv)
