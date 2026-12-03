@@ -3045,6 +3045,8 @@ fn the_first_tool_call_after_a_pick_delivers_it() {
     assert_eq!(lines.len(), 1);
     assert_eq!((&lines[0]["session"], &lines[0]["prompt_id"], &lines[0]["memory"]), (&json!("S"), &json!("p1"), &json!(address)));
     assert!(lines[0]["ms"].is_u64() && lines[0]["at"].is_u64(), "{}", lines[0]);
+    let given = serde_json::from_str::<Value>(out.trim()).unwrap()["hookSpecificOutput"]["additionalContext"].clone();
+    assert_eq!(lines[0]["chars"], given.as_str().unwrap().chars().count(), "the characters the pick added");
     assert!(!pick_file(&w, "S", "p1.json").exists() && !pick_file(&w, "S", "p1.taken").exists());
 
     assert_eq!(w.hook(&["deliver"], "S", json!({"prompt_id": "p1", "tool_name": "Read"})), "", "a later tool call finds nothing");
@@ -3170,9 +3172,10 @@ fn the_log_keeps_the_identifiers_given_to_claude_and_the_pushed_records_branch_a
     start(&w, "E");
     turn(&w, "E", "Build ABC-12 in the docs", "Started.");
     start(&w, "A");
-    assert!(w.pushed("A", "where is ABC-12 now?").is_some());
+    let record = w.pushed("A", "where is ABC-12 now?").expect("the record is pushed");
     let pushed = log_of(&w, "pushed");
     assert_eq!((&pushed[0]["branch"], &pushed[0]["aliases"]), (&json!("feat/x"), &json!(["ABC-12"])), "{pushed:?}");
+    assert_eq!(pushed[0]["chars"], record.chars().count(), "the characters the push added: {record}");
 
     let repo = w.home.join(".monot/repos/github.com/someone/app");
     w.fillers(&repo);
@@ -3185,6 +3188,8 @@ fn the_log_keeps_the_identifiers_given_to_claude_and_the_pushed_records_branch_a
         json!({"github.com/someone/app/export-null-rows": ["ABC-12", "src/export.py", "#345"]}),
         "the line's identifiers after its address: {recall}"
     );
+    let block = &ctx[ctx.find("Recalled memories").expect("the gate's block")..];
+    assert_eq!(recall["chars"], block.chars().count(), "the characters the gate's lines added: {ctx}");
 
     let w = World::new("log-fields-pick");
     w.branch("feat/x");

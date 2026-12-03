@@ -379,9 +379,27 @@ fn the_uses_file_counts_each_memorys_deliveries_and_used_signal_over_the_whole_l
                 {\"address\":\"app/m2\",\"delivered\":1,\"used\":0,\"sessions_used\":0,\"last_used\":null}\n";
     assert_eq!(uses_text(&h), want);
     assert!(h.text().starts_with(&final_row), "the final day's row stays: {}", h.text());
+    assert_eq!(fs::read_to_string(h.path(".monot/stats/uses-days.jsonl")).unwrap().lines().count(), 2, "both days are final");
+    fs::remove_file(h.path(".claude/projects/-w-app/S1.jsonl")).unwrap();
     h.again();
     h.job();
-    assert_eq!(uses_text(&h), want, "a second run counts nothing twice");
+    assert_eq!(uses_text(&h), want, "a second run counts nothing twice and keeps the final days' counts");
+}
+
+/// An open day's counts are not kept: the next run counts the day's later lines.
+#[test]
+fn the_uses_file_counts_an_open_days_later_lines() {
+    let h = Home::new("uses-open");
+    let start = now_ms() - 60_000;
+    let line = |start: u64| recall_at(start, "A", 5, json!({"candidates": [{"address": "app/m1"}], "injected": ["app/m1"]}));
+    h.log(&[line(start)]);
+    h.job();
+    assert!(uses_text(&h).contains(r#""delivered":1,"#), "{}", uses_text(&h));
+    h.log(&[line(start + 1000)]);
+    h.again();
+    h.job();
+    assert!(uses_text(&h).contains(r#""delivered":2,"#), "{}", uses_text(&h));
+    assert!(!h.path(".monot/stats/uses-days.jsonl").exists());
 }
 
 /// With `memories`, the `stats` tool and `monot stats --memories` add the most used memories and those delivered 5 or
@@ -410,6 +428,16 @@ fn the_stats_tool_and_command_show_the_memory_lists_of_the_uses_file() {
     );
     assert!(text.ends_with(&format!("\n{lists}")), "{text}");
     assert!(!h.stats_text(json!({})).contains("Most used"));
+
+    let empty = Home::new("memories-empty");
+    let text = empty.stats_text(json!({"memories": true}));
+    assert!(text.ends_with(&format!("\n{} has no lines yet; the stats job writes it.", empty.path(".monot/uses.jsonl").display())), "{text}");
+    let many = Home::new("memories-many");
+    let unused: Vec<Value> = (1..=22).map(|i| line(&format!("app/u{i:02}"), 30 - i, 0, 0, Value::Null)).collect();
+    many.append(".monot/uses.jsonl", &unused);
+    let text = many.stats_text(json!({"memories": true}));
+    let tail: Vec<&str> = text.lines().rev().take(2).collect();
+    assert_eq!(tail, ["and 2 more", "app/u20 used 0 of 10 delivered, in 0 sessions, last used never"], "{text}");
     let cli = |args: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_monot"))
             .arg("stats")
@@ -427,6 +455,8 @@ fn the_stats_tool_and_command_show_the_memory_lists_of_the_uses_file() {
     let out = cli(&["2026-01-10", "2026-01-11", "2026-01-12"]);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.code() == Some(1) && out.stdout.is_empty() && stderr.starts_with("monot: Usage: monot stats"), "{out:?}");
+    let out = cli(&["--help"]);
+    assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).starts_with("Usage: monot stats"), "{out:?}");
     let out = cli(&["--memories", "2026-02-30"]);
     assert!(out.status.code() == Some(1) && String::from_utf8_lossy(&out.stderr).contains("\"2026-02-30\" is not a date"), "{out:?}");
 }

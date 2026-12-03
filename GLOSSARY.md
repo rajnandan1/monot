@@ -379,7 +379,7 @@ The extraction cost of the days shown, divided by their used-signal yes, of inje
 _Avoid_: cost per hit, ROI
 
 **Uses file**:
-`uses.jsonl` in the home: one line per memory with `delivered` (the gate's injections and the delivered picks), `used` (the used signal's yes), `sessions_used` (the sessions with a yes) and `last_used` (the local day of the last yes, or null). The stats job rewrites it whole from the whole log on each run. A push or any other kind of log line counts nothing. It only counts: recall ranking and the gate never read it.
+`uses.jsonl` in the home: one line per memory with `delivered` (the gate's injections and the delivered picks), `used` (the used signal's yes), `sessions_used` (the sessions with a yes) and `last_used` (the local day of the last yes, or null). The stats job rewrites it whole from the whole log on each run. A day that ended more than 72 hours ago keeps its counts in `stats/uses-days.jsonl`, so a run reads only the transcripts of the later days; the first run counts every day the log holds. A push or any other kind of log line counts nothing. It only counts: recall ranking and the gate never read it.
 _Avoid_: usage table, hit counts, use counts
 
 ### Updating

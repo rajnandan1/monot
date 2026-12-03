@@ -167,9 +167,22 @@ pub fn job() -> crate::Result<()> {
 }
 
 fn attempt() -> crate::Result<()> {
-    let Some(_lock) = lock()? else {
-        return Ok(());
+    let (lines, files) = {
+        let Some(_lock) = lock()? else {
+            return Ok(());
+        };
+        let Some(read) = recompute_due()? else {
+            return Ok(());
+        };
+        read
     };
+    write_uses(&lines, &files)
+}
+
+type Read = (Vec<(String, Value)>, HashMap<String, PathBuf>);
+
+/// The rows, once in 24 hours; the caller holds `lock()`.
+fn recompute_due() -> crate::Result<Option<Read>> {
     let path = dir().join("state.json");
     let mut state: State = fs::read_to_string(&path)
         .ok()
@@ -177,21 +190,21 @@ fn attempt() -> crate::Result<()> {
         .unwrap_or_default();
     let now = crate::now_secs();
     if now.abs_diff(state.attempted_at) < DAY_SECS {
-        return Ok(());
+        return Ok(None);
     }
     state.attempted_at = now;
     crate::write_atomic(&path, &serde_json::to_string(&state)?)?;
-    rebuild(true)
+    rebuild().map(Some)
 }
 
 /// Computes every open day's row and replaces the rows file in one write; the caller holds `lock()`. An open day has
 /// log lines and either no row or a row written less than 72 hours after the day ended.
 pub fn recompute() -> crate::Result<()> {
-    rebuild(false)
+    rebuild().map(drop)
 }
 
-/// `recompute`, and with `uses` the uses file too.
-fn rebuild(uses: bool) -> crate::Result<()> {
+/// `recompute`, returning the log lines and the transcripts it read.
+fn rebuild() -> crate::Result<Read> {
     let now = crate::now_ms() as u64;
     // ken: whole-log read each run; an offset index when the read is measured over 1 s
     let log = read_or_empty(&crate::home().join("log").join("monot.jsonl"))?;
@@ -221,11 +234,10 @@ fn rebuild(uses: bool) -> crate::Result<()> {
     }
     let mut finals = HashSet::new();
     for day in open.keys() {
-        if let Some(w) = written.get(*day) {
-            let end: i64 = sql("SELECT unixepoch(?1, '+1 day', 'utc')", *day)?;
-            if *w >= end as u64 * 1000 + FINAL_MS {
-                finals.insert(*day);
-            }
+        if let Some(w) = written.get(*day)
+            && *w >= day_end_ms(day)? + FINAL_MS
+        {
+            finals.insert(*day);
         }
     }
     let versions = versions_by_day(&lines);
@@ -248,10 +260,7 @@ fn rebuild(uses: bool) -> crate::Result<()> {
     }
     let text: Vec<u8> = rows.into_values().flat_map(|mut l| { l.push(b'\n'); l }).collect();
     crate::write_atomic(&rows_file(), &text)?;
-    if uses {
-        write_uses(&lines, &files)?;
-    }
-    Ok(())
+    Ok((lines, files))
 }
 
 /// One memory's line in the uses file.
@@ -264,27 +273,53 @@ struct Uses<'a> {
     last_used: Option<&'a str>,
 }
 
+/// One memory's counts on one local day, with the sessions where the used signal said yes.
+#[derive(Serialize, Deserialize, Default)]
+struct DayUses {
+    delivered: u64,
+    used: u64,
+    sessions: std::collections::BTreeSet<String>,
+}
+
+type UsesByDay = BTreeMap<String, BTreeMap<String, DayUses>>;
+
+/// A final day's counts, one line per day in `stats/uses-days.jsonl`, so a run reads only the open days' transcripts.
+#[derive(Deserialize)]
+struct UsesDay {
+    day: String,
+    uses: BTreeMap<String, DayUses>,
+}
+
+fn uses_days_file() -> PathBuf {
+    dir().join("uses-days.jsonl")
+}
+
 /// The uses file from the whole log: each memory the gate injected or a pick delivered, how often the used signal said
 /// yes, in how many sessions, and the local day of the last yes. Every other kind of line, a push included, is left out.
+/// Only the job writes it, after it lets go of the stats lock.
 fn write_uses(lines: &[(String, Value)], files: &HashMap<String, PathBuf>) -> crate::Result<()> {
+    let mut finals: UsesByDay = String::from_utf8_lossy(&read_or_empty(&uses_days_file())?)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<UsesDay>(l).ok())
+        .map(|d| (d.day, d.uses))
+        .collect();
     let picks = picks_of(lines);
-    let mut uses: BTreeMap<&str, Uses> = BTreeMap::new();
-    let mut sessions: BTreeMap<&str, HashSet<&str>> = BTreeMap::new();
+    let mut open: UsesByDay = BTreeMap::new();
     let mut given: HashMap<&str, Vec<(&str, &Value)>> = HashMap::new();
-    for (day, e) in lines {
+    for (day, e) in lines.iter().filter(|(day, _)| !finals.contains_key(day)) {
+        let counts = open.entry(day.clone()).or_default();
         let memories = match e["event"].as_str() {
             Some("recall") => gate_injections(e),
             Some("deliver") => e["memory"].as_str().filter(|m| !m.is_empty()).into_iter().collect(),
             _ => continue,
         };
         for address in &memories {
-            uses.entry(address).or_insert_with(|| Uses { address, ..Default::default() }).delivered += 1;
+            counts.entry(address.to_string()).or_default().delivered += 1;
         }
         if !memories.is_empty() {
             given.entry(e["session"].as_str().unwrap_or("")).or_default().push((day, e));
         }
     }
-    // ken: reads every transcript with a delivery on each daily run; keep the counts of final days when this is measured over 10 s
     for (sid, items) in given {
         let Some(data) = files.get(sid).and_then(|p| fs::read(p).ok()) else {
             continue;
@@ -298,11 +333,42 @@ fn write_uses(lines: &[(String, Value)], files: &HashMap<String, PathBuf>) -> cr
                 e["memory"].as_str().filter(|_| pick_used(&s, e, &picks) == Some(true)).into_iter().collect()
             };
             for address in yes {
-                let u = uses.get_mut(address).expect("counted as delivered above");
+                let u = open.get_mut(day).and_then(|c| c.get_mut(address)).expect("counted as delivered above");
                 u.used += 1;
-                u.last_used = u.last_used.max(Some(day));
-                sessions.entry(address).or_default().insert(sid);
+                u.sessions.insert(sid.to_string());
             }
+        }
+    }
+    let now = crate::now_ms() as u64;
+    let mut ended = vec![];
+    for day in open.keys() {
+        if day_end_ms(day)? + FINAL_MS <= now {
+            ended.push(day.clone());
+        }
+    }
+    if !ended.is_empty() {
+        for day in ended {
+            let uses = open.remove(&day).unwrap_or_default();
+            finals.insert(day, uses);
+        }
+        let mut text = String::new();
+        for (day, uses) in &finals {
+            text.push_str(&serde_json::to_string(&json!({"day": day, "uses": uses}))?);
+            text.push('\n');
+        }
+        crate::write_atomic(&uses_days_file(), &text)?;
+    }
+    let mut uses: BTreeMap<&str, Uses> = BTreeMap::new();
+    let mut sessions: HashMap<&str, HashSet<&str>> = HashMap::new();
+    for (day, counts) in finals.iter().chain(&open) {
+        for (address, c) in counts {
+            let u = uses.entry(address).or_insert_with(|| Uses { address, ..Default::default() });
+            u.delivered += c.delivered;
+            u.used += c.used;
+            if c.used > 0 {
+                u.last_used = u.last_used.max(Some(day));
+            }
+            sessions.entry(address).or_default().extend(c.sessions.iter().map(String::as_str));
         }
     }
     let mut text = String::new();
@@ -312,6 +378,12 @@ fn write_uses(lines: &[(String, Value)], files: &HashMap<String, PathBuf>) -> cr
         text.push('\n');
     }
     Ok(crate::write_atomic(&uses_file(), &text)?)
+}
+
+/// When a local day ends, in ms since 1970.
+fn day_end_ms(day: &str) -> crate::Result<u64> {
+    let end: i64 = sql("SELECT unixepoch(?1, '+1 day', 'utc')", day)?;
+    Ok(end as u64 * 1000)
 }
 
 /// One value from the SQLite the binary bundles, which knows the machine's local time (spec section 6.1).
@@ -454,9 +526,8 @@ fn count(lines: &[&Value]) -> Row {
     r
 }
 
-/// The transcript numbers of the open days (spec section 5), the harness's checks over one session's transcript at
-/// a time. The cached input share and the split by model read every session with a line on an open day, by the turns
-/// that started on such a day.
+/// The transcript numbers of the open days (spec section 5), one session's transcript at a time; the cache share and
+/// the split by model read each session with a line on an open day, by the turns that started on it.
 fn check_transcripts(lines: &[(String, Value)], rows: &mut BTreeMap<&str, Row>, files: &HashMap<String, PathBuf>) {
     let mut recalls: HashMap<&str, Vec<&Value>> = HashMap::new();
     let picks = picks_of(lines);
