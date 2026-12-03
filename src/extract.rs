@@ -1107,19 +1107,42 @@ pub struct Settings {
     pub pick_cap: u64,
 }
 
+/// The text of `extract.toml`, empty when the file is missing.
+pub fn settings_text(home: &Path) -> String {
+    fs::read_to_string(home.join("extract.toml")).unwrap_or_default()
+}
+
+/// A key's value in `extract.toml`'s text, quotes trimmed; None when the line is missing or empty.
+fn setting(toml: &str, key: &str) -> Option<String> {
+    toml.lines()
+        .filter_map(|l| l.split_once('='))
+        .find(|(k, _)| k.trim() == key)
+        .map(|(_, v)| v.trim().trim_matches('"').to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// The hot cache is on unless `extract.toml` holds `hot = false`; it needs no provider.
+pub fn hot_on(toml: &str) -> bool {
+    setting(toml, "hot").as_deref() != Some("false")
+}
+
+/// Demotion is on only when `extract.toml` holds `demote = true`; it needs no provider.
+pub fn demote_on(toml: &str) -> bool {
+    setting(toml, "demote").as_deref() == Some("true")
+}
+
 impl Settings {
     /// Ticket 24: `extract.toml` names the Plan provider and may set `model`, `extract`, `pick` and `pick_cap`;
     /// `model` defaults to `PLAN_MODEL`. `Err` says why Monot calls no model; `extract = false` stops the worker only.
     pub fn load(home: &Path) -> Result<Settings, String> {
         let toml = fs::read_to_string(home.join("extract.toml"))
             .map_err(|_| "no extract.toml".to_string())?;
-        let value = |key: &str| {
-            toml.lines()
-                .filter_map(|l| l.split_once('='))
-                .find(|(k, _)| k.trim() == key)
-                .map(|(_, v)| v.trim().trim_matches('"').to_string())
-                .filter(|v| !v.is_empty())
-        };
+        Settings::parse(&toml)
+    }
+
+    /// `load` from the file's text.
+    pub fn parse(toml: &str) -> Result<Settings, String> {
+        let value = |key: &str| setting(toml, key);
         if let Some(other) = value("provider").filter(|p| p != "claude-code") {
             return Err(format!("unknown provider {other} in extract.toml"));
         }
@@ -1780,5 +1803,14 @@ mod tests {
             short_form(&t),
             "[user] store it\n[assistant] Stored. Checking the runner.\n[tool] Bash cargo test"
         );
+    }
+
+    #[test]
+    fn hot_is_on_and_demote_off_unless_extract_toml_says_otherwise() {
+        assert!(hot_on("") && !demote_on(""));
+        assert!(hot_on(DEFAULT_SETTINGS) && !demote_on(DEFAULT_SETTINGS));
+        let other = "provider = \"other\"\nhot = false\ndemote = true\n";
+        assert!(!hot_on(other) && demote_on(other), "neither needs a provider");
+        assert!(hot_on("hot = true\n") && !demote_on("demote = false\n"));
     }
 }

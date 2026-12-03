@@ -52,6 +52,7 @@ struct Added {
     injections: u64,
     picks: u64,
     pushes: u64,
+    hot: u64,
 }
 
 #[derive(Serialize, Default)]
@@ -118,6 +119,8 @@ struct Row {
     added_tokens: Added,
     cached_input: Cached,
     models: BTreeMap<String, ByModel>,
+    hot_delivered: u64,
+    hot_used: Used,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -299,7 +302,7 @@ fn uses_days_file() -> PathBuf {
 
 /// The uses file from the whole log: each memory the gate injected or a pick delivered, how often the used signal said
 /// yes, in how many sessions, and the local day of the last yes. Every other kind of line, a push included, is left out.
-/// Only the job writes it, after it lets go of the stats lock.
+/// Only the job writes it, after it lets go of the stats lock, and then loads it into the index for demotion and the hot cache.
 fn write_uses(lines: &[(String, Value)], files: &HashMap<String, PathBuf>) -> crate::Result<()> {
     let mut finals: UsesByDay = String::from_utf8_lossy(&read_or_empty(&uses_days_file())?)
         .lines()
@@ -380,7 +383,8 @@ fn write_uses(lines: &[(String, Value)], files: &HashMap<String, PathBuf>) -> cr
         text.push_str(&serde_json::to_string(&u)?);
         text.push('\n');
     }
-    Ok(crate::write_atomic(&uses_file(), &text)?)
+    crate::write_atomic(&uses_file(), &text)?;
+    Ok(crate::index::Index::open(&crate::home())?.set_uses(&text)?)
 }
 
 /// When a local day ends, in ms since 1970.
@@ -456,7 +460,7 @@ fn count(lines: &[&Value]) -> Row {
     let mut chars = Added::default();
     let n = |v: &Value| v.as_u64().unwrap_or(0);
     for e in lines {
-        if let Some(s) = e["session"].as_str().filter(|s| !s.is_empty()) {
+        if let Some(s) = e["session"].as_str().filter(|s| !s.is_empty() && e["event"] != "hot") {
             sessions.insert(s);
         }
         match e["event"].as_str().unwrap_or("") {
@@ -491,6 +495,10 @@ fn count(lines: &[&Value]) -> Row {
                 chars.picks += n(&e["chars"]);
             }
             "pick_drop" => bump(&mut r.pick_drops, &e["reason"]),
+            "hot" => {
+                r.hot_delivered += 1;
+                chars.hot += n(&e["chars"]);
+            }
             "pushed" => {
                 bump(&mut r.pushes, &e["how"]);
                 chars.pushes += n(&e["chars"]);
@@ -525,7 +533,7 @@ fn count(lines: &[&Value]) -> Row {
     r.hook_ms = Spread { median: pct(&mut hook, 0.5), p95: pct(&mut hook, 0.95) };
     r.pick_ms = pct(&mut pick_ms, 0.5);
     r.extraction_ms = pct(&mut extraction_ms, 0.5);
-    r.added_tokens = Added { injections: chars.injections / 4, picks: chars.picks / 4, pushes: chars.pushes / 4 };
+    r.added_tokens = Added { injections: chars.injections / 4, picks: chars.picks / 4, pushes: chars.pushes / 4, hot: chars.hot / 4 };
     r
 }
 
@@ -536,11 +544,15 @@ fn check_transcripts(lines: &[(String, Value)], rows: &mut BTreeMap<&str, Row>, 
     let picks = picks_of(lines);
     let mut checks: HashMap<&str, Vec<(&str, &Value)>> = HashMap::new();
     let mut days_of: HashMap<&str, HashSet<&str>> = HashMap::new();
+    let mut cleared: HashMap<&str, Vec<i64>> = HashMap::new();
     for (day, e) in lines {
         let sid = e["session"].as_str().unwrap_or("");
         let event = e["event"].as_str().unwrap_or("");
         if event == "recall" {
             recalls.entry(sid).or_default().push(e);
+        }
+        if event == "ledger_cleared" {
+            cleared.entry(sid).or_default().extend(e["at"].as_i64());
         }
         if !rows.contains_key(day.as_str()) {
             continue;
@@ -550,7 +562,7 @@ fn check_transcripts(lines: &[(String, Value)], rows: &mut BTreeMap<&str, Row>, 
         }
         let check = match event {
             "recall" => !gate_injections(e).is_empty(),
-            "pushed" | "deliver" => true,
+            "pushed" | "deliver" | "hot" => true,
             _ => false,
         };
         if check {
@@ -587,6 +599,14 @@ fn check_transcripts(lines: &[(String, Value)], rows: &mut BTreeMap<&str, Row>, 
                     if let Some(v) = pick_used(&s, e, &picks) {
                         row.picks_used.judged += 1;
                         row.picks_used.yes += u64::from(v);
+                    }
+                }
+                "hot" => {
+                    let at = e["at"].as_i64().unwrap_or(0);
+                    let end = cleared.get(sid).into_iter().flatten().copied().filter(|&c| c > at).min();
+                    if let Some(v) = hot_used(&s, e, at, end) {
+                        row.hot_used.judged += 1;
+                        row.hot_used.yes += u64::from(v);
                     }
                 }
                 "pushed" => {
@@ -694,6 +714,19 @@ fn pick_used(s: &Session, e: &Value, picks: &Picks) -> Option<bool> {
         None => memory_idents(memory)?,
     };
     Some(used(t, &ids, memory))
+}
+
+/// The used signal of a hot-cache memory: yes when an answered turn of its context window, after the hot line and before
+/// the next compaction cleared the ledger, uses it. None with no such turn, or with neither identifiers nor a file.
+fn hot_used(s: &Session, e: &Value, at: i64, end: Option<i64>) -> Option<bool> {
+    let memory = e["memory"].as_str().unwrap_or("");
+    let ids = match e.get("identifiers") {
+        Some(list) => strings(list),
+        None => memory_idents(memory)?,
+    };
+    let mut turns = s.turns.iter().filter(|t| t.answered && t.at > at && end.is_none_or(|end| t.at < end)).peekable();
+    turns.peek()?;
+    Some(turns.any(|t| used(t, &ids, memory)))
 }
 
 /// The addresses the gate injected: injected and a candidate, so not a pushed record.
@@ -948,7 +981,7 @@ pub fn table(from: &str, to: &str, locked_out: bool) -> crate::Result<String> {
     Ok(lines.join("\n"))
 }
 
-/// The lines after the totals: extraction cost per used memory, the tokens Monot added, and the split by model.
+/// The lines after the totals: extraction cost per used memory, the tokens Monot added, the hot cache, and the split by model.
 fn summary(rows: &[&Value]) -> Vec<String> {
     let sum = |p: &str| rows.iter().filter_map(|r| r.pointer(p).and_then(Value::as_u64)).sum::<u64>();
     let cost: f64 = rows.iter().filter_map(|r| r["extraction_cost"].as_f64()).sum();
@@ -983,6 +1016,13 @@ fn summary(rows: &[&Value]) -> Vec<String> {
             sum("/added_tokens/injections"),
             sum("/added_tokens/picks"),
             sum("/added_tokens/pushes")
+        ),
+        format!(
+            "Hot cache: {} memories delivered, {} added tokens, used signal {}/{}.",
+            sum("/hot_delivered"),
+            sum("/added_tokens/hot"),
+            sum("/hot_used/yes"),
+            sum("/hot_used/judged")
         ),
         match by_model.is_empty() {
             true => "By model: no transcript named a model.".to_string(),
