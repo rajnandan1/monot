@@ -71,7 +71,7 @@ Monot updates its binary and its plugin in the background, at most once in 24 ho
 
 ### Build from source
 
-You need Rust. Then run the two `claude plugin` commands above. A source build never updates itself.
+You need Rust. Run this command, then the two `claude plugin` commands from the block above. A source build never updates itself.
 
 ```sh
 cargo install --locked --git https://github.com/rajnandan1/monot --root ~/.local
@@ -103,7 +103,7 @@ rm -rf "${MONOT_HOME:-$HOME/.monot}"      # every fact, handoff record and setti
 
 ## Docs
 
-The [docs](https://monot.dev/docs/) explain when Monot injects a handoff record, how recall chooses memories, the MCP tools that Claude can call, extraction, picks, every setting in `extract.toml`, the statusline, and where Monot keeps its files.
+The [docs](https://monot.dev/docs/) explain when Monot gives a session a handoff record, how Monot chooses memories, the MCP tools that Claude can call, extraction, picks, every setting in `extract.toml`, the text that Monot can add to your Claude Code status line, and where Monot keeps its files.
 
 ## Working on Monot
 
