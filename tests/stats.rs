@@ -513,6 +513,61 @@ fn an_injection_is_used_when_its_turn_repeats_an_identifier_the_prompt_lacks() {
     assert_eq!(h.row("2026-01-10")["used_signal"], json!({"yes": 2, "judged": 3}));
 }
 
+#[test]
+fn an_identifier_inside_a_longer_one_of_the_prompt_is_one_it_lacks() {
+    let h = Home::new("inside");
+    let cases = [
+        ("fix ABC-123", "ABC-12"),
+        ("open src/a.py_old", "src/a.py"),
+        ("run x/y-z", "x/y"),
+        ("read /w/src/b.py", "src/b.py"),
+        ("see ABC-12.", "ABC-12"),
+        ("aa/aa/aa.", "aa/aa"),
+    ];
+    for (n, (prompt, id)) in cases.iter().enumerate() {
+        let sid = format!("S{n}");
+        let line = injected(prompt, "app/m", json!({"identifiers": {"app/m": [id]}}));
+        h.log(&[recall("2026-01-10T05:00:00Z", &sid, 30, line)]);
+        h.transcript(&sid, &[user("2026-01-10T05:00:01Z", prompt, json!({})), said("2026-01-10T05:00:09Z", id)]);
+    }
+    h.job();
+    // yes: the first three, where a letter, `_` or `-` follows
+    assert_eq!(h.row("2026-01-10")["used_signal"], json!({"yes": 3, "judged": 6}));
+}
+
+#[test]
+fn a_queued_prompts_recall_line_gets_no_turn() {
+    let h = Home::new("queued");
+    let queued = |iso: &str, content: &str| {
+        json!({"type": "queue-operation", "operation": "enqueue", "timestamp": iso, "content": content})
+    };
+    // (the hook's prompt, the turn's prompt and time, the queued line's time and content)
+    let cases = [
+        // judged none: its own hash is queued within 15 s
+        ("also this", "start", "05:00:00.500", "05:00:14.000", "also this"),
+        // judged none: the turn is over 1,000 ms away and some line is queued near the hook
+        ("script result", "start", "05:00:02.000", "05:00:03.000", "other"),
+        // judged: the turn is 1,000 ms away
+        ("rewritten", "start", "05:00:01.000", "05:00:01.000", "other"),
+        // judged: the queued line is past the window
+        ("rewritten", "start", "05:00:02.000", "05:00:03.001", "other"),
+        // judged: the hash matches a turn
+        ("start", "start", "05:00:02.000", "05:00:01.000", "start"),
+    ];
+    for (n, (prompt, ask, turn_at, queued_at, content)) in cases.iter().enumerate() {
+        let sid = format!("S{n}");
+        let line = injected(prompt, "app/m", json!({"identifiers": {"app/m": ["ABC-12"]}}));
+        h.log(&[recall("2026-01-10T05:00:00Z", &sid, 30, line)]);
+        h.transcript(&sid, &[
+            user(&format!("2026-01-10T{turn_at}Z"), ask, json!({})),
+            queued(&format!("2026-01-10T{queued_at}Z"), content),
+            said("2026-01-10T05:00:19Z", "ABC-12"),
+        ]);
+    }
+    h.job();
+    assert_eq!(h.row("2026-01-10")["used_signal"], json!({"yes": 3, "judged": 3}));
+}
+
 /// Issue 37: a turn that names the memory's address or its file name uses it, even when its line has no identifier. A
 /// turn that names another memory's address does not.
 #[test]
