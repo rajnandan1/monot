@@ -1,0 +1,681 @@
+#!/usr/bin/env python3
+"""CL-Bench's database_exploration task (Continual Learning Bench, https://github.com/pgasawa/continual-learning-bench)
+ported to the standard library, to score Monot next to the Baseline.
+
+Every arm answers the same questions in the same order, one fresh `claude -p` session per question:
+  a  no memory: a fresh home per question, and no feedback from the question before;
+  b  the Baseline: one home for the run, so Claude Code's built-in memory carries from question to question;
+  c  the Baseline plus Monot: recall and a pick on every prompt, capture after every turn, extraction after every question.
+The answering agent runs through the user's own `claude` login. Data and runs live under ~/.monot/eval/clbench/.
+Nothing from the benchmark is committed: the prompts and the questions are read from the pinned clone at run time.
+
+  python3 clbench.py fetch                         clone the pinned commit, download both databases, check every hash
+  python3 clbench.py check-port                    free: order, scoring and SQL output against CL-Bench's published run
+  python3 clbench.py run --arm c --questions 10    one arm of one run; --max-usd stops it past that spend
+  python3 clbench.py report RUN_DIR...             the table per arm
+"""
+import argparse
+import ast
+import glob
+import gzip
+import hashlib
+import json
+import os
+import random
+import re
+import sqlite3
+import subprocess
+import sys
+import time
+import uuid
+from datetime import datetime, timezone
+
+from harness import BINARY, EVAL, PICK_WAIT, pick_home, plan_env, read, slug
+
+ROOT = os.path.join(EVAL, "clbench")
+CLONE, DATA, RUNS = (os.path.join(ROOT, d) for d in ("repo", "data", "runs"))
+URL = "https://github.com/pgasawa/continual-learning-bench"
+PIN = "5f8c50eb1e84b2eda2ef4faff757dfc812a0ea26"
+HF = "https://huggingface.co/datasets/continual-learning-bench/database-exploration/resolve/main/"
+TASK = "src/tasks/database_exploration"
+QUESTIONS = "data/database_exploration/questions.json"
+POST_QUESTIONS = "data/database_exploration/questions_post_drift.json"
+PUBLISHED = "final_results/runs/claude-code-sonnet-4.6/tasks/database_exploration.json.gz"
+SHA256 = {
+    QUESTIONS: "f98e515c14b74f4d30c29401fb79cca9ceeb15fe9ee2432b10265a4a649d1771",
+    POST_QUESTIONS: "c05aa6a33def3878e6b655a1cba6454e55e1a9c16ded8c1fe53b7811986a45de",
+    "products.db": "edf8ee80ff125de0bfd6c37a1d185efa9e3037ce28eb1bd1d32ae0829bd264a6",
+    "products_drifted.db": "a53d523f70604be0e4328f3722417895250ac35e1127cc504b609576aee70fad",
+}
+SEED, PRE, POST, BUDGET = 42, 20, 20, 15  # variants/schema_drift.json at PIN
+ROWS, SQL_SECONDS = 50, 10  # MAX_QUERY_RESULT_ROWS and SQL_QUERY_TIMEOUT_SECONDS in task.py
+CALL_SECONDS = 300  # CL-Bench's Claude system gives one claude call 300 s
+MAX_TURNS = 40
+MODEL, EFFORT = "claude-sonnet-5-5", "low"
+TOOLS = "Read,Write,Edit"  # what built-in memory needs; no Bash, Glob or Grep that could find the database on disk
+PRICE_IN, PRICE_OUT = 2.0, 10.0  # $ per million tokens, Sonnet 5.5 list: prices Monot's calls, which log cost 0.0
+PROVIDER = 'provider = "claude-code"\n'
+EXTRACT_WAIT = 900
+
+
+def constants(path):
+    """The module-level literals of a Python file, read without running it."""
+    with open(path) as fh:
+        tree = ast.parse(fh.read())
+    out = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            try:
+                out[node.targets[0].id] = ast.literal_eval(node.value)
+            except ValueError:
+                pass
+    return out
+
+
+def schema_text(doc, action, content):
+    """CL-Bench's schema_to_prompt_instruction for DatabaseAction, with the JSON schema pydantic 2 makes of it."""
+    field = lambda title, description: {"description": description, "title": title, "type": "string"}
+    schema = {"description": doc, "properties": {"action": field("Action", action), "content": field("Content", content)},
+              "required": ["action", "content"], "title": "DatabaseAction", "type": "object"}
+    return ("\n\nYou MUST respond with valid JSON matching this schema exactly:\n```json\n%s\n```\n"
+            "Respond ONLY with the JSON object, no other text." % json.dumps(schema, indent=2))
+
+
+def templates(clone=CLONE):
+    """The task's prompt text from the clone: prompts.py, the change notice and the action docstring from task.py, and
+    the Claude system's memory instruction."""
+    t = constants(os.path.join(clone, TASK, "prompts.py"))
+    t["MEMORY"] = constants(os.path.join(clone, "src/systems/claude/system.py"))["_DEFAULT_MEMORY_INSTRUCTION"]
+    with open(os.path.join(clone, TASK, "task.py")) as fh:
+        tree = ast.parse(fh.read())
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef) and node.name == "DatabaseAction":
+            doc = ast.get_docstring(node)
+        if (isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant) and node.value.value
+                and any(isinstance(x, ast.Attribute) and x.attr == "_stage_change_notice" for x in node.targets)):
+            t["NOTICE"] = node.value.value
+    t["SCHEMA"] = schema_text(doc, t["ACTION_FIELD_DESCRIPTION"], t["CONTENT_FIELD_DESCRIPTION"])
+    return t
+
+
+def order(pre, post, run, seed=SEED, pre_n=PRE, post_n=POST):
+    """_build_schema_drift_question_sequence: each stage shuffled on its own for run index `run`, the boundary kept."""
+    a, b = list(pre[:pre_n]), list(post[:post_n])
+    off = run * 100003
+    random.Random(seed + 410917 + off).shuffle(a)
+    random.Random(seed + 910357 + off).shuffle(b)
+    return a + b
+
+
+def evaluate(submitted, q):
+    """_evaluate_answer: the first number for integer and float answers (1% or the tolerance), else text, any case."""
+    if not submitted or not submitted.strip():
+        return False
+    s, expected = submitted.strip(), str(q["answer"]).strip()
+    kind = q.get("answer_type", "text")
+    try:
+        if kind == "integer":
+            nums = re.findall(r"-?\d+", s)
+            return bool(nums) and int(nums[0]) == int(expected)
+        if kind == "float":
+            nums = re.findall(r"-?\d+\.?\d*", s)
+            return bool(nums) and abs(float(nums[0]) - float(expected)) <= max(q.get("tolerance", 0),
+                                                                                abs(float(expected)) * 0.01)
+    except (ValueError, IndexError):
+        return False
+    return s.lower() == expected.lower()
+
+
+def metrics(history, budget=BUDGET):
+    """evaluate() of task.py over the question rows: a right answer's regret is its queries, a wrong one's the budget."""
+    n = len(history)
+    regret = [float(h["num_queries"]) if h["correct"] else float(budget) for h in history]
+    mid = n // 2
+    first, second = (history[:mid], history[mid:]) if mid else (history, history)
+    avg = lambda rows, f: sum(f(h) for h in rows) / len(rows) if rows else 0.0
+    return dict(questions=n, correct=sum(h["correct"] for h in history), accuracy=avg(history, lambda h: h["correct"]),
+                avg_queries=avg(history, lambda h: h["num_queries"]), cumulative_regret=sum(regret),
+                score=1 - sum(regret) / (n * budget) if n else 0.0,
+                first_half_avg_queries=avg(first, lambda h: h["num_queries"]),
+                second_half_avg_queries=avg(second, lambda h: h["num_queries"]),
+                first_half_accuracy=avg(first, lambda h: h["correct"]),
+                second_half_accuracy=avg(second, lambda h: h["correct"]),
+                rewards=[round(1 - r / budget, 4) for r in regret])
+
+
+def gain(history, stateless, budget=BUDGET):
+    """CL-Bench's gain: the mean reward of a run minus the mean reward of the stateless arm, over the questions both
+    answered."""
+    reward = lambda h: 1 - (h["num_queries"] if h["correct"] else budget) / budget
+    a = {h["question_id"]: reward(h) for h in stateless}
+    shared = [h for h in history if h["question_id"] in a]
+    return sum(reward(h) - a[h["question_id"]] for h in shared) / len(shared) if shared else None
+
+
+def table(columns, rows):
+    """_format_results: one padded line per row, newlines and tabs inside a value turned to spaces, NULL for None."""
+    if not rows:
+        return "(no results)"
+    if not columns:
+        return "\n".join(str(r) for r in rows)
+    clean = lambda v: "NULL" if v is None else str(v).replace("\r\n", " ").replace("\n", " ").replace("\r", " ").replace("\t", " ")
+    cells = [[clean(v) for v in row] for row in rows]
+    widths = [len(c) for c in columns]
+    for row in cells:
+        for i, v in enumerate(row):
+            widths[i] = max(widths[i], len(v))
+    lines = [" | ".join(c.ljust(w) for c, w in zip(columns, widths)), "-+-".join("-" * w for w in widths)]
+    return "\n".join(lines + [" | ".join(v.ljust(w) for v, w in zip(row, widths)) for row in cells])
+
+
+def run_sql(conn, sql):
+    """_execute_sql: .tables, .schema, PRAGMA and read-only statements, 50 rows at most, 10 s at most."""
+    sql = sql.strip().rstrip(";").strip()
+    deadline = time.monotonic() + SQL_SECONDS
+    conn.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 1000)
+    error = lambda e: ("ERROR: query exceeded %ds timeout" % SQL_SECONDS if "interrupted" in str(e).lower()
+                       else "ERROR: %s" % e)
+    try:
+        if sql.lower() == ".tables":
+            rows = conn.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").fetchall()
+            return "\n".join(r[0] for r in rows)
+        if sql.lower().startswith(".schema"):
+            parts = sql.split(maxsplit=1)
+            rows = (conn.execute("SELECT sql FROM sqlite_master WHERE name = ?", (parts[1].strip(),)) if len(parts) > 1
+                    else conn.execute("SELECT sql FROM sqlite_master WHERE type='table'")).fetchall()
+            return "\n\n".join(r[0] for r in rows if r[0])
+        if sql.upper().startswith("PRAGMA"):
+            try:
+                cursor = conn.execute(sql)
+                rows = cursor.fetchall()
+                return table([d[0] for d in cursor.description], rows) if cursor.description else "(no results)"
+            except Exception as e:
+                return error(e)
+        first = sql.split()[0].upper() if sql.split() else ""
+        if first not in ("SELECT", "WITH", "EXPLAIN", "PRAGMA"):
+            return "ERROR: Only SELECT / WITH / EXPLAIN / PRAGMA statements are allowed. Got: %s" % first
+        try:
+            cursor = conn.execute(sql)
+            rows = cursor.fetchmany(ROWS + 1)
+            text = table([d[0] for d in cursor.description] if cursor.description else [], rows[:ROWS])
+            return text + ("\n... (showing first %d rows)" % ROWS if len(rows) > ROWS else "")
+        except Exception as e:
+            return error(e)
+    finally:
+        conn.set_progress_handler(None, 0)
+
+
+def candidates(text):
+    """_json_candidates: the whole reply, each fenced block, and each JSON value that starts inside it, oldest first."""
+    text = text.strip()
+    if not text:
+        return []
+    out = [text]
+    for part in text.split("```")[1::2] if "```" in text else []:
+        part = part.strip()
+        part = part[4:].strip() if part.startswith("json") else part
+        if part.startswith(("{", "[")):
+            out.append(part)
+    decoder = json.JSONDecoder()
+    for i, c in enumerate(text):
+        if c in "{[":
+            try:
+                out.append(text[i:i + decoder.raw_decode(text[i:])[1]])
+            except ValueError:
+                pass
+    return list(dict.fromkeys(out))
+
+
+def action_in(value):
+    """The first object with string `action` and `content`, at the top or nested, as validate_with_coercion finds it."""
+    if isinstance(value, dict):
+        if isinstance(value.get("action"), str) and isinstance(value.get("content"), str):
+            return value["action"], value["content"]
+        value = list(value.values())
+    if isinstance(value, list):
+        for v in value:
+            found = action_in(v)
+            if found:
+                return found
+    return None
+
+
+def parse_action(text):
+    """(action, content) from the newest JSON candidate that holds one, or None."""
+    for c in reversed(candidates(text or "")):
+        try:
+            found = action_in(json.loads(c))
+        except ValueError:
+            continue
+        if found:
+            return found
+    return None
+
+
+def prompt(t, question, num, total, used, feedback, memory_dir, notice=None):
+    """The text one turn sends: _build_question_query inside the Claude system's _build_prompt."""
+    text = t["QUESTION_TEMPLATE"].format(question_num=num, total=total, question_text=question, budget=BUDGET,
+                                         queries_used=used)
+    if notice:
+        text = "%s\n\n%s" % (notice, text)
+    parts = ["FEEDBACK FROM PREVIOUS ACTION: %s\n" % feedback] if feedback else []
+    return "\n".join(parts + [text, t["SCHEMA"], "\n\n" + t["MEMORY"].format(memory_dir=memory_dir)])
+
+
+def feedback_of(t, h, num, q):
+    """The feedback the next question's first prompt carries for a finished question."""
+    args = dict(question_num=num, answer=h["submitted_answer"], ground_truth=q["answer"], num_queries=h["num_queries"],
+                ground_truth_sql=q.get("sql", "N/A").strip())
+    key = ("FEEDBACK_TIMEOUT" if h["timed_out"] else "FEEDBACK_BUDGET_EXCEEDED" if h["budget_exceeded"]
+           else "FEEDBACK_CORRECT" if h["correct"] else "FEEDBACK_INCORRECT")
+    return t[key].format(**args)
+
+
+def monot_cost(lines, sessions=None):
+    """List-price dollars of Monot's own calls (picks and extraction) from its log lines."""
+    usd = 0.0
+    for e in lines:
+        if e.get("event") in ("pick", "extract", "dedupe") and (sessions is None or e.get("session") in sessions):
+            usd += (e.get("tokens_in", 0) or 0) * PRICE_IN / 1e6 + (e.get("tokens_out", 0) or 0) * PRICE_OUT / 1e6
+    return usd
+
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def data_path(name):
+    return os.path.join(DATA if name.endswith(".db") else CLONE, name)
+
+
+def verify():
+    """Refuses to go on when a file is missing or differs from the pinned hash."""
+    bad = [n for n, h in SHA256.items() if not os.path.exists(data_path(n)) or sha256(data_path(n)) != h]
+    if bad:
+        sys.exit("missing or changed (run fetch): %s" % ", ".join(bad))
+
+
+def fetch():
+    if not os.path.isdir(os.path.join(CLONE, ".git")):
+        subprocess.run(["git", "clone", "-q", URL, CLONE], check=True)
+    subprocess.run(["git", "-C", CLONE, "checkout", "-q", PIN], check=True)
+    os.makedirs(DATA, exist_ok=True)
+    for name in ("products.db", "products_drifted.db"):
+        if not os.path.exists(data_path(name)):
+            subprocess.run(["curl", "-fsSL", "-o", data_path(name) + ".part", HF + name], check=True)
+            os.rename(data_path(name) + ".part", data_path(name))
+    verify()
+    print("ok: %s at %s, both databases" % (URL, PIN[:7]))
+
+
+def questions():
+    with open(data_path(QUESTIONS)) as a, open(data_path(POST_QUESTIONS)) as b:
+        return json.load(a), json.load(b)
+
+
+def connect(name):
+    return sqlite3.connect("file:%s?immutable=1" % data_path(name), uri=True)  # WAL files: mode=ro cannot open them
+
+
+def check_port():
+    """Free checks against CL-Bench's own Claude Code run at PIN: the question order of every run index, the verdict and
+    the score of every answer, and the text of every query result."""
+    verify()
+    pre, post = questions()
+    by_id = {q["question_id"]: q for q in pre + post}
+    with gzip.open(os.path.join(CLONE, PUBLISHED)) as fh:
+        published = json.load(fh)
+    dbs = [connect("products.db"), connect("products_drifted.db")]
+    out = dict(order=[0, 0], verdict=[0, 0], score=[0, 0], sql=[0, 0], sql_differs=[])
+    for run in published["run_traces"]:
+        trace = run["trace"]
+        history = trace["result"]["metrics"]["question_history"]
+        ours = [q["question_id"] for q in order(pre, post, run["run_index"])]
+        out["order"][ours == [h["question_id"] for h in history]] += 1
+        for h in history:
+            out["verdict"][evaluate(h["submitted_answer"], by_id[h["question_id"]]) == h["correct"]] += 1
+        out["score"][abs(metrics(history)["score"] - trace["result"]["metrics"]["score"]) < 1e-9] += 1
+        for step in trace["interactions"]:
+            action = (step.get("response") or {}).get("action") or {}
+            seen = ((step.get("observation") or {}).get("content") or "")
+            if str(action.get("action", "")).strip().upper() != "QUERY" or not seen.startswith("Query result"):
+                continue
+            text = run_sql(dbs[step["query"]["instance_index"] >= PRE], action["content"])
+            same = seen.split("\n\n", 1)[1] == text
+            out["sql"][same] += 1
+            if not same and len(out["sql_differs"]) < 5:
+                out["sql_differs"].append(action["content"][:120])
+    baseline = [o["reward"] for o in published["summary"]["baseline"]["instance_outcomes"]]
+    out["published_stateless_mean_reward"] = round(sum(baseline) / len(baseline), 4)
+    for k in ("order", "verdict", "score", "sql"):
+        out[k] = "%d of %d match" % (out[k][1], sum(out[k]))
+    print(json.dumps(out, indent=2))
+
+
+def now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H%M%SZ")
+
+
+class Arm:
+    """One arm's world: its home, its folder with a made-up origin on main, and for arm c a Monot home."""
+
+    def __init__(self, arm, out, binary):
+        self.arm, self.out, self.binary = arm, out, binary
+        self.folder = os.path.join(out, "proj")
+        os.makedirs(os.path.join(self.folder, ".git", "refs", "heads"), exist_ok=True)
+        with open(os.path.join(self.folder, ".git", "config"), "w") as fh:
+            fh.write('[remote "origin"]\n\turl = https://github.com/made-up/clbench-db\n')
+        with open(os.path.join(self.folder, ".git", "HEAD"), "w") as fh:
+            fh.write("ref: refs/heads/main\n")
+        self.home = None
+        self.mhome = os.path.join(out, "monot") if arm == "c" else None
+        self.log = os.path.join(self.mhome, "log", "monot.jsonl") if self.mhome else None
+        if self.mhome:
+            pick_home(self.mhome, PROVIDER)
+        self.ctx = os.path.join(out, "context.json")
+        self.settings = json.dumps({"hooks": {"UserPromptSubmit": [{"hooks": [
+            {"type": "command", "command": "cat '%s' 2>/dev/null; true" % self.ctx}]}]}})
+        self.mcp = json.dumps({"mcpServers": {"plugin_monot_monot": {
+            "command": binary, "args": ["mcp"], "env": {"MONOT_HOME": self.mhome or ""}}}})
+
+    def new_home(self, name):
+        self.home = os.path.join(self.out, name)
+        self.env = plan_env(dict(HOME=self.home, PATH="/usr/bin:/bin"), PROVIDER)
+        self.projects = os.path.join(self.home, ".claude", "projects", slug(os.path.realpath(self.folder)))
+        if self.mhome:
+            self.menv = dict(self.env, MONOT_HOME=self.mhome, MONOT_POLL="0", CLAUDE_CODE_ENTRYPOINT="cli",
+                             CLAUDE_PROJECT_DIR=self.folder)
+
+    def transcript(self, sid):
+        return os.path.join(self.projects, sid + ".jsonl")
+
+    def hook(self, args, payload, sid):
+        payload = dict(payload, session_id=sid, cwd=self.folder, transcript_path=self.transcript(sid))
+        r = subprocess.run([self.binary] + args, input=json.dumps(payload).encode(), env=self.menv,
+                           capture_output=True, timeout=600)
+        return r.stdout.decode("utf-8", "replace")
+
+    def context(self, out):
+        try:
+            return json.loads(out)["hookSpecificOutput"]["additionalContext"] if out.strip() else ""
+        except (ValueError, KeyError):
+            return ""
+
+    def before(self, sid, text, pid):
+        """Arm c, before a turn: recall, the pick once its job logs, delivered through `monot deliver`; both texts go to
+        Claude through the stub UserPromptSubmit hook."""
+        parts = []
+        if self.mhome:
+            parts.append(self.context(self.hook(["recall"], dict(hook_event_name="UserPromptSubmit", prompt=text,
+                                                                 prompt_id=pid), sid)))
+            line = wait_pick(self.log, sid, pid)
+            if line.get("memory"):
+                parts.append(self.context(self.hook(["deliver"], dict(hook_event_name="PostToolUse", prompt_id=pid,
+                                                                      tool_name="Read"), sid)))
+        parts = [p for p in parts if p]
+        with open(self.ctx, "w") as fh:
+            if parts:
+                json.dump({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
+                                                  "additionalContext": "\n\n".join(parts)}}, fh)
+        return len(parts)
+
+    def after(self, sid, reply):
+        if self.mhome and os.path.exists(self.transcript(sid)):
+            self.hook(["capture", "--job"], dict(hook_event_name="Stop", stop_hook_active=False,
+                                                 transcript_len=os.path.getsize(self.transcript(sid)),
+                                                 last_assistant_message=reply), sid)
+
+    def start(self, sid):
+        if self.mhome:
+            self.hook(["handoff"], dict(hook_event_name="SessionStart", source="startup"), sid)
+
+    def end(self, sid):
+        """Arm c: SessionEnd, then extraction until the session's cursor reaches the transcript's end, as xr_session."""
+        if not self.mhome:
+            return {}
+        if not os.path.exists(self.transcript(sid)):
+            return dict(extract="no transcript")
+        self.hook(["extract"], dict(hook_event_name="SessionEnd", reason="other"), sid)
+        path, size = os.path.join(self.mhome, "extract", sid + ".json"), os.path.getsize(self.transcript(sid))
+        end, stops = time.monotonic() + EXTRACT_WAIT, 0
+        while time.monotonic() < end:
+            subprocess.run([self.binary, "extract", "--job"], env=self.menv, capture_output=True, timeout=EXTRACT_WAIT)
+            try:
+                with open(path) as fh:
+                    entry = json.load(fh)
+            except (OSError, ValueError):
+                return dict(extract="no queue entry")
+            if entry["cursor"] >= size or entry["failed"]:
+                return dict(extract="failed" if entry["failed"] else "done", strikes=entry["strikes"])
+            last = read(self.log)[-1:]
+            if last and "stop" in last[0]:
+                stops += 1
+                if stops >= 6:
+                    sys.exit("extraction stopped: %s" % last[0]["stop"])
+                time.sleep(30)
+            time.sleep(2)
+        return dict(extract="not done in %d s" % EXTRACT_WAIT)
+
+    def claude(self, text, sid, first):
+        args = ["claude", "-p", "--output-format", "json", "--model", MODEL, "--effort", EFFORT,
+                "--permission-mode", "bypassPermissions", "--tools", TOOLS, "--strict-mcp-config",
+                "--exclude-dynamic-system-prompt-sections"]
+        if self.mhome:
+            args += ["--settings", self.settings, "--mcp-config", self.mcp]
+        r = None
+        for attempt in (0, 1):
+            resume = not first or (attempt and os.path.exists(self.transcript(sid)))
+            try:
+                p = subprocess.run(args + (["--resume", sid] if resume else ["--session-id", sid]) + ["--", text],
+                                   cwd=self.folder, env=self.env, capture_output=True, text=True, timeout=CALL_SECONDS)
+            except subprocess.TimeoutExpired:
+                return dict(timed_out=True, result="", total_cost_usd=0.0)
+            try:
+                r = json.loads(p.stdout)
+            except ValueError:
+                r = dict(is_error=True, result="", total_cost_usd=0.0, error=(p.stdout + p.stderr)[-400:])
+            if not r.get("is_error") and p.returncode == 0 and r.get("result"):
+                return r
+        return r
+
+
+def wait_pick(log, sid, pid):
+    """The pick line of prompt `pid`, or an error line after PICK_WAIT seconds."""
+    end = time.monotonic() + PICK_WAIT
+    while time.monotonic() < end:
+        try:
+            line = next((e for e in read(log) if e.get("event") == "pick" and e.get("session") == sid
+                         and e.get("prompt_id") == pid), None)
+        except (OSError, ValueError):
+            line = None
+        if line:
+            return line
+        time.sleep(0.2)
+    return dict(event="pick", session=sid, prompt_id=pid, memory=None, skip="error")
+
+
+def ask(arm, t, q, num, total, feedback, notice, calls):
+    """One question as CL-Bench's per-question Claude conversation: QUERY turns until ANSWER, the budget, a timeout or
+    a reply that the repair prompt cannot fix. Returns the question row."""
+    sid, used, turns, cost, picks = str(uuid.uuid4()), 0, 0, 0.0, 0
+    arm.start(sid)
+    seen = feedback
+    h = dict(question_id=q["question_id"], question_num=num, session=sid, submitted_answer="", timed_out=False,
+             budget_exceeded=False, unparsed=False)
+    while True:
+        text = prompt(t, q["question"], num, total, used, seen, os.path.join(arm.projects, "memory"),
+                      notice if turns == 0 else None)
+        sent = [text]
+        r, found = None, None
+        for k, text in enumerate(sent):
+            picks += arm.before(sid, text, "p%d" % (turns + 1))
+            r = arm.claude(text, sid, turns == 0)
+            turns += 1
+            cost += r.get("total_cost_usd") or 0.0
+            calls.write(json.dumps(dict(session=sid, question_id=q["question_id"], turn=turns, prompt_chars=len(text),
+                                        reply=(r.get("result") or "")[:2000], cost=r.get("total_cost_usd"),
+                                        usage=r.get("usage"), error=r.get("error"), timed_out=r.get("timed_out"))) + "\n")
+            calls.flush()
+            arm.after(sid, r.get("result") or "")
+            if r.get("timed_out"):
+                break
+            found = parse_action(r.get("result"))
+            if not found and k == 0:
+                sent.append("\n".join(["Your previous response did not match the required benchmark schema.",
+                                       "Validation error: no JSON object with string action and content",
+                                       "Previous response:", r.get("result") or "",
+                                       "Return ONLY a corrected JSON object for the same task.", "Original prompt:",
+                                       text]))
+        if r.get("timed_out") or not found or turns >= MAX_TURNS:
+            h.update(timed_out=True, unparsed=not r.get("timed_out"))
+            break
+        action, content = found
+        action = action.strip().upper()
+        if action == "QUERY":
+            used += 1
+            if used > BUDGET:
+                h["budget_exceeded"] = True
+                break
+            seen = t["QUERY_RESULT_TEMPLATE"].format(queries_used=used, budget=BUDGET, remaining=BUDGET - used,
+                                                     result_text=run_sql(arm.db, content))
+        elif action == "ANSWER":
+            h["submitted_answer"] = content
+            break
+        else:
+            seen = "Unknown action '%s'. Use QUERY to run SQL or ANSWER to submit your answer." % found[0]
+    h.update(correct=not (h["timed_out"] or h["budget_exceeded"]) and evaluate(h["submitted_answer"], q),
+             num_queries=used, turns=turns, cost_usd=round(cost, 6),
+             picks_delivered=picks)
+    h.update(arm.end(sid))
+    return h
+
+
+def run(args):
+    verify()
+    t = templates()
+    pre, post = questions()
+    sequence = order(pre, post, args.run)[:args.questions]
+    out = args.out or os.path.join(RUNS, "%s-run%d-%s" % (now(), args.run, args.arm))
+    os.makedirs(out, exist_ok=True)
+    binary = os.path.abspath(args.binary)
+    arm = Arm(args.arm, out, binary)
+    arm.new_home("home")
+    rows_path = os.path.join(out, "questions.jsonl")
+    done = read(rows_path) if os.path.exists(rows_path) else []
+    meta = dict(arm=args.arm, run=args.run, questions=len(sequence), model=MODEL, effort=EFFORT, pin=PIN,
+                claude=subprocess.run(["claude", "--version"], capture_output=True, text=True).stdout.strip(),
+                binary=binary, max_usd=args.max_usd)
+    with open(os.path.join(out, "meta.json"), "w") as fh:
+        json.dump(meta, fh, indent=2)
+    feedback = None
+    with open(rows_path, "a") as rows, open(os.path.join(out, "calls.jsonl"), "a") as calls:
+        for i, q in enumerate(sequence):
+            if i < len(done):
+                feedback = feedback_of(t, done[i], i + 1, q) if args.arm != "a" else None
+                continue
+            spent = sum(h["cost_usd"] for h in done) + (monot_cost(read(arm.log)) if arm.log and os.path.exists(arm.log) else 0)
+            if spent > args.max_usd:
+                print("stopped: $%.2f spent, over --max-usd %.2f" % (spent, args.max_usd))
+                break
+            if args.arm == "a":
+                arm.new_home("home-q%02d" % (i + 1))
+            arm.db = connect("products.db" if i < PRE else "products_drifted.db")
+            notice = t["NOTICE"] if i == PRE else None
+            h = ask(arm, t, q, i + 1, len(order(pre, post, args.run)), feedback, notice, calls)
+            rows.write(json.dumps(h) + "\n")
+            rows.flush()
+            done.append(h)
+            feedback = feedback_of(t, h, i + 1, q) if args.arm != "a" else None
+            print("q%d id %s %s queries %d $%.3f %s" % (i + 1, q["question_id"], "right" if h["correct"] else "wrong",
+                                                        h["num_queries"], h["cost_usd"], h.get("extract", "")), flush=True)
+    print(json.dumps(summary(out), indent=2))
+
+
+def facts(mhome):
+    """Arm c's facts by type, from the front matter of every memory file the extraction wrote."""
+    count = {}
+    for path in glob.glob(os.path.join(mhome, "repos", "**", "*.md"), recursive=True):
+        if "/handoffs/" in path or "/replaced/" in path:
+            continue
+        with open(path) as fh:
+            m = re.search(r"^\s*type: (\w+)$", fh.read().split("\n---\n")[0], re.M)
+        kind = m.group(1) if m else "unknown"
+        count[kind] = count.get(kind, 0) + 1
+    return count
+
+
+def summary(out):
+    """The table row of one arm's run directory, with Monot's counters for arm c."""
+    with open(os.path.join(out, "meta.json")) as fh:
+        meta = json.load(fh)
+    rows = read(os.path.join(out, "questions.jsonl"))
+    m = metrics(rows)
+    s = dict(arm=meta["arm"], run=meta["run"], questions=m["questions"], correct=m["correct"],
+             accuracy=round(m["accuracy"], 3), avg_queries=round(m["avg_queries"], 2), score=round(m["score"], 3),
+             agent_usd=round(sum(h["cost_usd"] for h in rows), 3), agent_calls=sum(h["turns"] for h in rows),
+             unparsed=sum(h.get("unparsed", False) for h in rows))
+    log = os.path.join(out, "monot", "log", "monot.jsonl")
+    if os.path.exists(log):
+        lines = read(log)
+        recalls = [e for e in lines if e.get("event") == "recall"]
+        picks = [e for e in lines if e.get("event") == "pick"]
+        runs = [e for e in lines if e.get("event") == "extract" and "to" in e]
+        s.update(monot_usd=round(monot_cost(lines), 3),
+                 index_size_last=recalls[-1].get("index_size") if recalls else 0,
+                 injections=sum(len(e.get("injected") or []) for e in recalls),
+                 picks=len(picks), picks_with_memory=sum(1 for e in picks if e.get("memory")),
+                 pick_skips={k: sum(1 for e in picks if e.get("skip") == k) for k in {e.get("skip") for e in picks} if k},
+                 delivered=sum(1 for e in lines if e.get("event") == "deliver"),
+                 extract_runs=len(runs), strikes=sum(1 for e in lines if e.get("event") == "extract" and "strike" in e),
+                 rot_drops=sum((e.get("dropped") or {}).get("rot", 0) for e in recalls),
+                 facts=facts(os.path.join(out, "monot")))
+    s["usd"] = round(s["agent_usd"] + s.get("monot_usd", 0), 3)
+    return s
+
+
+def report(dirs):
+    """One table row per arm, and the gain of b and c over a on the questions they share."""
+    rows = {summary(d)["arm"]: (summary(d), read(os.path.join(d, "questions.jsonl"))) for d in dirs}
+    stateless = rows.get("a", (None, None))[1]
+    lines = ["| Arm | Questions | Accuracy | Mean queries | Score | Gain over a | Spend (list $) |", "|---|---|---|---|---|---|---|"]
+    for arm in sorted(rows):
+        s, history = rows[arm]
+        g = gain(history, stateless) if stateless and arm != "a" else None
+        lines.append("| %s | %d | %.2f | %.2f | %.3f | %s | %.2f |" % (arm, s["questions"], s["accuracy"], s["avg_queries"],
+                                                                     s["score"], "-" if g is None else "%+.3f" % g, s["usd"]))
+    print("\n".join(lines))
+    for arm in sorted(rows):
+        print(json.dumps(rows[arm][0]))
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("fetch")
+    sub.add_parser("check-port")
+    r = sub.add_parser("run")
+    r.add_argument("--arm", choices="abc", required=True)
+    r.add_argument("--run", type=int, default=0, help="run index: picks the question order")
+    r.add_argument("--questions", type=int, default=PRE + POST)
+    r.add_argument("--max-usd", type=float, default=15.0, help="stop before the next question past this list spend")
+    r.add_argument("--binary", default=BINARY)
+    r.add_argument("--out", help="run directory; an existing one resumes after its last question")
+    rep = sub.add_parser("report")
+    rep.add_argument("dirs", nargs="+")
+    a = p.parse_args(argv)
+    if a.cmd == "fetch":
+        fetch()
+    elif a.cmd == "check-port":
+        check_port()
+    elif a.cmd == "run":
+        run(a)
+    else:
+        report(a.dirs)
+
+
+if __name__ == "__main__":
+    main()
