@@ -685,7 +685,7 @@ def reconciles(events):
         if e.get("event") == "dedupe" and e.get("action") != "reconcile":
             own[(e["session"], e["name"])] = e.get("address")
         elif e.get("event") == "dedupe" and e.get("copy"):
-            out.append((e, e.get("remembered") or own.get((e["session"], e["name"]))))
+            out.append((e, e.get("remembered") or own.get((e["session"], e.get("name")))))
     return out
 
 

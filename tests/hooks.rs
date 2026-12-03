@@ -1987,6 +1987,43 @@ fn a_flag_hides_a_memory_until_reconcile_rewrites_it_from_the_note() {
 }
 
 #[test]
+fn flags_are_numbered_after_the_facts_and_only_the_repos_own_reach_dedupe() {
+    let w = World::new("flag-after-facts");
+    w.branch("feat/x");
+    let home = w.home.join(".monot");
+    let repo = home.join("repos").join(APP);
+    w.memory(&repo, "walrus-encoding", "gotcha", OLD, "The walrus export writes UTF-16", "The walrus export writes UTF-16 files.");
+    w.memory(&home.join("global"), "kiwi-rule", "preference", OLD, "Kiwi imports run on Mondays", "Kiwi imports run on Mondays.");
+    let address = format!("{APP}/walrus-encoding");
+    let mut m = Mcp::start(&w);
+    let (text, err) = m.tool("flag", json!({"address": address, "note": "It writes UTF-8 now."}));
+    assert!(!err && text.contains("until extraction rewrites it"), "{text}");
+    let (text, err) = m.tool("flag", json!({"address": "global/kiwi-rule", "note": "Kiwi imports run on Fridays now."}));
+    assert!(!err && text.contains("Extraction never rewrites it"), "{text}");
+    m.close();
+
+    let p = Provider::start(vec![
+        answer(json!({"facts": [{"type": "state", "name": "kiwi-shipped", "description": "The kiwi importer shipped",
+            "body": "The kiwi importer shipped."}], "claude_md_rules": []})),
+        answer(json!({"decisions": [
+            {"fact": 0, "action": "new", "address": "", "description": "", "body": ""},
+            {"fact": 1, "action": "reconcile", "address": address,
+             "description": "The walrus export writes UTF-8", "body": "The walrus export writes UTF-8 files."}]})),
+    ]);
+    extraction_on(&w, &p);
+    w.turn("S1", &[at(user("Ship the kiwi importer"), "2026-10-26T16:20:00.000Z"),
+                   at(said("Shipped.", None), "2026-10-26T16:22:47.500Z")], "");
+    let run = extracted_to_end(&w, "S1");
+    let input = p.requests()[1].1["messages"][1]["content"].as_str().unwrap().to_string();
+    assert!(input.ends_with(&format!("Flags:\n\nFlag 1 {address}\nNote: It writes UTF-8 now.")), "{input}");
+    assert!(!input.contains("Fridays"), "a global memory's flag does not reach dedupe: {input}");
+    assert_eq!((run["new"].as_u64(), run["reconcile_flags"].as_u64(), run["reconciled"].as_u64()), (Some(1), Some(1), Some(1)), "{run}");
+    let line = &dedupe_lines(&w, "reconcile")[0];
+    assert_eq!((&line["flag"], &line["name"], &line["why"]), (&json!(address), &Value::Null, &Value::Null), "{line}");
+    assert!(fs::read_to_string(repo.join("walrus-encoding.md")).unwrap().ends_with("\n\nThe walrus export writes UTF-8 files.\n"));
+}
+
+#[test]
 fn a_dropped_reconcile_writes_nothing_and_a_secret_in_its_rewrite_logs_the_rule() {
     let w = World::new("reconcile-drops");
     w.branch("feat/x");
