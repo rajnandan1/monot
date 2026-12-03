@@ -974,18 +974,23 @@ pub fn show(from: Option<&str>, to: Option<&str>, memories: bool) -> Result<Stri
     })
 }
 
-/// `monot stats [--memories] [FROM [TO]]`: the `stats` tool's text on stdout.
-pub fn cli(args: &[&str]) -> crate::Result<()> {
+pub const HELP: &str = "\
+Usage: monot stats [--memories] [FROM [TO]]
+
+Prints the daily stats from FROM to TO, local days as YYYY-MM-DD, both included: the
+7 days up to today when left out. After the totals come the cost per used memory, the
+added tokens, the cached input share and the split by model.
+--memories adds the memories used most and those delivered 5 or more times and never
+used, from uses.jsonl.
+";
+
+/// `monot stats [--memories] [FROM [TO]]`: the `stats` tool's text.
+pub fn cli(args: &[&str]) -> Result<String, String> {
     let days: Vec<&str> = args.iter().copied().filter(|a| *a != "--memories").collect();
     if days.len() > 2 || days.iter().any(|d| d.starts_with('-')) {
-        eprintln!("usage: monot stats [--memories] [FROM [TO]]");
-        return Ok(());
+        return Err(HELP.into());
     }
-    match show(days.first().copied(), days.get(1).copied(), days.len() < args.len()) {
-        Ok(text) => println!("{text}"),
-        Err(e) => eprintln!("{e}"),
-    }
-    Ok(())
+    Ok(show(days.first().copied(), days.get(1).copied(), days.len() < args.len())? + "\n")
 }
 
 /// One row's 19 columns, None where the row lacks the field.

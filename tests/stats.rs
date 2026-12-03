@@ -425,7 +425,10 @@ fn the_stats_tool_and_command_show_the_memory_lists_of_the_uses_file() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(stdout.ends_with(&format!("\nNo row from 2026-01-10 to 2026-01-10.\n{lists}\n")), "{stdout}");
     let out = cli(&["2026-01-10", "2026-01-11", "2026-01-12"]);
-    assert!(out.stdout.is_empty() && String::from_utf8_lossy(&out.stderr).starts_with("usage: monot stats"), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.code() == Some(1) && out.stdout.is_empty() && stderr.starts_with("monot: Usage: monot stats"), "{out:?}");
+    let out = cli(&["--memories", "2026-02-30"]);
+    assert!(out.status.code() == Some(1) && String::from_utf8_lossy(&out.stderr).contains("\"2026-02-30\" is not a date"), "{out:?}");
 }
 
 /// Spec tests 4 and 5: the used signal reads the line's identifiers, else the memory file. No transcript, no turn or

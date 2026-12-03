@@ -71,7 +71,6 @@ fn run(args: &[String], started: u128) {
         ["deliver"] => pick::deliver(started),
         ["update", "--job"] => update::job(),
         ["stats", "--job"] => stats::job(),
-        ["stats", rest @ ..] => stats::cli(rest),
         _ => return,
     };
     if let Err(e) = result {
@@ -97,6 +96,8 @@ fn user_command(args: &[&str]) -> Option<std::result::Result<String, String>> {
         ["suggestions"] => cli::suggestions(&cwd(), &home(), None),
         ["suggestions", flag @ ("--apply" | "--drop"), n] => cli::suggestions(&cwd(), &home(), Some((flag, n))),
         ["suggestions", ..] => Err(cli::SUGGESTIONS_HELP.into()),
+        ["stats", "--help" | "-h"] => Ok(stats::HELP.into()),
+        ["stats", rest @ ..] if rest != ["--job"] => stats::cli(rest),
         _ => return None,
     })
 }
