@@ -38,8 +38,8 @@ const STALE: Duration = Duration::from_secs(2 * extract::DEADLINE.as_secs());
 /// The prompt hook starts the job for a prompt that passed every skip rule or failed only the short rule, when picks
 /// are on, the prompt has a plain `prompt_id` and the session has calls left (spec 3.2). The hook never waits for the job.
 /// A short prompt gets a pick because the job reads the session: `yes` or `merge it` often starts the work.
-pub fn start(input: &Value, s: &Value) -> crate::Result<()> {
-    let on = Settings::load(&crate::home()).ok().filter(|t| t.pick);
+pub fn start(input: &Value, s: &Value, toml: &str) -> crate::Result<()> {
+    let on = Settings::parse(toml).ok().filter(|t| t.pick);
     let Some((id, settings)) = prompt_id(input).zip(on) else {
         return Ok(());
     };
@@ -105,7 +105,8 @@ fn pick(input: &Value, sid: &str, line: &mut Value) -> crate::Result<Option<Valu
     );
     let named = named_text(prompt, &folder, &scanner, line);
     let s = crate::load_session(sid)?.1;
-    let unseen = |c: &index::Candidate| !crate::seen(&s, &c.address);
+    let now = crate::now_ms() as i64;
+    let unseen = |c: &index::Candidate| !crate::seen(&s, &c.address) && index::flag_note(c, now).is_none();
     let memories = ix.all(&scopes)?;
     line["memories"] = json!(memories.len());
     let memories: Vec<_> = memories.into_iter().filter(unseen).collect();
@@ -311,7 +312,7 @@ fn take(taken: &Path, sid: &str, id: &str, started: u128) -> crate::Result<()> {
         json!({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": result["text"]}})
     );
     crate::log(json!({"event": "deliver", "session": sid, "prompt_id": id, "ms": crate::now_ms() - started,
-                      "memory": address}));
+                      "memory": address, "chars": result["text"].as_str().map_or(0, |t| t.chars().count())}));
     Ok(())
 }
 

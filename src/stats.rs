@@ -7,12 +7,16 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::LazyLock;
+use std::time::{Duration, Instant};
 
 const DAY_SECS: u64 = 24 * 60 * 60;
 /// A row written this long after its day ended is final (ticket 05).
 const FINAL_MS: u64 = 72 * 60 * 60 * 1000;
 /// The harness's `turn_of`: a transcript writes a prompt's line up to about 10 s after the hook runs.
 const NEAR_MS: i64 = 15_000;
+/// The harness's `OWN_TURN_MS` and `QUEUED_MS`: how near its hook a prompt's own line and a queued line land.
+const OWN_TURN_MS: i64 = 1000;
+const QUEUED_MS: std::ops::RangeInclusive<i64> = -2500..=3000;
 /// The harness's `line_idents`: the identifiers an injected line of at most this many characters carries.
 const LINE_CHARS: usize = 200;
 const EDITS: [&str; 4] = ["Edit", "Write", "NotebookEdit", "MultiEdit"];
@@ -44,6 +48,27 @@ struct Verdicts {
 struct Late {
     late: u64,
     judged: u64,
+}
+
+#[derive(Serialize, Default)]
+struct Added {
+    injections: u64,
+    picks: u64,
+    pushes: u64,
+    hot: u64,
+}
+
+#[derive(Serialize, Default)]
+struct Cached {
+    read: u64,
+    total: u64,
+}
+
+#[derive(Serialize, Default)]
+struct ByModel {
+    sessions: usize,
+    injections: u64,
+    used_signal: Used,
 }
 
 #[derive(Serialize, Default)]
@@ -94,6 +119,11 @@ struct Row {
     own_tool_calls: Counts,
     update_check: Counts,
     errors: u64,
+    added_tokens: Added,
+    cached_input: Cached,
+    models: BTreeMap<String, ByModel>,
+    hot_delivered: u64,
+    hot_used: Used,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -115,6 +145,10 @@ fn dir() -> PathBuf {
 
 pub fn rows_file() -> PathBuf {
     dir().join("daily.jsonl")
+}
+
+pub fn uses_file() -> PathBuf {
+    crate::home().join("uses.jsonl")
 }
 
 /// The stats lock of the job and the `stats` tool, held until the file drops; None while another process holds it.
@@ -139,9 +173,22 @@ pub fn job() -> crate::Result<()> {
 }
 
 fn attempt() -> crate::Result<()> {
-    let Some(_lock) = lock()? else {
-        return Ok(());
+    let (lines, files) = {
+        let Some(_lock) = lock()? else {
+            return Ok(());
+        };
+        let Some(read) = recompute_due()? else {
+            return Ok(());
+        };
+        read
     };
+    write_uses(&lines, &files)
+}
+
+type Read = (Vec<(String, Value)>, HashMap<String, PathBuf>);
+
+/// The rows, once in 24 hours; the caller holds `lock()`.
+fn recompute_due() -> crate::Result<Option<Read>> {
     let path = dir().join("state.json");
     let mut state: State = fs::read_to_string(&path)
         .ok()
@@ -149,16 +196,24 @@ fn attempt() -> crate::Result<()> {
         .unwrap_or_default();
     let now = crate::now_secs();
     if now.abs_diff(state.attempted_at) < DAY_SECS {
-        return Ok(());
+        return Ok(None);
     }
     state.attempted_at = now;
     crate::write_atomic(&path, &serde_json::to_string(&state)?)?;
-    recompute()
+    if let Err(e) = crate::history::prune(&crate::home(), &crate::user_home()) {
+        crate::log(json!({"event": "error", "cmd": "history", "error": e.to_string()}));
+    }
+    rebuild().map(Some)
 }
 
 /// Computes every open day's row and replaces the rows file in one write; the caller holds `lock()`. An open day has
 /// log lines and either no row or a row written less than 72 hours after the day ended.
 pub fn recompute() -> crate::Result<()> {
+    rebuild().map(drop)
+}
+
+/// `recompute`, returning the log lines and the transcripts it read.
+fn rebuild() -> crate::Result<Read> {
     let now = crate::now_ms() as u64;
     // ken: whole-log read each run; an offset index when the read is measured over 1 s
     let log = read_or_empty(&crate::home().join("log").join("monot.jsonl"))?;
@@ -188,11 +243,10 @@ pub fn recompute() -> crate::Result<()> {
     }
     let mut finals = HashSet::new();
     for day in open.keys() {
-        if let Some(w) = written.get(*day) {
-            let end: i64 = sql("SELECT unixepoch(?1, '+1 day', 'utc')", *day)?;
-            if *w >= end as u64 * 1000 + FINAL_MS {
-                finals.insert(*day);
-            }
+        if let Some(w) = written.get(*day)
+            && *w >= day_end_ms(day)? + FINAL_MS
+        {
+            finals.insert(*day);
         }
     }
     let versions = versions_by_day(&lines);
@@ -208,12 +262,138 @@ pub fn recompute() -> crate::Result<()> {
             (*day, row)
         })
         .collect();
-    check_transcripts(&lines, &mut fresh);
+    let files = transcripts();
+    check_transcripts(&lines, &mut fresh, &files);
     for (day, row) in fresh {
         rows.insert(day.to_string(), serde_json::to_vec(&row)?);
     }
     let text: Vec<u8> = rows.into_values().flat_map(|mut l| { l.push(b'\n'); l }).collect();
-    Ok(crate::write_atomic(&rows_file(), &text)?)
+    crate::write_atomic(&rows_file(), &text)?;
+    Ok((lines, files))
+}
+
+/// One memory's line in the uses file.
+#[derive(Serialize, Default)]
+struct Uses<'a> {
+    address: &'a str,
+    delivered: u64,
+    used: u64,
+    sessions_used: usize,
+    last_used: Option<&'a str>,
+}
+
+/// One memory's counts on one local day, with the sessions where the used signal said yes.
+#[derive(Serialize, Deserialize, Default)]
+struct DayUses {
+    delivered: u64,
+    used: u64,
+    sessions: std::collections::BTreeSet<String>,
+}
+
+type UsesByDay = BTreeMap<String, BTreeMap<String, DayUses>>;
+
+/// A final day's counts, one line per day in `stats/uses-days.jsonl`, so a run reads only the open days' transcripts.
+#[derive(Deserialize)]
+struct UsesDay {
+    day: String,
+    uses: BTreeMap<String, DayUses>,
+}
+
+fn uses_days_file() -> PathBuf {
+    dir().join("uses-days.jsonl")
+}
+
+/// The uses file from the whole log: each memory the gate injected or a pick delivered, how often the used signal said
+/// yes, in how many sessions, and the local day of the last yes. Every other kind of line, a push included, is left out.
+/// Only the job writes it, after it lets go of the stats lock, and then loads it into the index for demotion and the hot cache.
+fn write_uses(lines: &[(String, Value)], files: &HashMap<String, PathBuf>) -> crate::Result<()> {
+    let mut finals: UsesByDay = String::from_utf8_lossy(&read_or_empty(&uses_days_file())?)
+        .lines()
+        .filter_map(|l| serde_json::from_str::<UsesDay>(l).ok())
+        .map(|d| (d.day, d.uses))
+        .collect();
+    let picks = picks_of(lines);
+    let mut open: UsesByDay = BTreeMap::new();
+    let mut given: HashMap<&str, Vec<(&str, &Value)>> = HashMap::new();
+    for (day, e) in lines.iter().filter(|(day, _)| !finals.contains_key(day)) {
+        let counts = open.entry(day.clone()).or_default();
+        let memories = match e["event"].as_str() {
+            Some("recall") => gate_injections(e),
+            Some("deliver") => e["memory"].as_str().filter(|m| !m.is_empty()).into_iter().collect(),
+            _ => continue,
+        };
+        for address in &memories {
+            counts.entry(address.to_string()).or_default().delivered += 1;
+        }
+        if !memories.is_empty() {
+            given.entry(e["session"].as_str().unwrap_or("")).or_default().push((day, e));
+        }
+    }
+    for (sid, items) in given {
+        let Some(data) = files.get(sid).and_then(|p| fs::read(p).ok()) else {
+            continue;
+        };
+        let s = Session::new(&data);
+        for (day, e) in items {
+            let yes: Vec<&str> = if e["event"] == "recall" {
+                let verdicts = injections_used(&s, e).map(|(_, v)| v).unwrap_or_default();
+                verdicts.into_iter().filter(|(_, v)| *v == Some(true)).map(|(a, _)| a).collect()
+            } else {
+                e["memory"].as_str().filter(|_| pick_used(&s, e, &picks) == Some(true)).into_iter().collect()
+            };
+            for address in yes {
+                let u = open.get_mut(day).and_then(|c| c.get_mut(address)).expect("counted as delivered above");
+                u.used += 1;
+                u.sessions.insert(sid.to_string());
+            }
+        }
+    }
+    let now = crate::now_ms() as u64;
+    let mut ended = vec![];
+    for day in open.keys() {
+        if day_end_ms(day)? + FINAL_MS <= now {
+            ended.push(day.clone());
+        }
+    }
+    if !ended.is_empty() {
+        for day in ended {
+            let uses = open.remove(&day).unwrap_or_default();
+            finals.insert(day, uses);
+        }
+        let mut text = String::new();
+        for (day, uses) in &finals {
+            text.push_str(&serde_json::to_string(&json!({"day": day, "uses": uses}))?);
+            text.push('\n');
+        }
+        crate::write_atomic(&uses_days_file(), &text)?;
+    }
+    let mut uses: BTreeMap<&str, Uses> = BTreeMap::new();
+    let mut sessions: HashMap<&str, HashSet<&str>> = HashMap::new();
+    for (day, counts) in finals.iter().chain(&open) {
+        for (address, c) in counts {
+            let u = uses.entry(address).or_insert_with(|| Uses { address, ..Default::default() });
+            u.delivered += c.delivered;
+            u.used += c.used;
+            if c.used > 0 {
+                u.last_used = u.last_used.max(Some(day));
+            }
+            sessions.entry(address).or_default().extend(c.sessions.iter().map(String::as_str));
+        }
+    }
+    let mut text = String::new();
+    for (address, mut u) in uses {
+        u.sessions_used = sessions.get(address).map_or(0, HashSet::len);
+        text.push_str(&serde_json::to_string(&u)?);
+        text.push('\n');
+    }
+    crate::write_atomic(&uses_file(), &text)?;
+    Ok(crate::index::Index::open(&crate::home())?.set_uses(&text)?)
+}
+
+/// When a local day ends, in ms since 1970.
+fn day_end_ms(day: &str) -> crate::Result<u64> {
+    let end: i64 = sql("SELECT unixepoch(?1, '+1 day', 'utc')", day)?;
+    Ok(end as u64 * 1000)
 }
 
 /// One value from the SQLite the binary bundles, which knows the machine's local time (spec section 6.1).
@@ -280,14 +460,16 @@ fn count(lines: &[&Value]) -> Row {
     let mut r = Row::default();
     let mut sessions = HashSet::new();
     let (mut hook, mut pick_ms, mut extraction_ms) = (vec![], vec![], vec![]);
+    let mut chars = Added::default();
     let n = |v: &Value| v.as_u64().unwrap_or(0);
     for e in lines {
-        if let Some(s) = e["session"].as_str().filter(|s| !s.is_empty()) {
+        if let Some(s) = e["session"].as_str().filter(|s| !s.is_empty() && e["event"] != "hot") {
             sessions.insert(s);
         }
         match e["event"].as_str().unwrap_or("") {
             "recall" => {
                 r.prompts += 1;
+                chars.injections += n(&e["chars"]);
                 r.searched += u64::from(e.get("candidates").is_some());
                 r.injections += gate_injections(e).len() as u64;
                 if let Some(via) = e["via"].as_object() {
@@ -311,9 +493,19 @@ fn count(lines: &[&Value]) -> Row {
                 r.pick_cost += e["cost"].as_f64().unwrap_or(0.0);
                 pick_ms.extend(e["ms"].as_i64());
             }
-            "deliver" => r.picks_delivered += 1,
+            "deliver" => {
+                r.picks_delivered += 1;
+                chars.picks += n(&e["chars"]);
+            }
             "pick_drop" => bump(&mut r.pick_drops, &e["reason"]),
-            "pushed" => bump(&mut r.pushes, &e["how"]),
+            "hot" => {
+                r.hot_delivered += 1;
+                chars.hot += n(&e["chars"]);
+            }
+            "pushed" => {
+                bump(&mut r.pushes, &e["how"]);
+                chars.pushes += n(&e["chars"]);
+            }
             "extract" => {
                 r.extraction_runs += u64::from(e.get("to").is_some());
                 r.strikes += u64::from(e.get("strike").is_some());
@@ -344,68 +536,80 @@ fn count(lines: &[&Value]) -> Row {
     r.hook_ms = Spread { median: pct(&mut hook, 0.5), p95: pct(&mut hook, 0.95) };
     r.pick_ms = pct(&mut pick_ms, 0.5);
     r.extraction_ms = pct(&mut extraction_ms, 0.5);
+    r.added_tokens = Added { injections: chars.injections / 4, picks: chars.picks / 4, pushes: chars.pushes / 4, hot: chars.hot / 4 };
     r
 }
 
-/// The transcript numbers of the open days (spec section 5), the harness's checks over one session's transcript at
-/// a time.
-fn check_transcripts(lines: &[(String, Value)], rows: &mut BTreeMap<&str, Row>) {
+/// The transcript numbers of the open days (spec section 5), one session's transcript at a time; the cache share and
+/// the split by model read each session with a line on an open day, by the turns that started on it.
+fn check_transcripts(lines: &[(String, Value)], rows: &mut BTreeMap<&str, Row>, files: &HashMap<String, PathBuf>) {
     let mut recalls: HashMap<&str, Vec<&Value>> = HashMap::new();
-    let mut picks: HashMap<(&str, &str), &Value> = HashMap::new();
-    let mut checks: BTreeMap<&str, Vec<(&str, &Value)>> = BTreeMap::new();
+    let picks = picks_of(lines);
+    let mut checks: HashMap<&str, Vec<(&str, &Value)>> = HashMap::new();
+    let mut days_of: HashMap<&str, HashSet<&str>> = HashMap::new();
+    let mut cleared: HashMap<&str, Vec<i64>> = HashMap::new();
     for (day, e) in lines {
         let sid = e["session"].as_str().unwrap_or("");
         let event = e["event"].as_str().unwrap_or("");
-        match event {
-            "recall" => recalls.entry(sid).or_default().push(e),
-            "pick" => {
-                picks.insert((e["prompt_id"].as_str().unwrap_or(""), e["memory"].as_str().unwrap_or("")), e);
-            }
-            _ => {}
+        if event == "recall" {
+            recalls.entry(sid).or_default().push(e);
+        }
+        if event == "ledger_cleared" {
+            cleared.entry(sid).or_default().extend(e["at"].as_i64());
+        }
+        if !rows.contains_key(day.as_str()) {
+            continue;
+        }
+        if !sid.is_empty() {
+            days_of.entry(sid).or_default().insert(day);
         }
         let check = match event {
             "recall" => !gate_injections(e).is_empty(),
-            "pushed" | "deliver" => true,
+            "pushed" | "deliver" | "hot" => true,
             _ => false,
         };
-        if check && rows.contains_key(day.as_str()) {
+        if check {
             checks.entry(sid).or_default().push((day, e));
         }
     }
-    let files = transcripts();
-    for (sid, items) in checks {
+    let mut names = Names::default();
+    let mut model_sessions: BTreeMap<(String, String), HashSet<&str>> = BTreeMap::new();
+    let sids: std::collections::BTreeSet<&str> = checks.keys().chain(days_of.keys()).copied().collect();
+    for sid in sids {
         let Some(data) = files.get(sid).and_then(|p| fs::read(p).ok()) else {
             continue;
         };
-        let s = Session::new(turn::turns(&data).into_iter().map(|(t, _)| t).collect());
-        for (day, e) in items {
+        let s = Session::new(&data);
+        for (day, e) in checks.remove(sid).unwrap_or_default() {
             let row = rows.get_mut(day).expect("a check only for an open day");
             match e["event"].as_str().unwrap_or("") {
                 "recall" => {
-                    let Some(t) = s.turn_of(e).filter(|&t| s.turns[t].answered) else { continue };
-                    for address in gate_injections(e) {
-                        let ids = match e.get("identifiers") {
-                            Some(map) => Some(strings(&map[address])),
-                            None => memory_idents(address),
-                        };
-                        if let Some(ids) = ids {
-                            row.used_signal.judged += 1;
-                            row.used_signal.yes += u64::from(used(&s.turns[t], &ids, address));
+                    let Some((t, verdicts)) = injections_used(&s, e) else { continue };
+                    let model = (!s.turns[t].model.is_empty()).then(|| names.of(&s.turns[t].model));
+                    for (_, v) in verdicts {
+                        let mut by_model = model.as_ref().map(|m| row.models.entry(m.clone()).or_default());
+                        if let Some(m) = by_model.as_mut() {
+                            m.injections += 1;
+                        }
+                        let Some(v) = v else { continue };
+                        for used in [Some(&mut row.used_signal), by_model.map(|m| &mut m.used_signal)].into_iter().flatten() {
+                            used.judged += 1;
+                            used.yes += u64::from(v);
                         }
                     }
                 }
                 "deliver" => {
-                    let id = e["prompt_id"].as_str().unwrap_or("");
-                    let memory = e["memory"].as_str().unwrap_or("");
-                    let turn = s.turns.iter().find(|t| !id.is_empty() && t.prompt_id == id);
-                    let Some(t) = turn.filter(|t| t.answered) else { continue };
-                    let ids = match picks.get(&(id, memory)).and_then(|p| p.get("identifiers")) {
-                        Some(list) => Some(strings(list)),
-                        None => memory_idents(memory),
-                    };
-                    if let Some(ids) = ids {
+                    if let Some(v) = pick_used(&s, e, &picks) {
                         row.picks_used.judged += 1;
-                        row.picks_used.yes += u64::from(used(t, &ids, memory));
+                        row.picks_used.yes += u64::from(v);
+                    }
+                }
+                "hot" => {
+                    let at = e["at"].as_i64().unwrap_or(0);
+                    let end = cleared.get(sid).into_iter().flatten().copied().filter(|&c| c > at).min();
+                    if let Some(v) = hot_used(&s, e, at, end) {
+                        row.hot_used.judged += 1;
+                        row.hot_used.yes += u64::from(v);
                     }
                 }
                 "pushed" => {
@@ -433,7 +637,99 @@ fn check_transcripts(lines: &[(String, Value)], rows: &mut BTreeMap<&str, Row>) 
                 _ => {}
             }
         }
+        let Some(days) = days_of.get(sid) else { continue };
+        for t in &s.turns {
+            let Some(day) = local_day(t.at).filter(|d| days.contains(d.as_str())) else { continue };
+            let row = rows.get_mut(day.as_str()).expect("an open day of the session");
+            row.cached_input.read += t.cache_read;
+            row.cached_input.total += t.input_tokens;
+            if !t.model.is_empty() {
+                model_sessions.entry((day, names.of(&t.model))).or_default().insert(sid);
+            }
+        }
     }
+    for ((day, model), sessions) in model_sessions {
+        let row = rows.get_mut(day.as_str()).expect("an open day of the session");
+        row.models.entry(model).or_default().sessions = sessions.len();
+    }
+}
+
+/// The local day of a time in ms since 1970; None for 0, a turn without a timestamp.
+fn local_day(ms: i64) -> Option<String> {
+    (ms > 0).then(|| sql("SELECT date(?1, 'unixepoch', 'localtime')", ms / 1000).ok()).flatten()
+}
+
+/// Model names come from transcripts, so each goes through the secret scan, once per run.
+#[derive(Default)]
+struct Names {
+    scanner: Option<crate::scan::Scanner>,
+    seen: HashMap<String, String>,
+}
+
+impl Names {
+    fn of(&mut self, model: &str) -> String {
+        if let Some(name) = self.seen.get(model) {
+            return name.clone();
+        }
+        let name = self.scanner.get_or_insert_with(crate::scan::Scanner::new).redact(model).0;
+        self.seen.insert(model.to_string(), name.clone());
+        name
+    }
+}
+
+type Picks<'a> = HashMap<(&'a str, &'a str), &'a Value>;
+type Judged<'a> = Vec<(&'a str, Option<bool>)>;
+
+/// Each pick line by its prompt and memory.
+fn picks_of(lines: &[(String, Value)]) -> Picks<'_> {
+    lines
+        .iter()
+        .filter(|(_, e)| e["event"] == "pick")
+        .map(|(_, e)| ((e["prompt_id"].as_str().unwrap_or(""), e["memory"].as_str().unwrap_or("")), e))
+        .collect()
+}
+
+/// The turn that answered a recall line, and the used signal of each memory its gate injected: None for a memory with
+/// no identifiers on the line and no file. None when no answered turn is found.
+fn injections_used<'a>(s: &Session, e: &'a Value) -> Option<(usize, Judged<'a>)> {
+    let t = s.turn_of(e).filter(|&t| s.turns[t].answered)?;
+    let verdicts = gate_injections(e)
+        .into_iter()
+        .map(|address| {
+            let ids = match e.get("identifiers") {
+                Some(map) => Some(strings(&map[address])),
+                None => memory_idents(address),
+            };
+            (address, ids.map(|ids| used(&s.turns[t], &ids, address)))
+        })
+        .collect();
+    Some((t, verdicts))
+}
+
+/// The used signal of a delivered pick: its prompt by `promptId`, its identifiers from its pick line, else its file.
+/// None when the turn is not found or not answered, or the memory has neither.
+fn pick_used(s: &Session, e: &Value, picks: &Picks) -> Option<bool> {
+    let id = e["prompt_id"].as_str().unwrap_or("");
+    let memory = e["memory"].as_str().unwrap_or("");
+    let t = s.turns.iter().find(|t| !id.is_empty() && t.prompt_id == id).filter(|t| t.answered)?;
+    let ids = match picks.get(&(id, memory)).and_then(|p| p.get("identifiers")) {
+        Some(list) => strings(list),
+        None => memory_idents(memory)?,
+    };
+    Some(used(t, &ids, memory))
+}
+
+/// The used signal of a hot-cache memory: yes when an answered turn of its context window, after the hot line and before
+/// the next compaction cleared the ledger, uses it. None with no such turn, or with neither identifiers nor a file.
+fn hot_used(s: &Session, e: &Value, at: i64, end: Option<i64>) -> Option<bool> {
+    let memory = e["memory"].as_str().unwrap_or("");
+    let ids = match e.get("identifiers") {
+        Some(list) => strings(list),
+        None => memory_idents(memory)?,
+    };
+    let mut turns = s.turns.iter().filter(|t| t.answered && t.at > at && end.is_none_or(|end| t.at < end)).peekable();
+    turns.peek()?;
+    Some(turns.any(|t| used(t, &ids, memory)))
 }
 
 /// The addresses the gate injected: injected and a candidate, so not a pushed record.
@@ -472,6 +768,8 @@ struct Session {
     real: Vec<usize>,
     /// The tickets the real prompts name, a lower-case form in upper case (the harness's `tickets_in`).
     tickets: HashSet<String>,
+    /// The queued prompts, by time and hash.
+    queued: Vec<(i64, String)>,
 }
 
 enum Verdict {
@@ -481,7 +779,8 @@ enum Verdict {
 }
 
 impl Session {
-    fn new(turns: Vec<Turn>) -> Session {
+    fn new(transcript: &[u8]) -> Session {
+        let turns: Vec<Turn> = turn::turns(transcript).into_iter().map(|(t, _)| t).collect();
         let real: Vec<usize> = (0..turns.len())
             .filter(|&i| turns[i].real && (turns[i].answered || !turns[i].ask.starts_with('/')))
             .collect();
@@ -493,7 +792,7 @@ impl Session {
                 turn::tickets(ask).into_iter().chain(lower)
             })
             .collect();
-        Session { turns, real, tickets }
+        Session { turns, real, tickets, queued: turn::queued(transcript) }
     }
 
     /// The harness's `verdict`: right when the session names an alias of the record or does 2 or more real turns on
@@ -529,7 +828,7 @@ impl Session {
     }
 
     /// The harness's `turn_of`: the turn of the line's prompt hash nearest in time, else the turn nearest in time within
-    /// 15 s, else none.
+    /// 15 s, else none. A queued prompt has no line of its own, so after a hash miss it gets no turn.
     fn turn_of(&self, e: &Value) -> Option<usize> {
         let at = e["started_at"].as_i64().or(e["at"].as_i64());
         let gap = |t: &Turn| at.map_or(0, |a| (t.at - a).abs());
@@ -540,14 +839,19 @@ impl Session {
             return same.map(|(i, _)| i);
         }
         let (i, near) = all.min_by_key(|(_, t)| gap(t))?;
-        (gap(near) <= NEAR_MS).then_some(i)
+        let at = at?;
+        let queued = self.queued.iter().any(|(q, h)| {
+            hash == Some(h.as_str()) && (q - at).abs() <= NEAR_MS
+                || gap(near) > OWN_TURN_MS && QUEUED_MS.contains(&(q - at))
+        });
+        (gap(near) <= NEAR_MS && !queued).then_some(i)
     }
 }
 
 /// The harness's `used_signal`: the turn's assistant text or tool inputs name the memory's file name, the end of its
-/// address, as a whole word (issue 37), or hold an identifier of the line that the prompt does not hold.
+/// address, as a whole word (issue 37), or hold an identifier of the line that the prompt lacks: its text nowhere holds it
+/// with no letter, digit, `_` or `-` right after it.
 fn used(t: &Turn, ids: &[String], address: &str) -> bool {
-    let asked: HashSet<&str> = IDENT.find_iter(&t.ask).map(|m| m.as_str()).collect();
     let mut texts = vec![];
     let mut inputs = vec![];
     for e in &t.events {
@@ -562,7 +866,11 @@ fn used(t: &Turn, ids: &[String], address: &str) -> bool {
     let word = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
     let named = !stem.is_empty()
         && after.match_indices(stem).any(|(i, _)| !word(after[..i].chars().next_back()) && !word(after[i + stem.len()..].chars().next()));
-    named || ids.iter().any(|i| !asked.contains(i.as_str()) && after.contains(i.as_str()))
+    // every start, as `match_indices` skips an occurrence that overlaps the one before
+    let held = |i: &str| {
+        t.ask.char_indices().any(|(at, _)| t.ask[at..].strip_prefix(i).is_some_and(|rest| !word(rest.chars().next())))
+    };
+    named || ids.iter().any(|i| after.contains(i.as_str()) && !held(i))
 }
 
 /// The fallback for a line from before 0.10.0: the identifiers of the memory's file as it stands now, by the harness's
@@ -669,7 +977,8 @@ pub fn table(from: &str, to: &str, locked_out: bool) -> crate::Result<String> {
     }
     let mut lines = vec![first, HEADER.to_string()];
     let mut total: Option<Vec<Option<Cell>>> = None;
-    for row in rows.iter().filter(|r| r["day"].as_str().is_some_and(|d| (from..=to).contains(&d))) {
+    let window: Vec<&Value> = rows.iter().filter(|r| r["day"].as_str().is_some_and(|d| (from..=to).contains(&d))).collect();
+    for row in &window {
         let cells = cells(row);
         lines.push(render(&cells));
         total = Some(match total {
@@ -683,7 +992,134 @@ pub fn table(from: &str, to: &str, locked_out: bool) -> crate::Result<String> {
     let mut total: Vec<Option<Cell>> = total.into_iter().map(|c| c.filter(|c| !matches!(c, Cell::Text(_)))).collect();
     total[0] = Some(Cell::Text("total".into()));
     lines.push(render(&total));
+    lines.extend(summary(&window));
     Ok(lines.join("\n"))
+}
+
+/// The lines after the totals: extraction cost per used memory, the tokens Monot added, the hot cache, and the split by model.
+fn summary(rows: &[&Value]) -> Vec<String> {
+    let sum = |p: &str| rows.iter().filter_map(|r| r.pointer(p).and_then(Value::as_u64)).sum::<u64>();
+    let cost: f64 = rows.iter().filter_map(|r| r["extraction_cost"].as_f64()).sum();
+    let (injections, picks) = (sum("/used_signal/yes"), sum("/picks_used/yes"));
+    let per = match injections + picks {
+        0 => "-".to_string(),
+        n => format!("{:.2} USD", cost / n as f64),
+    };
+    let (read, total) = (sum("/cached_input/read"), sum("/cached_input/total"));
+    let share = (read * 100).checked_div(total).map_or("-".to_string(), |p| format!("{p}%"));
+    let mut models: BTreeMap<&str, [u64; 4]> = BTreeMap::new();
+    for (model, m) in rows.iter().filter_map(|r| r["models"].as_object()).flatten() {
+        let n = |p: &str| m.pointer(p).and_then(Value::as_u64).unwrap_or(0);
+        let counts = models.entry(model).or_default();
+        for (c, p) in counts.iter_mut().zip(["/sessions", "/injections", "/used_signal/yes", "/used_signal/judged"]) {
+            *c += n(p);
+        }
+    }
+    let by_model: Vec<String> = models
+        .iter()
+        .map(|(m, [s, i, y, j])| format!("{m}: sessions {s}, injections {i}, used_signal {y}/{j}"))
+        .collect();
+    vec![
+        format!(
+            "Extraction cost per used memory: {per} ({cost:.2} USD of extraction over {} used-signal yes: {injections} \
+             injections, {picks} picks).",
+            injections + picks
+        ),
+        format!(
+            "Added tokens, estimated as characters / 4: injections {}, picks {}, pushes {}. Cached input share: \
+             {read}/{total} tokens ({share}).",
+            sum("/added_tokens/injections"),
+            sum("/added_tokens/picks"),
+            sum("/added_tokens/pushes")
+        ),
+        format!(
+            "Hot cache: {} memories delivered, {} added tokens, used signal {}/{}.",
+            sum("/hot_delivered"),
+            sum("/added_tokens/hot"),
+            sum("/hot_used/yes"),
+            sum("/hot_used/judged")
+        ),
+        match by_model.is_empty() {
+            true => "By model: no transcript named a model.".to_string(),
+            false => format!("By model, sessions counted once a day: {}.", by_model.join("; ")),
+        },
+    ]
+}
+
+/// The memory lists of the uses file: the 10 memories the used signal said yes to most, then each memory delivered 5 or
+/// more times that it never said yes to, most delivered first.
+fn memories() -> crate::Result<String> {
+    let text = read_or_empty(&uses_file())?;
+    let mut uses: Vec<Value> = String::from_utf8_lossy(&text).lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    if uses.is_empty() {
+        return Ok(format!("{} has no lines yet; the stats job writes it.", uses_file().display()));
+    }
+    let n = |u: &Value, k: &str| u[k].as_u64().unwrap_or(0);
+    let line = |u: &Value| {
+        let last = u["last_used"].as_str().unwrap_or("never");
+        format!(
+            "{} used {} of {} delivered, in {} sessions, last used {last}",
+            u["address"].as_str().unwrap_or(""),
+            n(u, "used"),
+            n(u, "delivered"),
+            n(u, "sessions_used")
+        )
+    };
+    uses.sort_by_key(|u| std::cmp::Reverse((n(u, "used"), n(u, "delivered"))));
+    let mut out = vec![format!("Most used memories, over every day of {}:", uses_file().display())];
+    out.extend(uses.iter().filter(|u| n(u, "used") > 0).take(10).map(line));
+    out.push("Delivered 5 or more times and never used:".to_string());
+    uses.sort_by_key(|u| std::cmp::Reverse(n(u, "delivered")));
+    let unused: Vec<&Value> = uses.iter().filter(|u| n(u, "used") == 0 && n(u, "delivered") >= 5).collect();
+    out.extend(unused.iter().take(20).map(|u| line(u)));
+    if unused.len() > 20 {
+        out.push(format!("and {} more", unused.len() - 20));
+    }
+    Ok(out.join("\n"))
+}
+
+/// The text of the `stats` tool and of `monot stats`: the stats lock waited for up to 10 s, the open days recomputed,
+/// then the table, and with `memories` the memory lists after it.
+pub fn show(from: Option<&str>, to: Option<&str>, memories: bool) -> Result<String, String> {
+    let (from, to) = range(from, to)?;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut held = lock();
+    while matches!(held, Ok(None)) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+        held = lock();
+    }
+    let failed = match &held {
+        Ok(Some(_)) => recompute().err().map(|e| format!("The recompute failed: {e}")),
+        Ok(None) => None,
+        Err(e) => Some(format!("The stats lock failed: {e}")),
+    };
+    let mut text = table(&from, &to, matches!(held, Ok(None))).map_err(|e| e.to_string())?;
+    if memories {
+        text = format!("{text}\n{}", self::memories().map_err(|e| e.to_string())?);
+    }
+    Ok(match failed {
+        Some(e) => format!("{e}\n{text}"),
+        None => text,
+    })
+}
+
+pub const HELP: &str = "\
+Usage: monot stats [--memories] [FROM [TO]]
+
+Prints the daily stats from FROM to TO, local days as YYYY-MM-DD, both included: the
+7 days up to today when left out. After the totals come the cost per used memory, the
+added tokens, the cached input share and the split by model.
+--memories adds the memories used most and those delivered 5 or more times and never
+used, from uses.jsonl.
+";
+
+/// `monot stats [--memories] [FROM [TO]]`: the `stats` tool's text.
+pub fn cli(args: &[&str]) -> Result<String, String> {
+    let days: Vec<&str> = args.iter().copied().filter(|a| *a != "--memories").collect();
+    if days.len() > 2 || days.iter().any(|d| d.starts_with('-')) {
+        return Err(HELP.into());
+    }
+    Ok(show(days.first().copied(), days.get(1).copied(), days.len() < args.len())? + "\n")
 }
 
 /// One row's 19 columns, None where the row lacks the field.

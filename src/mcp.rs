@@ -1,17 +1,17 @@
-use crate::{git, index, record, scan, stats};
+use crate::{git, history, index, record, scan, stats};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::{ServiceExt, schemars, tool, tool_router, transport::stdio};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::fs;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
-use std::time::{Duration, Instant};
 
 const DEFAULT_K: usize = 5;
 const MAX_K: usize = 20;
 const DESCRIPTION_CHARS: usize = 150;
 const TAIL_BYTES: u64 = 64 * 1024;
+const NOTE_CHARS: usize = 300;
 
 #[derive(Deserialize, schemars::JsonSchema)]
 struct RecallParams {
@@ -43,14 +43,44 @@ struct ForgetParams {
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
+struct FlagParams {
+    /// The memory's address, as a recalled line shows it.
+    address: String,
+    /// At most 300 characters: what is wrong and what is true now, such as "X is now Y".
+    note: String,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+struct HistoryParams {
+    /// Words to search for in the turns of past sessions. Leave it out to read one session or to list sessions.
+    query: Option<String>,
+    /// A session id, as a search hit, the list or a memory's `source` line shows it.
+    session: Option<String>,
+    /// The first turn to read; 0 when left out.
+    from: Option<usize>,
+    /// The last turn to read; the session's last turn when left out.
+    to: Option<usize>,
+    /// How many characters of the turn `from` to pass over, as a search hit or a cut read gives it.
+    skip: Option<usize>,
+    /// A time such as 2026-01-10T08:00:01Z, as a memory's `source` line shows it: the read ends at the turn of that time.
+    at: Option<String>,
+    /// True to search or list the sessions of every repository, not only this one.
+    all: Option<bool>,
+    /// How many hits or sessions to return, 1 to 20; 5 hits or 10 sessions when left out.
+    k: Option<usize>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
 struct StatsParams {
     /// The first local day, YYYY-MM-DD; 6 days before `to` when left out.
     from: Option<String>,
     /// The last local day, YYYY-MM-DD; today when left out.
     to: Option<String>,
+    /// True adds the memories used most and those delivered 5 or more times and never used, over every logged day.
+    memories: Option<bool>,
 }
 
-/// Monot's four tools, served over stdio (ticket 18: `monot mcp`).
+/// Monot's six tools, served over stdio (ticket 18: `monot mcp`).
 #[derive(Clone)]
 pub struct Server {
     home: PathBuf,
@@ -68,7 +98,7 @@ pub(crate) enum Kind {
 #[tool_router(server_handler)]
 impl Server {
     #[tool(
-        description = "Search Monot's memories for this repository and the global ones, or read one whole memory by its address. Use it for \"what did we decide about X\" and to expand a recalled line."
+        description = "Search Monot's memories for this repository and the global ones, or read one whole memory by its address. Use it for \"what did we decide about X\" and to expand a recalled line. A whole memory has a `source` line with the session id and the time that it came from; `history` reads the turns of that session."
     )]
     fn recall(&self, Parameters(p): Parameters<RecallParams>) -> Result<String, String> {
         let query = p.query.trim();
@@ -208,26 +238,111 @@ impl Server {
     }
 
     #[tool(
-        description = "How Monot performed, as counts per day: prompts, injections, picks, pushes, facts, cost and hook time. Use when the user asks how Monot did, helped or cost on a day or over a range of days."
+        description = "Report that a memory Monot injected or picked is wrong or out of date, by its address, with a short note on what is true now. Monot stops injecting and picking it, and the next extraction run rewrites it from the note. Use forget when the whole memory should go."
+    )]
+    fn flag(&self, Parameters(p): Parameters<FlagParams>) -> Result<String, String> {
+        let address = p.address.trim();
+        let (path, kind) = file_of(address, &self.home, &self.user_home)
+            .ok_or_else(|| format!("{address} is not a memory address"))?;
+        if matches!(kind, Kind::Handoff) {
+            return Err(format!(
+                "{address} is a handoff record: the next turn on its branch rewrites it, or edit {} yourself",
+                path.display()
+            ));
+        }
+        if !path.is_file() {
+            return Err(format!("no memory at {address}"));
+        }
+        let note = index::squash(&p.note);
+        let n = note.chars().count();
+        if n == 0 {
+            return Err("note is empty".into());
+        }
+        if n > NOTE_CHARS {
+            return Err(format!("note is {n} characters; the limit is {NOTE_CHARS}"));
+        }
+        let (note, rules) = scan::Scanner::new().redact(&note);
+        for rule in &rules {
+            crate::log(json!({"event": "redacted", "session": self.session, "rule": rule, "section": "flag"}));
+        }
+        let at = crate::now_ms() as i64;
+        let line = json!({"address": address, "note": note, "session": self.session, "at": at});
+        fs::create_dir_all(&self.home)
+            .and_then(|()| fs::OpenOptions::new().create(true).append(true).open(self.home.join("flags.jsonl")))
+            .and_then(|mut f| f.write_all(format!("{line}\n").as_bytes()))
+            .map_err(|e| e.to_string())?;
+        index::Index::open(&self.home)
+            .and_then(|ix| ix.flag(address, at, &note))
+            .map_err(|e| e.to_string())?;
+        self.log("flag", json!({"address": address}));
+        Ok(match kind {
+            Kind::Fact if !address.starts_with("global/") => format!(
+                "Flagged {address}: Monot stops injecting and picking it until extraction rewrites it from the note, or for 14 days."
+            ),
+            _ => format!(
+                "Flagged {address}: Monot stops injecting and picking it for 14 days or until its file changes. Extraction never rewrites it, so fix {} yourself if the note should last.",
+                path.display()
+            ),
+        })
+    }
+
+    #[tool(
+        description = "How Monot performed, as counts per day: prompts, injections, picks, pushes, facts, cost and hook time, then cost per used memory, added tokens and a split by model. With memories, also the memories used most and those never used. Use when the user asks how Monot did, helped or cost on a day or over a range of days."
     )]
     fn stats(&self, Parameters(p): Parameters<StatsParams>) -> Result<String, String> {
-        let (from, to) = stats::range(p.from.as_deref(), p.to.as_deref())?;
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut lock = stats::lock();
-        while matches!(lock, Ok(None)) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(100));
-            lock = stats::lock();
-        }
-        let failed = match &lock {
-            Ok(Some(_)) => stats::recompute().err().map(|e| format!("The recompute failed: {e}")),
-            Ok(None) => None,
-            Err(e) => Some(format!("The stats lock failed: {e}")),
-        };
-        let table = stats::table(&from, &to, matches!(lock, Ok(None))).map_err(|e| e.to_string())?;
+        let text = stats::show(p.from.as_deref(), p.to.as_deref(), p.memories.unwrap_or(false))?;
         self.log("stats", json!({}));
-        Ok(match failed {
-            Some(e) => format!("{e}\n{table}"),
-            None => table,
+        Ok(text)
+    }
+
+    #[tool(
+        description = "Search and read the turns of past Claude Code sessions, for when a memory is too short to answer. With `query`: the best turns of this repository's sessions, or of one `session`, each with its session id, turn number, time, branch and a snippet. With `session` and no `query`: that session's turns from `from` to `to`, or the turns that end at the time `at`. A memory's `source` line holds the session id and the time that the memory came from. With neither: this repository's latest sessions, each with its id, start time, branch and first prompt. A read returns at most 8,000 characters and says where to read on; a hit in a long turn gives the `skip` that reaches it. A turn is the prompt and Claude's text in full, and one line of at most 200 characters per tool call; tool output is left out. Secrets are redacted. Only the transcripts that Claude Code still keeps are searched: Claude Code deletes a transcript after `cleanupPeriodDays`, 30 days by default."
+    )]
+    fn history(&self, Parameters(p): Parameters<HistoryParams>) -> Result<String, String> {
+        let given = |s: &Option<String>| s.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        let (query, session) = (given(&p.query), given(&p.session));
+        let identity = match session.is_some() || p.all == Some(true) {
+            true => None,
+            false => Some(self.repo().ok_or("no git repository here; pass all = true for the sessions of every repository")?.identity),
+        };
+        let fail = |e: rusqlite::Error| e.to_string();
+        let mut cache = history::Cache::open(&self.home).map_err(fail)?;
+        let mut sessions = cache
+            .scoped(&self.home, history::transcripts(&self.user_home), identity.as_deref())
+            .map_err(fail)?;
+        if let Some(id) = &session {
+            sessions.retain(|s| s.id == *id);
+            if sessions.is_empty() {
+                return Err(format!("no transcript for session {id}: Claude Code deleted it or never wrote one"));
+            }
+        }
+        if query.is_none() && session.is_none() {
+            let found = history::list(sessions.iter(), p.k.unwrap_or(2 * DEFAULT_K).clamp(1, MAX_K));
+            self.log("history", json!({"mode": "list", "sessions": found.len()}));
+            return Ok(match found.is_empty() {
+                true => "No session has a transcript.".into(),
+                false => found.join("\n"),
+            });
+        }
+        cache.index(&sessions).map_err(fail)?;
+        let Some(query) = query else {
+            let at = match given(&p.at) {
+                Some(at) => Some(crate::turn::ms_of(&at).ok_or("at must be a time such as 2026-01-10T08:00:01Z")?),
+                None => None,
+            };
+            let text = cache.read(&sessions[0], p.from, p.to, p.skip, at)?;
+            self.log("history", json!({"mode": "read", "of": sessions[0].id}));
+            return Ok(text);
+        };
+        let k = p.k.unwrap_or(DEFAULT_K).clamp(1, MAX_K);
+        let found = cache.search(&query, identity.as_deref(), session.as_deref(), k).map_err(fail)?;
+        self.log(
+            "history",
+            json!({"mode": "search", "query_hash": crate::fnv(&query), "hits": found.len(), "sessions": sessions.len()}),
+        );
+        Ok(match found.is_empty() {
+            true => format!("No turn matches in {} sessions.", sessions.len()),
+            false => found.join("\n"),
         })
     }
 
@@ -279,7 +394,7 @@ pub fn serve() -> crate::Result<()> {
         })
 }
 
-fn last_cwd(transcript: &Path) -> Option<String> {
+pub(crate) fn last_cwd(transcript: &Path) -> Option<String> {
     let mut f = fs::File::open(transcript).ok()?;
     let from = f.metadata().ok()?.len().saturating_sub(TAIL_BYTES);
     f.seek(SeekFrom::Start(from)).ok()?;
@@ -325,7 +440,7 @@ pub(crate) fn file_of(address: &str, home: &Path, user_home: &Path) -> Option<(P
 }
 
 /// Ticket 26: a replaced fact's old texts sit beside it as `replaced/<stem>.<timestamp>.md`.
-fn replaced_copies(path: &Path, stem: &str) -> Vec<PathBuf> {
+pub(crate) fn replaced_copies(path: &Path, stem: &str) -> Vec<PathBuf> {
     let dir = path.parent().map(|d| d.join("replaced"));
     fs::read_dir(dir.unwrap_or_default())
         .into_iter()
@@ -344,6 +459,11 @@ fn replaced_copies(path: &Path, stem: &str) -> Vec<PathBuf> {
                 .is_some_and(|t| t.starts_with(|c: char| c.is_ascii_digit()))
         })
         .collect()
+}
+
+/// The file name of a copy in `replaced/`: the stem and the UTC second, without colons.
+pub(crate) fn copy_name(stem: &str, secs: u64) -> String {
+    format!("{stem}.{}.md", record::iso(secs).replace(':', ""))
 }
 
 #[cfg(test)]

@@ -51,7 +51,7 @@ A memory in no repo's scope. Every session may recall it.
 _Avoid_: shared memory, user memory (that is level 3)
 
 **Home**:
-The one directory on a machine that holds all of Monot's state: memories, handoff records, the index and the log.
+The one directory on a machine that holds all of Monot's state: memories, handoff records, the index, the history cache and the log.
 _Avoid_: data dir, store, cache
 
 **Index**:
@@ -139,7 +139,7 @@ A rule that stops Monot for a session or a prompt. It is either a session skip o
 _Avoid_: blacklist, exclusion, filter
 
 **Session skip**:
-A skip rule that turns off every hook for a whole session, such as a headless session, so no hook writes anything, not even a record of the skip. The MCP tools still answer when Claude calls them: `remember` and `forget` change memory files, and each call is logged.
+A skip rule that turns off every hook for a whole session, such as a headless session, so no hook writes anything, not even a record of the skip. The MCP tools still answer when Claude calls them: `remember` and `forget` change memory files, `flag` adds a flag, and each call is logged.
 _Avoid_: disabled session, opt-out
 
 **Prompt skip**:
@@ -195,16 +195,31 @@ The number inside the gate. A candidate with a score below it is injected only t
 _Avoid_: cutoff, gate (that is the rule)
 
 **Injection**:
-Handing recalled memories to Claude as extra context.
+Handing recalled memories to Claude as extra context. The hot cache is not an injection: it comes at session start and counts apart.
 _Avoid_: digest, push (only when contrasting with pull)
 
 **Pick**:
 The one memory, or none, that an LLM chooses for a prompt in a background job that the prompt hook starts, off the prompt path. It reaches Claude with the result of the turn's first tool call that finds it ready, never inside a subagent, and a turn with no tool call drops it. A picked memory skips the gate. Picks are on only when `extract.toml` holds `pick = true`. The file that Monot writes holds that line, so a new install has picks on, and `pick = false` turns them off.
 _Avoid_: prefetch, rerank, suggestion (that is a line for CLAUDE.md)
 
+**History**:
+The turns of past sessions that Claude searches and reads with the `history` tool, as far back as Claude Code keeps their transcripts. A turn is shown as its prompt, Claude's text and one line per tool call, after the secret scan. Monot keeps no transcript of its own.
+_Avoid_: transcript search, session log, archive
+
+**History cache**:
+The searchable cache built from the transcripts that Claude Code keeps, so that a `history` search does not read every transcript. It holds only text that passed the secret scan, and it can be deleted and rebuilt at any time. When Claude Code deletes a transcript, the cache drops that transcript's turns at the next `history` call or the next daily stats run.
+_Avoid_: index (that is built from the memory files), transcript store, archive
+
 **Session ledger**:
-The per-context-window record of which memories were already injected, and which handoff records the window created, so none is injected twice. It is cleared with the context, on clear and compact.
+The per-context-window record of which memories were already injected or added by the hot cache, and which handoff records the window created, so none is injected twice. It is cleared with the context, on clear and compact.
 _Avoid_: seen-set, cache
+
+**Hot cache**:
+Experimental, and off unless `extract.toml` holds `hot = true`. Up to 3 memories that the session start hook adds to Claude's context on startup, clear and compact, before any prompt: the memories of the session's scopes that the used signal said yes to in 3 or more sessions, the most sessions first, then the latest yes, in a budget of 1,500 characters. It skips what recall would drop, never holds a handoff record, and puts each memory in the session ledger. Its `hot` log line is neither an injection nor a pick, so the uses file never counts it. Daily stats count it apart: `hot_delivered`, `hot_used` (the used signal over the answered turns of its context window, from the hot line to the next compaction) and the `hot` part of the added tokens._Avoid_: L0, tier, hot path (that is the prompt path), pinned memories, preload
+
+**Demotion**:
+The part of the gate, off unless `extract.toml` holds `demote = true`, that drops a candidate the uses file shows delivered 5 or more times and never used, unless the identifier rule passes it. The recall log line counts the drops as `demoted`.
+_Avoid_: decay, penalty, blocklist
 
 ### Writing
 
@@ -221,8 +236,16 @@ The step in extraction that compares each proposed fact with the existing memori
 _Avoid_: merge, consolidation, cleanup
 
 **Reconcile**:
-The part of dedupe that rewrites each other memory of the repo that a new fact makes out of date. It can reach the memories the session received, even when no fact looks like them. A memory whose last change is later than the end of the session's last turn is newer than the fact and wins where they disagree.
+The part of dedupe that rewrites each other memory of the repo that a new fact makes out of date. It can reach the memories the session received, even when no fact looks like them. A memory whose last change is later than the end of the session's last turn is newer than the fact and wins where they disagree. Reconcile also gets each flagged memory of the repo with its flag's note, and can rewrite it from the note whatever its last change.
 _Avoid_: strike (that is a failed extraction run), update, sync
+
+**Replaced copy**:
+The old text of a fact that dedupe or a restore rewrote, kept beside it as `replaced/<stem>.<UTC second>.md`. `monot restore <address>` lists a fact's replaced copies and puts one back; the text it overwrites becomes a replaced copy too. Forget deletes them with the fact.
+_Avoid_: backup, version, history
+
+**Flag**:
+Claude's report, through the `flag` MCP tool, that a memory is wrong or out of date, with a short note on what is true now. A flagged memory is not injected and not picked until its file changes, such as by a rewrite, or 14 days pass. The next extraction run of its repo hands the memory and the note to reconcile. The flag lives in `flags.jsonl` in the home and in the index, so recall reads no new file.
+_Avoid_: report, downvote, strike (that is a failed extraction run)
 
 **Provider**:
 The LLM service that extraction and picks send session text to. Monot has one, the Plan provider: SessionStart writes `provider = "claude-code"` to `extract.toml` when the file is missing, and never replaces a file that exists.
@@ -245,15 +268,15 @@ A failed extraction run that is the session's own fault: too long for the model,
 _Avoid_: error, retry
 
 **Suggestion**:
-A line that extraction proposes for a repo's CLAUDE.md, kept in a per-repo file for the user to copy by hand. It is never a fact and never recalled.
+A line that extraction proposes for a repo's CLAUDE.md, kept in a per-repo file until the user applies or drops it with `monot suggestions`. Applying appends the line to CLAUDE.md at the folder root. It is never a fact and never recalled.
 _Avoid_: rule (a rule lives in CLAUDE.md), tip, recommendation
 
 **Own tool call**:
-A call Claude makes to one of Monot's four MCP tools: recall, remember, forget or stats. Extraction and picks never see one, since a memory about using memory is noise and a remembered fact is already stored.
+A call Claude makes to one of Monot's six MCP tools: recall, remember, forget, flag, stats or history. Extraction and picks never see one, since a memory about using memory is noise and a remembered fact is already stored.
 _Avoid_: self call, meta call, memory tool use
 
 **Secret scan**:
-The check every text Monot stores or sends goes through, using gitleaks' rules. A hit drops a fact; in a handoff record or in extraction's input it is replaced by `[REDACTED:<rule-id>]`.
+The check every text Monot stores or sends goes through, using gitleaks' rules. A hit drops a fact; in a handoff record, in extraction's input or in a turn that `history` returns it is replaced by `[REDACTED:<rule-id>]`.
 _Avoid_: sanitizer, secret filter, DLP
 
 ### Measuring
@@ -303,7 +326,7 @@ A candidate labeled useful that the gate did not inject.
 _Avoid_: false negative, gap
 
 **Used signal**:
-The mechanical check that an injected memory was used: the next assistant turn quotes its address, expands it, or repeats one of its identifiers that the prompt lacked. It only sends a label to a person when it disagrees with the judge.
+The mechanical check that an injected memory was used: the next assistant turn quotes its address, expands it, or repeats one of its identifiers that the prompt lacked. The prompt lacks an identifier unless its text holds it with no letter, digit, `_` or `-` right after it, and a queued prompt, which has no transcript line of its own, gets no turn. It only sends a label to a person when it disagrees with the judge.
 _Avoid_: citation check, usage metric
 
 **False injection**:
@@ -351,8 +374,28 @@ A change that cannot make a session worse by design. It never removes or rewrite
 _Avoid_: safe change, sure win, absolute improvement
 
 **Daily stats**:
-One row of counts per day that the binary keeps in the home, so Claude can say how Monot performed. The counts come from the log and the transcripts by mechanical checks only, never from a judge.
+One row of counts per day that the binary keeps in the home, so Claude can say how Monot performed. The counts come from the log and the transcripts by mechanical checks only, never from a judge. From 0.17.0 a row also holds the added tokens, the cached input share and the split by model, and the `stats` tool and `monot stats` show the cost per used memory after the totals.
 _Avoid_: metrics, telemetry, analytics, dashboard
+
+**Added tokens**:
+An estimate of the tokens that the gate's injections, the delivered picks, the handoff record pushes and the hot cache of a day added to context windows, each counted apart: their characters divided by 4. The log records the characters from 0.17.0 on, so an older line counts 0.
+_Avoid_: token cost, context size
+
+**Cached input share**:
+The share of a day's input tokens that came from the prompt cache: `cache_read_input_tokens` over the sum of `input_tokens`, `cache_creation_input_tokens` and `cache_read_input_tokens`, from the `usage` of each assistant message in the transcripts. A message counts once, however many lines Claude Code writes for it. It covers the turns that started that day, in the sessions with a log line that day.
+_Avoid_: cache hit rate
+
+**Split by model**:
+The daily row's counts per model. A turn's model is the `message.model` of its first assistant message that names one; `<synthetic>` names none. A session counts once a day under each model that answered one of its turns that day, and an injection and its used signal count under the model that answered its turn.
+_Avoid_: model breakdown, per-model metrics
+
+**Cost per used memory**:
+The extraction cost of the days shown, divided by their used-signal yes, of injections and picks together. It shows whether extraction pays back.
+_Avoid_: cost per hit, ROI
+
+**Uses file**:
+`uses.jsonl` in the home: one line per memory with `delivered` (the gate's injections and the delivered picks), `used` (the used signal's yes), `sessions_used` (the sessions with a yes) and `last_used` (the local day of the last yes, or null). The stats job rewrites it whole from the whole log on each run. A day that ended more than 72 hours ago keeps its counts in `stats/uses-days.jsonl`, so a run reads only the transcripts of the later days; the first run counts every day the log holds. A push, a hot cache line or any other kind of log line counts nothing. The stats job also copies the file into a table of the index, where the hot cache and demotion read it, so the prompt path reads no new file.
+_Avoid_: usage table, hit counts, use counts
 
 ### Updating
 

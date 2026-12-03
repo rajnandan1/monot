@@ -1275,7 +1275,7 @@ fn mcp_tools_remember_recall_and_forget() {
     let tools = m.call("tools/list", json!({}));
     let mut names: Vec<&str> = tools["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
     names.sort();
-    assert_eq!(names, ["forget", "recall", "remember", "stats"]);
+    assert_eq!(names, ["flag", "forget", "history", "recall", "remember", "stats"]);
 
     let (text, err) = m.tool("remember", json!({"text": "The asana slug is hard-coded in src/slugs.py (ABC-1234): the vendor API rejects anything else.", "description": "The asana slug is hard-coded in src/slugs.py (ABC-1234)", "type": "decision", "scope": "repo", "name": "Asana slug"}));
     assert!(!err && text.starts_with("Stored as github.com/someone/app/asana-slug ("), "{text}");
@@ -1316,6 +1316,7 @@ fn mcp_tools_remember_recall_and_forget() {
     assert!(text.contains("builtin/") && text.contains("/vendor-quirks: The vendor API rejects unknown slugs"), "{text}");
     let (text, _) = m.tool("recall", json!({"query": "github.com/someone/app/asana-slug"}));
     assert!(text.starts_with(&format!("{}\n\n---\nname: asana-slug\n", repo.join("asana-slug.md").display())), "{text}");
+    assert!(text.contains("\nsource: M 20"), "the whole memory names its source session and time for `history`: {text}");
     let (text, _) = m.tool("recall", json!({"query": "zzzz qqqq"}));
     assert_eq!(text, "No memory matches.");
 
@@ -1347,6 +1348,88 @@ fn mcp_tools_remember_recall_and_forget() {
         assert!(log.contains(event), "{event}\n{log}");
     }
     assert!(!log.contains(&token));
+}
+
+#[test]
+fn history_lists_searches_and_reads_past_sessions() {
+    let w = World::new("mcp-history");
+    let transcript = |sid: &str, lines: &[Value]| {
+        let path = w.builtin_dir().with_file_name(format!("{sid}.jsonl"));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, lines.iter().map(|l| l.to_string() + "\n").collect::<String>()).unwrap();
+    };
+    let ask = |time: &str, text: &str| json!({"type": "user", "cwd": w.folder, "timestamp": time, "gitBranch": "feat/x", "message": {"content": text}});
+    let say = |text: &str| json!({"type": "assistant", "cwd": w.folder, "message": {"content": [{"type": "text", "text": text}]}});
+    transcript("S1", &[ask("2026-01-09T08:00:00Z", "Why is the walrus export slow?"), say("It reads every row twice.")]);
+    transcript("M", &[
+        ask("2026-01-10T08:00:00Z", "Plan the heron import."),
+        say("Planned in three steps."),
+        ask("2026-01-10T08:05:00Z", "Remember the plan."),
+        say("Stored."),
+    ]);
+
+    let older = fs::File::options().write(true).open(w.builtin_dir().with_file_name("S1.jsonl")).unwrap();
+    older.set_modified(SystemTime::now() - Duration::from_secs(3600)).unwrap();
+
+    let mut m = Mcp::start(&w);
+    let (text, err) = m.tool("history", json!({}));
+    assert!(!err, "{text}");
+    assert_eq!(text, "M 2026-01-10T08:00:00Z feat/x: Plan the heron import.\nS1 2026-01-09T08:00:00Z feat/x: Why is the walrus export slow?");
+    assert_eq!(m.tool("history", json!({"k": 1})).0, "M 2026-01-10T08:00:00Z feat/x: Plan the heron import.");
+
+    let (text, err) = m.tool("history", json!({"query": "walrus export"}));
+    assert!(!err, "{text}");
+    assert_eq!(text, "S1 turn 0 2026-01-09T08:00:00Z feat/x: [user] Why is the walrus export slow? [assistant] It reads every row twice.");
+    assert_eq!(m.tool("history", json!({"query": "walrus", "session": "M"})).0, "No turn matches in 1 sessions.");
+    assert_eq!(m.tool("history", json!({"query": "walrus", "all": true, "session": " "})).0, text);
+
+    m.tool("remember", json!({"text": "The heron import has three steps.", "description": "The heron import has three steps", "type": "decision", "scope": "repo", "name": "heron-plan"}));
+    let (memory, _) = m.tool("recall", json!({"query": "github.com/someone/app/heron-plan"}));
+    let source: Vec<&str> = memory.lines().find_map(|l| l.strip_prefix("source: ")).unwrap().split(' ').collect();
+    let (text, err) = m.tool("history", json!({"session": source[0], "at": source[1]}));
+    assert!(!err && text.starts_with("Session M: turns 0 to 1 of 2, numbered 0 to 1.\n\n[turn 0 2026-01-10T08:00:00Z feat/x]\n[user] Plan the heron import.\n"), "{text}");
+    assert!(text.ends_with("[turn 1 2026-01-10T08:05:00Z feat/x]\n[user] Remember the plan.\n[assistant] Stored."), "{text}");
+    let (text, _) = m.tool("history", json!({"session": "M", "from": 1}));
+    assert!(text.starts_with("Session M: turns 1 to 1 of 2, numbered 0 to 1.\n\n[turn 1 "), "{text}");
+
+    for (args, what) in [
+        (json!({"session": "nope"}), "no transcript for session nope"),
+        (json!({"session": "M", "at": "soon"}), "at must be a time"),
+        (json!({"session": "M", "from": 7}), "the session has 2 turns"),
+    ] {
+        let (text, err) = m.tool("history", args);
+        assert!(err && text.contains(what), "{text}");
+    }
+    m.close();
+    assert!(w.home.join(".monot/history.db").is_file());
+
+    let log = fs::read_to_string(w.home.join(".monot/log/monot.jsonl")).unwrap();
+    for event in ["\"mode\":\"list\"", "\"mode\":\"search\",\"query_hash\":\"", "\"mode\":\"read\",\"of\":\"M\""] {
+        assert!(log.contains(event), "{event}\n{log}");
+    }
+    assert!(!log.contains("walrus"));
+}
+
+#[test]
+fn history_outside_a_repo_needs_all() {
+    let w = World::new("mcp-history-loose");
+    let loose = World { folder: w.root.join("loose"), ..w.clone() };
+    fs::create_dir_all(&loose.folder).unwrap();
+    let path = w.home.join(".claude/projects/-elsewhere/S1.jsonl");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let lines = [
+        json!({"type": "user", "timestamp": "2026-01-09T08:00:00Z", "message": {"content": "Why is the walrus export slow?"}}),
+        json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "It reads every row twice."}]}}),
+    ];
+    fs::write(path, lines.iter().map(|l| l.to_string() + "\n").collect::<String>()).unwrap();
+    let mut m = Mcp::start(&loose);
+    for args in [json!({"query": "walrus"}), json!({})] {
+        let (text, err) = m.tool("history", args);
+        assert!(err && text.contains("no git repository here; pass all = true"), "{text}");
+    }
+    assert!(m.tool("history", json!({"query": "walrus", "all": true})).0.starts_with("S1 turn 0 2026-01-09T08:00:00Z no-branch: "));
+    assert_eq!(m.tool("history", json!({"all": true})).0, "S1 2026-01-09T08:00:00Z no-branch: Why is the walrus export slow?");
+    m.close();
 }
 
 fn moved_into(w: &World) -> World {
@@ -1406,12 +1489,16 @@ fn the_stats_tool_prints_the_ranges_rows_and_their_totals() {
         "prompts": 12, "injections": 4, "used_signal": {"yes": 2, "judged": 4}, "picks_delivered": 1,
         "pushes": {"settle": 1}, "right_pushes": {"right": 1, "wrong": 0, "unjudged": 0},
         "late_pushes": {"late": 0, "judged": 1}, "extraction_runs": 2, "facts": {"new": 3, "replaced": 0, "skipped": 0, "dropped": 0},
-        "strikes": 0, "pick_cost": 0.0, "extraction_cost": 0.333, "hook_ms": {"median": 35, "p95": 90}, "errors": 1}));
+        "strikes": 0, "pick_cost": 0.0, "extraction_cost": 0.333, "hook_ms": {"median": 35, "p95": 90}, "errors": 1,
+        "models": {"claude-x": {"sessions": 2, "injections": 1, "used_signal": {"yes": 1, "judged": 1}},
+                   "claude-y": {"sessions": 1, "injections": 3, "used_signal": {"yes": 0, "judged": 2}}}}));
     older.as_object_mut().unwrap().remove("picks_used");
     let file: Vec<String> = [
         stats_row("2026-01-08", 1_767_900_000_000, json!({})),
         older,
-        stats_row("2026-01-10", 1_768_100_000_000, json!({})),
+        stats_row("2026-01-10", 1_768_100_000_000, json!({"added_tokens": {"injections": 100, "picks": 50, "pushes": 300, "hot": 120},
+            "cached_input": {"read": 900, "total": 1000}, "hot_delivered": 3, "hot_used": {"yes": 1, "judged": 2},
+            "models": {"claude-x": {"sessions": 1, "injections": 2, "used_signal": {"yes": 1, "judged": 2}}}})),
         stats_row("2026-01-11", 1_768_521_600_000, json!({})),
     ]
     .iter()
@@ -1426,7 +1513,12 @@ fn the_stats_tool_prints_the_ranges_rows_and_their_totals() {
         "{}: the newest row was written at 2026-01-16 05:30:00 local time.\n{STATS_HEADER}\n\
          2026-01-09 0.8.0,0.9.0 3 12 4 2/4 1 - 1 1/1 0/1 2 3 0 - 0 0.33 35/90 1\n\
          2026-01-10 0.9.0 2 10 3 1/3 2 1/2 3 2/3 1/3 5 7 1 2 1 1.81 40/70 0\n\
-         total - - 22 7 3/7 3 - 4 3/4 1/4 7 10 1 - 1 2.14 - 1",
+         total - - 22 7 3/7 3 - 4 3/4 1/4 7 10 1 - 1 2.14 - 1\n\
+         Extraction cost per used memory: 0.46 USD (1.83 USD of extraction over 4 used-signal yes: 3 injections, 1 picks).\n\
+         Added tokens, estimated as characters / 4: injections 100, picks 50, pushes 300. Cached input share: 900/1000 tokens (90%).\n\
+         Hot cache: 3 memories delivered, 120 added tokens, used signal 1/2.\n\
+         By model, sessions counted once a day: claude-x: sessions 3, injections 3, used_signal 2/3; claude-y: sessions 1, \
+         injections 3, used_signal 0/2.",
         rows.display()
     );
     assert!(!err);
@@ -1494,7 +1586,7 @@ fn the_stats_tool_waits_for_the_lock_then_recomputes_the_open_days() {
     assert!(waited >= Duration::from_millis(900) && waited < Duration::from_secs(10), "{waited:?}");
     let lines: Vec<&str> = text.lines().collect();
     assert!(!err && !lines[0].contains("lock"), "{text}");
-    assert_eq!(lines.len(), 5, "6 days back is in the range, 7 days back is not: {text}");
+    assert_eq!(lines.len(), 9, "6 days back is in the range, 7 days back is not, then 4 summary lines: {text}");
     assert_eq!((prompts(lines[3]), prompts(lines[4])), ("2", "3"), "{text}");
     m.close();
 }
@@ -1923,6 +2015,105 @@ fn a_memory_the_session_received_reaches_dedupe_when_no_fact_looks_like_it() {
     assert_eq!((run["reconciled"].as_u64(), run["received"].as_u64()), (Some(1), Some(1)), "{run}");
     assert_eq!(dedupe_lines(&w, "reconcile")[0]["received"], true);
     assert!(fs::read_to_string(repo.join("tuesday-window.md")).unwrap().ends_with("\n\nPayroll runs on any day.\n"));
+}
+
+#[test]
+fn a_flag_hides_a_memory_until_reconcile_rewrites_it_from_the_note() {
+    let w = World::new("flag");
+    w.branch("feat/x");
+    let home = w.home.join(".monot");
+    let repo = home.join("repos").join(APP);
+    w.fillers(&repo);
+    w.memory(&repo, "walrus-encoding", "gotcha", OLD, "The walrus export writes UTF-16", "The walrus export writes UTF-16 files.");
+    let address = format!("{APP}/walrus-encoding");
+    let injected = |sid: &str| {
+        w.hook(&["recall"], sid, json!({"prompt": "which encoding does the walrus export write"}));
+        let line = log_of(&w, "recall").into_iter().rfind(|e| e["session"] == sid).unwrap();
+        (line["injected"].as_array().unwrap().iter().any(|a| *a == json!(address)), line["dropped"]["flagged"].clone())
+    };
+    assert_eq!(injected("S0"), (true, Value::Null));
+
+    let mut m = Mcp::start(&w);
+    let token = format!("ghp_{}", "Zq8Xw3Kp9Lm2Nv7Bc4Rt6Yh1Jd5Fg0Sa3Ew8");
+    let (text, err) = m.tool("flag", json!({"address": address, "note": format!("It writes UTF-8 now, see {token}")}));
+    assert!(!err && text.starts_with(&format!("Flagged {address}: ")), "{text}");
+    for (args, what) in [
+        (json!({"address": format!("{APP}/handoffs/feat--x"), "note": "x"}), "is a handoff record"),
+        (json!({"address": format!("{APP}/nothing-here"), "note": "x"}), "no memory at"),
+        (json!({"address": "../x", "note": "x"}), "is not a memory address"),
+        (json!({"address": address, "note": "  "}), "note is empty"),
+        (json!({"address": address, "note": "n".repeat(301)}), "301 characters"),
+    ] {
+        let (text, err) = m.tool("flag", args);
+        assert!(err && text.contains(what), "{text}");
+    }
+    m.close();
+    let flags = fs::read_to_string(home.join("flags.jsonl")).unwrap();
+    assert_eq!(flags.lines().count(), 1, "{flags}");
+    let flag: Value = serde_json::from_str(flags.trim()).unwrap();
+    assert_eq!((&flag["address"], &flag["note"], &flag["session"]), (&json!(address), &json!("It writes UTF-8 now, see [REDACTED:github-pat]"), &json!("M")));
+    let call = log_of(&w, "mcp").into_iter().find(|e| e["tool"] == "flag").unwrap();
+    assert_eq!(call["address"], json!(address));
+    assert!(!fs::read_to_string(home.join("log/monot.jsonl")).unwrap().contains("UTF-8 now"), "the note stays out of the log");
+    assert_eq!(injected("S2"), (false, json!(1)), "a flagged memory is not injected");
+
+    let p = Provider::start(vec![
+        answer(json!({"facts": [], "claude_md_rules": []})),
+        answer(json!({"decisions": [{"fact": 0, "action": "reconcile", "address": address,
+            "description": "The walrus export writes UTF-8", "body": "The walrus export writes UTF-8 files."}]})),
+    ]);
+    extraction_on(&w, &p);
+    w.turn("S1", &[at(user("Ship the kiwi importer"), "2026-10-26T16:20:00.000Z"),
+                   at(said("Shipped.", None), "2026-10-26T16:22:47.500Z")], "");
+    let run = extracted_to_end(&w, "S1");
+    let input = p.requests()[1].1["messages"][1]["content"].as_str().unwrap().to_string();
+    assert!(input.contains(&format!("{address} [gotcha] ")) && input.contains("The walrus export writes UTF-16 files."), "{input}");
+    assert!(input.ends_with(&format!("New facts:\n\nnone\n\nFlags:\n\nFlag 0 {address}\nNote: It writes UTF-8 now, see [REDACTED:github-pat]")), "{input}");
+    assert_eq!((run["reconcile_flags"].as_u64(), run["reconciled"].as_u64()), (Some(1), Some(1)), "{run}");
+    let line = &dedupe_lines(&w, "reconcile")[0];
+    assert_eq!((&line["flag"], &line["flagged"], &line["why"]), (&json!(address), &json!(true), &Value::Null), "{line}");
+    assert!(fs::read_to_string(repo.join("walrus-encoding.md")).unwrap().ends_with("\n\nThe walrus export writes UTF-8 files.\n"));
+    assert!(injected("S3").0, "the rewrite clears the flag");
+}
+
+#[test]
+fn flags_are_numbered_after_the_facts_and_only_the_repos_own_reach_dedupe() {
+    let w = World::new("flag-after-facts");
+    w.branch("feat/x");
+    let home = w.home.join(".monot");
+    let repo = home.join("repos").join(APP);
+    w.memory(&repo, "walrus-encoding", "gotcha", OLD, "The walrus export writes UTF-16", "The walrus export writes UTF-16 files.");
+    w.memory(&home.join("global"), "kiwi-rule", "preference", OLD, "Kiwi imports run on Mondays", "Kiwi imports run on Mondays.");
+    let address = format!("{APP}/walrus-encoding");
+    let mut m = Mcp::start(&w);
+    let (text, err) = m.tool("flag", json!({"address": address, "note": "It writes UTF-8 now."}));
+    assert!(!err && text.contains("until extraction rewrites it"), "{text}");
+    let (text, err) = m.tool("flag", json!({"address": "global/kiwi-rule", "note": "Kiwi imports run on Fridays now."}));
+    assert!(!err && text.contains("Extraction never rewrites it"), "{text}");
+    m.close();
+
+    let p = Provider::start(vec![
+        answer(json!({"facts": [{"type": "state", "name": "kiwi-shipped", "description": "The kiwi importer shipped",
+            "body": "The kiwi importer shipped."}], "claude_md_rules": []})),
+        answer(json!({"decisions": [
+            {"fact": 0, "action": "new", "address": "", "description": "", "body": ""},
+            {"fact": 1, "action": "reconcile", "address": address,
+             "description": "The walrus export writes UTF-8", "body": "The walrus export writes UTF-8 files."}]})),
+    ]);
+    extraction_on(&w, &p);
+    w.turn("S1", &[at(user("Ship the kiwi importer"), "2026-10-26T16:20:00.000Z"),
+                   at(said("Shipped.", None), "2026-10-26T16:22:47.500Z")], "");
+    let run = extracted_to_end(&w, "S1");
+    let input = p.requests()[1].1["messages"][1]["content"].as_str().unwrap().to_string();
+    assert!(input.ends_with(&format!("Flags:\n\nFlag 1 {address}\nNote: It writes UTF-8 now.")), "{input}");
+    let system = p.requests()[1].1["messages"][0]["content"].as_str().unwrap().to_string();
+    assert!(system.contains("leave it.\n\nA fact marked remembered") && system.contains("\n\nFlags come after the new facts") && system.contains("leave the memory.\n\nMemories whose"), "{system}");
+    assert!(system.contains("and the reconcile decisions of the flags, matching"), "{system}");
+    assert!(!input.contains("Fridays"), "a global memory's flag does not reach dedupe: {input}");
+    assert_eq!((run["new"].as_u64(), run["reconcile_flags"].as_u64(), run["reconciled"].as_u64()), (Some(1), Some(1), Some(1)), "{run}");
+    let line = &dedupe_lines(&w, "reconcile")[0];
+    assert_eq!((&line["flag"], &line["name"], &line["why"]), (&json!(address), &Value::Null, &Value::Null), "{line}");
+    assert!(fs::read_to_string(repo.join("walrus-encoding.md")).unwrap().ends_with("\n\nThe walrus export writes UTF-8 files.\n"));
 }
 
 #[test]
@@ -2387,6 +2578,27 @@ fn a_pick_that_passes_writes_its_result_for_the_tool_hook() {
         "the transcript's copy of the prompt is left out"
     );
     assert_eq!(session_of(&w, "S")["picks"], 1);
+}
+
+#[test]
+fn a_flagged_memory_is_left_out_of_the_pick_list() {
+    let w = World::new("pick-flag");
+    w.branch("feat/x");
+    let repo = w.home.join(".monot/repos/github.com/someone/app");
+    w.memory(&repo, "alpha-walrus-encoding", "gotcha", "", "The walrus export writes UTF-16", "The walrus export writes UTF-16 files.");
+    w.memory(&repo, "bravo-walrus-header", "decision", "", "The walrus export puts the header row first", "The header row comes first.");
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+    let flag = json!({"address": "github.com/someone/app/bravo-walrus-header", "note": "The header row comes last now.", "session": "F", "at": now});
+    put(&w.home.join(".monot/flags.jsonl"), &format!("{flag}\n"));
+    let p = Provider::start(vec![answer(json!({"ids": []}))]);
+    picks_on(&w, &p);
+    let ask = "why does the walrus export drop the header row today";
+    transcript(&w, "S", &[user(ask)]);
+    prompt(&w, "S", "p1", ask);
+    let line = pick_line(&w, "p1");
+    assert_eq!((&line["memories"], &line["listed"]), (&json!(2), &json!(1)), "{line}");
+    let sent = p.requests()[0].1["messages"][1]["content"].as_str().unwrap().to_string();
+    assert!(sent.starts_with("## Memories\n- m1: alpha-walrus-encoding: ") && !sent.contains("bravo"), "{sent}");
 }
 
 #[test]
@@ -2918,6 +3130,8 @@ fn the_first_tool_call_after_a_pick_delivers_it() {
     assert_eq!(lines.len(), 1);
     assert_eq!((&lines[0]["session"], &lines[0]["prompt_id"], &lines[0]["memory"]), (&json!("S"), &json!("p1"), &json!(address)));
     assert!(lines[0]["ms"].is_u64() && lines[0]["at"].is_u64(), "{}", lines[0]);
+    let given = serde_json::from_str::<Value>(out.trim()).unwrap()["hookSpecificOutput"]["additionalContext"].clone();
+    assert_eq!(lines[0]["chars"], given.as_str().unwrap().chars().count(), "the characters the pick added");
     assert!(!pick_file(&w, "S", "p1.json").exists() && !pick_file(&w, "S", "p1.taken").exists());
 
     assert_eq!(w.hook(&["deliver"], "S", json!({"prompt_id": "p1", "tool_name": "Read"})), "", "a later tool call finds nothing");
@@ -3043,9 +3257,10 @@ fn the_log_keeps_the_identifiers_given_to_claude_and_the_pushed_records_branch_a
     start(&w, "E");
     turn(&w, "E", "Build ABC-12 in the docs", "Started.");
     start(&w, "A");
-    assert!(w.pushed("A", "where is ABC-12 now?").is_some());
+    let record = w.pushed("A", "where is ABC-12 now?").expect("the record is pushed");
     let pushed = log_of(&w, "pushed");
     assert_eq!((&pushed[0]["branch"], &pushed[0]["aliases"]), (&json!("feat/x"), &json!(["ABC-12"])), "{pushed:?}");
+    assert_eq!(pushed[0]["chars"], record.chars().count(), "the characters the push added: {record}");
 
     let repo = w.home.join(".monot/repos/github.com/someone/app");
     w.fillers(&repo);
@@ -3058,6 +3273,8 @@ fn the_log_keeps_the_identifiers_given_to_claude_and_the_pushed_records_branch_a
         json!({"github.com/someone/app/export-null-rows": ["ABC-12", "src/export.py", "#345"]}),
         "the line's identifiers after its address: {recall}"
     );
+    let block = &ctx[ctx.find("Recalled memories").expect("the gate's block")..];
+    assert_eq!(recall["chars"], block.chars().count(), "the characters the gate's lines added: {ctx}");
 
     let w = World::new("log-fields-pick");
     w.branch("feat/x");
@@ -3349,4 +3566,169 @@ fn a_session_start_step_that_fails_is_logged_and_the_later_steps_still_run() {
     assert!(errors.iter().any(|e| e["cmd"] == "handoff"), "{errors:?}");
     assert!(w.home.join(".monot/extract.toml").exists(), "the default file is still written");
     wait_for(&w.home.join(".monot/stats/state.json"), "attempted_at");
+}
+
+#[test]
+fn user_commands_print_their_result_even_when_monot_is_off() {
+    let w = World::new("user-commands");
+    let file = w.home.join(".monot/repos/github.com/someone/app/claude-md-suggestions.md");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "- Run make lint (s1, 2026-12-01)\n").unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_monot"))
+            .args(args)
+            .current_dir(w.folder.join(".git"))
+            .env_clear()
+            .env("HOME", &w.home)
+            .env("MONOT", "0")
+            .output()
+            .unwrap();
+        (String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap(), out.status.code())
+    };
+    assert_eq!(run(&["suggestions"]), ("1. Run make lint\n".into(), String::new(), Some(0)));
+    assert!(run(&["suggestions", "--help"]).0.starts_with("Usage: monot suggestions"));
+    assert!(run(&["restore"]).0.starts_with("Usage: monot restore"));
+    let (out, err, code) = run(&["restore", "global/x", "--to", "1"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)));
+    assert!(err.starts_with("monot: no replaced copy of global/x"), "{err}");
+    assert_eq!(run(&["suggestions", "--apply", "1"]).2, Some(0));
+    assert_eq!(fs::read_to_string(w.folder.join("CLAUDE.md")).unwrap(), "- Run make lint\n");
+    for args in [&["restore", "a", "b", "c"][..], &["suggestions", "--apply"], &["suggestions", "--keep", "1"]] {
+        let (out, err, code) = run(args);
+        assert_eq!((out.as_str(), code), ("", Some(1)), "{args:?}");
+        assert!(err.starts_with("monot: Usage: monot"), "{err}");
+    }
+    let replaced = file.with_file_name("replaced");
+    fs::create_dir_all(&replaced).unwrap();
+    fs::write(replaced.join("deploy.2026-12-01T000000Z.md"), "old").unwrap();
+    fs::write(file.with_file_name("deploy.md"), "new").unwrap();
+    assert_eq!(run(&["restore", "github.com/someone/app/deploy", "--to", "1"]).2, Some(0));
+    assert_eq!(fs::read_to_string(file.with_file_name("deploy.md")).unwrap(), "old");
+    let log = fs::read_to_string(w.home.join(".monot/log/monot.jsonl")).unwrap();
+    let event: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    assert_eq!((&event["event"], &event["address"], &event["to"]), (&json!("restore"), &json!("github.com/someone/app/deploy"), &json!("1")));
+}
+
+/// Made-up uses-file lines, and a stats state that keeps the session-start job from rewriting them.
+fn uses(w: &World, lines: &[(&str, u64, u64, u64, Option<&str>)]) {
+    let text: String = lines
+        .iter()
+        .map(|(a, d, u, s, l)| json!({"address": a, "delivered": d, "used": u, "sessions_used": s, "last_used": l}).to_string() + "\n")
+        .collect();
+    fs::create_dir_all(w.home.join(".monot/stats")).unwrap();
+    fs::write(w.home.join(".monot/uses.jsonl"), text).unwrap();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    fs::write(w.home.join(".monot/stats/state.json"), json!({"attempted_at": now.as_secs()}).to_string()).unwrap();
+}
+
+fn hot_of(out: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(out.trim()).ok()?;
+    assert_eq!(v["hookSpecificOutput"]["hookEventName"], "SessionStart", "{out}");
+    Some(v["hookSpecificOutput"]["additionalContext"].as_str()?.to_string())
+}
+
+#[test]
+fn session_start_adds_no_hot_cache_without_a_hot_line() {
+    let w = World::new("hot-off");
+    let repo = w.home.join(".monot/repos/github.com/someone/app");
+    let src = "source: E 2026-01-02T03:04:05Z\n";
+    w.memory(&repo, "queue-drains-nightly", "decision", src, "The export queue drains nightly", "The export queue drains nightly at 02:00.");
+    uses(&w, &[("github.com/someone/app/queue-drains-nightly", 9, 5, 4, Some("2026-11-20"))]);
+
+    assert!(hot_of(&w.hook(&["handoff"], "S", json!({"source": "startup"}))).is_none());
+    assert!(log_of(&w, "hot").is_empty());
+}
+
+#[test]
+fn session_start_adds_the_most_used_memories_once_per_context_window_with_hot_on() {
+    let w = World::new("hot");
+    w.branch("feat/x");
+    fs::create_dir_all(w.folder.join("src")).unwrap();
+    let repo = w.home.join(".monot/repos/github.com/someone/app");
+    let app = |stem: &str| format!("github.com/someone/app/{stem}");
+    w.fillers(&repo);
+    let src = "source: E 2026-01-02T03:04:05Z\n";
+    w.memory(&repo, "queue-drains-nightly", "decision", src, "The export queue drains nightly", "The export queue drains nightly at 02:00, never by hand.");
+    w.memory(&w.home.join(".monot/global"), "tabs-in-makefiles", "preference", src, "Tabs in Makefiles", "Makefiles use tabs; every other file uses four spaces.");
+    let long = "The release checklist runs the whole suite, tags the commit and waits for the build. ".repeat(30);
+    w.memory(&repo, "release-checklist", "gotcha", src, "The release checklist waits for the build", &long);
+    w.memory(&repo, "two-sessions", "decision", src, "Used in two sessions", "Only two sessions used this.");
+    w.memory(&repo, "flagged-note", "decision", src, "Flagged", "Claude flagged this note.");
+    w.memory(&repo, "gone-pointer", "pointer", src, "Points at a gone file", "See src/gone.py for the export.");
+    w.memory(&repo, "old-state", "state", &format!("{src}expires: 2026-01-16\n"), "Expired", "The deploy is frozen.");
+    fs::create_dir_all(repo.join("handoffs")).unwrap();
+    fs::write(repo.join("handoffs/feat--x.md"), "---\nbranch: feat/x\n---\n\nA handoff record.\n").unwrap();
+    let flagged_at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64 + 1;
+    let flag = json!({"address": app("flagged-note"), "note": "wrong now", "session": "F", "at": flagged_at});
+    fs::write(w.home.join(".monot/flags.jsonl"), format!("{flag}\n")).unwrap();
+    uses(&w, &[
+        (&app("queue-drains-nightly"), 9, 5, 4, Some("2026-11-20")),
+        ("global/tabs-in-makefiles", 9, 3, 3, Some("2026-11-25")),
+        (&app("release-checklist"), 9, 4, 4, Some("2026-11-10")),
+        (&app("two-sessions"), 9, 9, 2, Some("2026-11-30")),
+        (&app("flagged-note"), 9, 9, 9, Some("2026-11-30")),
+        (&app("gone-pointer"), 9, 9, 9, Some("2026-11-30")),
+        (&app("old-state"), 9, 9, 9, Some("2026-11-30")),
+        (&app("handoffs/feat--x"), 9, 9, 9, Some("2026-11-30")),
+    ]);
+    fs::create_dir_all(w.home.join(".monot/update")).unwrap();
+    fs::write(w.home.join(".monot/update/state.json"), r#"{"attempted_at":1,"failures":4,"message":"Monot could not update itself: x."}"#).unwrap();
+
+    fs::write(w.home.join(".monot/extract.toml"), "provider = \"claude-code\"\npick = true\nhot = true\n").unwrap();
+
+    let out = w.hook(&["handoff"], "S", json!({"source": "startup"}));
+    assert!(out.chars().count() < 10_000, "under the hook cap: {out}");
+    assert_eq!(out.lines().count(), 1, "one JSON object: {out}");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["systemMessage"], "Monot could not update itself: x.", "the message beside the hot cache: {out}");
+    let ctx = hot_of(&out).expect("the hot cache");
+    let lines: Vec<&str> = ctx.lines().collect();
+    assert_eq!(
+        lines[0],
+        "Memories that Claude used in the most earlier sessions (Monot). They reflect what was true when written. Full \
+         text: mcp__plugin_monot_monot__recall with the address."
+    );
+    assert_eq!(lines.len(), 4, "the first line and three memories: {ctx}");
+    assert!(lines[1].ends_with(&format!("{}: The export queue drains nightly at 02:00, never by hand.", app("queue-drains-nightly"))), "{ctx}");
+    assert!(lines[2].ends_with(&format!("{}: The release checklist waits for the build", app("release-checklist"))), "the recall line, since the body does not fit: {ctx}");
+    assert!(lines[3].ends_with("global/tabs-in-makefiles: Makefiles use tabs; every other file uses four spaces."), "{ctx}");
+    assert!(ctx.chars().count() <= 1500, "{}", ctx.chars().count());
+    let hot: Vec<Value> = log_of(&w, "hot");
+    assert_eq!(hot.iter().map(|e| e["memory"].as_str().unwrap()).collect::<Vec<_>>(), [app("queue-drains-nightly"), app("release-checklist"), "global/tabs-in-makefiles".into()]);
+    let state: Value = serde_json::from_str(&fs::read_to_string(w.home.join(".monot/sessions/S.json")).unwrap()).unwrap();
+    assert_eq!(state["ledger"].as_array().unwrap().len(), 3, "{state}");
+
+    let prompt = "does the export queue drain nightly at 02:00";
+    assert!(!w.pushed("S", prompt).unwrap_or_default().contains("queue-drains-nightly"), "the ledger stops a second copy");
+    assert!(hot_of(&w.hook(&["handoff"], "S", json!({"source": "resume"}))).is_none(), "a resumed window has them already");
+    assert!(hot_of(&w.hook(&["handoff"], "S", json!({"source": "compact"}))).is_some_and(|c| c.contains("queue-drains-nightly")), "compact clears the ledger");
+    assert!(hot_of(&w.hook(&["handoff"], "C", json!({"source": "clear"}))).is_some(), "clear starts a new window");
+
+    fs::write(w.home.join(".monot/extract.toml"), "provider = \"other\"\nhot = false\n").unwrap();
+    assert!(hot_of(&w.hook(&["handoff"], "T", json!({"source": "startup"}))).is_none(), "hot = false turns it off");
+    assert!(w.pushed("T", prompt).is_some_and(|c| c.contains("queue-drains-nightly")), "the prompt would inject it otherwise");
+    let recalls = log_of(&w, "recall");
+    assert!(recalls.iter().filter(|e| e["session"] == "S").all(|e| e["injected"].as_array().is_none_or(|a| a.iter().all(|x| *x != app("queue-drains-nightly")))));
+}
+
+#[test]
+fn demotion_drops_a_never_used_memory_unless_the_identifier_rule_passes_it() {
+    let w = World::new("demote");
+    w.branch("feat/x");
+    let repo = w.home.join(".monot/repos/github.com/someone/app");
+    let app = |stem: &str| format!("github.com/someone/app/{stem}");
+    w.fillers(&repo);
+    let src = "source: E 2026-01-02T03:04:05Z\n";
+    w.memory(&repo, "ledger-rounding", "decision", src, "Ledger totals round half-even", "Ledger totals round half-even since the drift.");
+    w.memory(&repo, "ledger-cents", "decision", src, "The cents column stays an integer since ABC-77", "The ledger cents column stays an integer.");
+    uses(&w, &[(&app("ledger-rounding"), 6, 0, 0, None), (&app("ledger-cents"), 6, 0, 0, None)]);
+    let prompt = "ledger totals round half-even and the cents column after ABC-77";
+
+    let ctx = w.pushed("A", prompt).expect("off by default");
+    assert!(ctx.contains("ledger-rounding") && ctx.contains("ledger-cents"), "{ctx}");
+    fs::write(w.home.join(".monot/extract.toml"), "demote = true\n").unwrap();
+    let ctx = w.pushed("B", prompt).expect("the identifier rule still passes one");
+    assert!(ctx.contains("ledger-cents") && !ctx.contains("ledger-rounding"), "{ctx}");
+    let b = log_of(&w, "recall").into_iter().find(|e| e["session"] == "B").unwrap();
+    assert_eq!((&b["dropped"]["demoted"], &b["via"][app("ledger-cents")]), (&json!(1), &json!("identifier")), "{b}");
 }

@@ -17,6 +17,13 @@ pub const MAX_CHARS: usize = 1040;
 /// Ticket 19's three sentences; the third names the MCP tool by the exact name Claude loads it under.
 pub const FRAME: &str = "Recalled memories from earlier sessions (Monot). They reflect what was true when written. \
                          Full text: mcp__plugin_monot_monot__recall with the address.";
+/// The hot cache's first line at session start; its own words, so no reader takes it for an injection.
+pub const HOT_FRAME: &str = "Memories that Claude used in the most earlier sessions (Monot). They reflect what was true \
+                             when written. Full text: mcp__plugin_monot_monot__recall with the address.";
+/// The hot cache's budget, its first line included.
+pub const HOT_CHARS: usize = 1500;
+/// A memory joins the hot cache once the used signal said yes to it in this many sessions.
+pub const HOT_SESSIONS: i64 = 3;
 /// Claude Code's own MEMORY.md line rule (ticket 19).
 const LINE_TEXT: usize = 200;
 const TERMS: usize = 40;
@@ -30,6 +37,7 @@ const SCHEMA: i64 = 3;
 pub const KINDS: [&str; 5] = ["decision", "preference", "pointer", "state", "gotcha"];
 const NAME_CHARS: usize = 64;
 const EXPIRES_SECS: u64 = 14 * 86400;
+const FLAG_MS: i64 = 14 * 86_400_000;
 
 static URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"https?://\S+").unwrap());
 static BACKTICK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"`([^`\s]{3,})`").unwrap());
@@ -67,6 +75,10 @@ pub struct Candidate {
     pub body: String,
     /// The file's mtime in nanoseconds.
     pub mtime: i64,
+    /// The newest flag on the address: its time in milliseconds and its note.
+    pub flag: Option<(i64, String)>,
+    /// The uses file counts 5 or more deliveries and no used-signal yes: demotion drops it.
+    pub never_used: bool,
 }
 
 /// Ticket 11: the repo's facts, the repo's built-in topic files (read-only) and the global memories.
@@ -242,16 +254,60 @@ impl Index {
         if version != SCHEMA {
             conn.execute_batch("DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS ft;")?;
         }
+        let known = |table: &str| -> rusqlite::Result<bool> {
+            conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+                [table],
+                |r| r.get(0),
+            )
+        };
+        let (flags_known, uses_known) = (known("flags")?, known("uses")?);
         conn.execute_batch(
             "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;
              CREATE TABLE IF NOT EXISTS files (id INTEGER PRIMARY KEY, path TEXT UNIQUE, dir TEXT, mtime INTEGER,
                  size INTEGER, address TEXT, kind TEXT, date TEXT, source TEXT, updated TEXT, expires TEXT, hash TEXT);
              CREATE INDEX IF NOT EXISTS files_dir ON files(dir);
+             CREATE TABLE IF NOT EXISTS flags (address TEXT PRIMARY KEY, at INTEGER, note TEXT);
+             CREATE TABLE IF NOT EXISTS uses (address TEXT PRIMARY KEY, delivered INTEGER, used INTEGER,
+                 sessions_used INTEGER, last_used TEXT);
              CREATE VIRTUAL TABLE IF NOT EXISTS ft USING fts5(name, description, body, idents,
                  tokenize = \"unicode61 remove_diacritics 0 tokenchars '_'\");",
         )?;
         conn.pragma_update(None, "user_version", SCHEMA)?;
-        Ok(Index { conn })
+        let mut ix = Index { conn };
+        if !flags_known {
+            let text = fs::read_to_string(home.join("flags.jsonl")).unwrap_or_default();
+            for v in text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()) {
+                if let (Some(address), Some(at), Some(note)) = (v["address"].as_str(), v["at"].as_i64(), v["note"].as_str()) {
+                    ix.flag(address, at, note)?;
+                }
+            }
+        }
+        if !uses_known {
+            ix.set_uses(&fs::read_to_string(home.join("uses.jsonl")).unwrap_or_default())?;
+        }
+        Ok(ix)
+    }
+
+    /// Replaces the uses table with the lines of a uses file, so recall and the hot cache read no file.
+    pub fn set_uses(&mut self, text: &str) -> rusqlite::Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute("DELETE FROM uses", [])?;
+        for v in text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()) {
+            let Some(address) = v["address"].as_str() else { continue };
+            tx.execute(
+                "INSERT OR REPLACE INTO uses (address, delivered, used, sessions_used, last_used) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![address, v["delivered"].as_i64(), v["used"].as_i64(), v["sessions_used"].as_i64(), v["last_used"].as_str()],
+            )?;
+        }
+        tx.commit()
+    }
+
+    /// Records a flag where recall's query sees it; `flags.jsonl` keeps it for a rebuilt index.
+    pub fn flag(&self, address: &str, at: i64, note: &str) -> rusqlite::Result<()> {
+        self.conn
+            .execute("INSERT OR REPLACE INTO flags (address, at, note) VALUES (?1, ?2, ?3)", params![address, at, note])
+            .map(drop)
     }
 
     /// Ticket 10: the index is a cache. Reindex files whose mtime or size changed, drop rows for files that are gone.
@@ -338,9 +394,9 @@ impl Index {
             .collect::<Vec<_>>()
             .join(" OR ");
         let sql = format!(
-            "SELECT m.id, f.address, m.bm25, f.hash, f.kind, f.date, f.source, f.updated, f.expires, m.name, m.description, m.body, f.mtime
+            "SELECT m.id, f.address, m.bm25, f.hash, f.kind, f.date, f.source, f.updated, f.expires, m.name, m.description, m.body, f.mtime, g.at, g.note, {NEVER_USED}
              FROM (SELECT rowid AS id, -bm25(ft, {WEIGHTS}) / ?6 AS bm25, name, description, body FROM ft WHERE ft MATCH ?1) m
-             JOIN files f ON f.id = m.id
+             JOIN files f ON f.id = m.id LEFT JOIN flags g ON g.address = f.address LEFT JOIN uses u ON u.address = f.address
              WHERE f.dir IN (?2, ?3, ?4) AND (f.expires = '' OR f.expires > ?7)
              ORDER BY m.bm25 DESC, f.date DESC LIMIT ?5"
         );
@@ -355,13 +411,28 @@ impl Index {
 
     /// Every memory of the scopes, by address: the pick's list (notes call 5).
     pub fn all(&self, scopes: &[Scope]) -> rusqlite::Result<Vec<Candidate>> {
+        self.listed(scopes, "", "f.address")
+    }
+
+    /// The hot cache's candidates: the memories of the scopes that the used signal said yes to in `HOT_SESSIONS` or
+    /// more sessions, the most sessions first, then the latest yes.
+    pub fn hot(&self, scopes: &[Scope]) -> rusqlite::Result<Vec<Candidate>> {
+        self.listed(
+            scopes,
+            &format!("AND u.sessions_used >= {HOT_SESSIONS}"),
+            "u.sessions_used DESC, u.last_used DESC, f.address",
+        )
+    }
+
+    fn listed(&self, scopes: &[Scope], filter: &str, order: &str) -> rusqlite::Result<Vec<Candidate>> {
         self.conn
-            .prepare(
-                "SELECT f.id, f.address, 0.0, f.hash, f.kind, f.date, f.source, f.updated, f.expires, m.name, m.description, m.body, f.mtime
-                 FROM files f JOIN ft m ON m.rowid = f.id
-                 WHERE f.dir IN (?1, ?2, ?3)
-                 ORDER BY f.address",
-            )?
+            .prepare(&format!(
+                "SELECT f.id, f.address, 0.0, f.hash, f.kind, f.date, f.source, f.updated, f.expires, m.name, m.description, m.body, f.mtime, g.at, g.note, {NEVER_USED}
+                 FROM files f JOIN ft m ON m.rowid = f.id LEFT JOIN flags g ON g.address = f.address
+                 LEFT JOIN uses u ON u.address = f.address
+                 WHERE f.dir IN (?1, ?2, ?3) {filter}
+                 ORDER BY {order}"
+            ))?
             .query_map(params![dir(scopes, 0), dir(scopes, 1), dir(scopes, 2)], candidate)?
             .collect()
     }
@@ -435,12 +506,32 @@ fn candidate(r: &rusqlite::Row) -> rusqlite::Result<Candidate> {
         description: r.get(10)?,
         body: r.get(11)?,
         mtime: r.get(12)?,
+        flag: r.get::<_, Option<i64>>(13)?.zip(r.get::<_, Option<String>>(14)?),
+        never_used: r.get(15)?,
     })
 }
 
+/// The `never_used` column of the queries that join the uses table as `u`.
+const NEVER_USED: &str = "COALESCE(u.delivered >= 5 AND u.used = 0, 0)";
+
+/// The note of a flag that is still live: no rewrite of the memory since, and at most 14 days old.
+pub fn flag_note(c: &Candidate, now_ms: i64) -> Option<&str> {
+    c.flag
+        .as_ref()
+        .filter(|(at, _)| *at >= c.mtime / 1_000_000 && now_ms - at < FLAG_MS)
+        .map(|(_, note)| note.as_str())
+}
+
 /// The candidates that pass, best score first, each with how: from `MIN_ROWS` rows, at the threshold (`"score"`), or
-/// when its file name, name or description shares an identifier with the query (`"identifier"`).
-pub fn gate<'a>(kept: &'a [Candidate], scores: &[f64], size: i64, query: &str) -> Vec<(&'a Candidate, &'static str)> {
+/// when its file name, name or description shares an identifier with the query (`"identifier"`). With `demote`, a
+/// never-used candidate passes only through the identifier rule.
+pub fn gate<'a>(
+    kept: &'a [Candidate],
+    scores: &[f64],
+    size: i64,
+    query: &str,
+    demote: bool,
+) -> Vec<(&'a Candidate, &'static str)> {
     if size < MIN_ROWS {
         return vec![];
     }
@@ -449,7 +540,7 @@ pub fn gate<'a>(kept: &'a [Candidate], scores: &[f64], size: i64, query: &str) -
         .zip(scores)
         .filter_map(|(c, &score)| {
             let stem = c.address.rsplit('/').next().unwrap_or("");
-            let via = if score >= GATE {
+            let via = if score >= GATE && !(demote && c.never_used) {
                 "score"
             } else if shares_identifier(query, &format!("{stem} {} {}", c.name, c.description)) {
                 "identifier"
@@ -483,7 +574,7 @@ pub(crate) fn shares_identifier(a: &str, b: &str) -> bool {
         .any(|x| b.iter().any(|y| x == y || x.ends_with(&format!("/{y}")) || y.ends_with(&format!("/{x}"))))
 }
 
-fn phrase(term: &str) -> String {
+pub(crate) fn phrase(term: &str) -> String {
     format!("\"{}\"", term.replace('"', ""))
 }
 
@@ -716,6 +807,26 @@ pub fn line(c: &Candidate, room: usize) -> String {
     prefix + &text
 }
 
+/// The recall lines of up to `MAX_LINES` candidates, best first, in `max` characters with `chars` already taken: each
+/// takes its short line while it fits, then each, best first, takes its whole memory if that fits in the room left.
+pub fn fit<'a>(candidates: impl IntoIterator<Item = &'a Candidate>, mut chars: usize, max: usize) -> Vec<(&'a Candidate, String)> {
+    let mut lines: Vec<(&Candidate, String)> = vec![];
+    for c in candidates.into_iter().take(MAX_LINES) {
+        let short = line(c, 0);
+        if chars + short.chars().count() + 1 > max {
+            break;
+        }
+        chars += short.chars().count() + 1;
+        lines.push((c, short));
+    }
+    for (c, text) in &mut lines {
+        let whole = line(c, max - chars + text.chars().count());
+        chars = chars - text.chars().count() + whole.chars().count();
+        *text = whole;
+    }
+    lines
+}
+
 fn prefix(c: &Candidate) -> String {
     format!("- {} {} {}: ", c.kind, c.date, c.address)
 }
@@ -778,11 +889,13 @@ mod tests {
             description: description.into(),
             body: body.into(),
             mtime: 0,
+            flag: None,
+            never_used: false,
         }
     }
 
     fn passing(kept: &[Candidate], scores: &[f64], size: i64, query: &str) -> Vec<(String, &'static str)> {
-        gate(kept, scores, size, query)
+        gate(kept, scores, size, query, false)
             .into_iter()
             .map(|(c, via)| (c.description.clone(), via))
             .collect()
@@ -1058,6 +1171,53 @@ mod tests {
     }
 
     #[test]
+    fn a_flag_hides_until_the_file_changes_or_14_days_pass() {
+        let day = 86_400_000;
+        let now = 100 * day;
+        let mut c = candidate("d", "b");
+        c.mtime = (now - day) * 1_000_000;
+        assert_eq!(flag_note(&c, now), None);
+        c.flag = Some((now - 1000, "X is now Y".into()));
+        assert_eq!(flag_note(&c, now), Some("X is now Y"));
+        c.flag = Some((now - day, "tie".into()));
+        assert_eq!(flag_note(&c, now), Some("tie"), "a flag in the millisecond of the write counts");
+        c.flag = Some((now - 2 * day, "older".into()));
+        assert_eq!(flag_note(&c, now), None, "a rewrite after the flag clears it");
+        c.mtime = 0;
+        c.flag = Some((now - 14 * day, "expired".into()));
+        assert_eq!(flag_note(&c, now), None, "a flag 14 days old clears");
+        c.flag = Some((now - 14 * day + 1, "live".into()));
+        assert_eq!(flag_note(&c, now), Some("live"));
+    }
+
+    #[test]
+    fn a_new_index_loads_flags_from_flags_jsonl_and_a_rewrite_clears_them() {
+        let tmp = std::env::temp_dir().join(format!("monot-flags-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("global")).unwrap();
+        let fact = |body: &str| format!("---\nname: a\ndescription: d\nmetadata:\n  type: decision\n---\n\n{body}\n");
+        fs::write(tmp.join("global/a.md"), fact("The queue drains nightly.")).unwrap();
+        let at = crate::now_ms() as i64;
+        let line = |note: &str| serde_json::json!({"address": "global/a", "note": note, "session": "S", "at": at}).to_string();
+        fs::write(tmp.join("flags.jsonl"), format!("{}\nnot json\n{}\n", line("old note"), line("new note"))).unwrap();
+        let scopes = scopes(&tmp, &tmp, None, None);
+        let note = || {
+            let mut ix = Index::open(&tmp).unwrap();
+            ix.sync(&scopes).unwrap();
+            ix.all(&scopes).unwrap().into_iter().next().unwrap()
+        };
+        assert_eq!(flag_note(&note(), crate::now_ms() as i64), Some("new note"));
+        for f in ["index.db", "index.db-wal", "index.db-shm"] {
+            let _ = fs::remove_file(tmp.join(f));
+        }
+        assert_eq!(flag_note(&note(), crate::now_ms() as i64), Some("new note"), "a rebuilt index reads flags.jsonl");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        fs::write(tmp.join("global/a.md"), fact("The queue drains hourly.")).unwrap();
+        assert_eq!(flag_note(&note(), crate::now_ms() as i64), None, "the rewrite clears the flag");
+        fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
     fn hyphens_split_in_the_index() {
         let tmp = std::env::temp_dir().join(format!("monot-ix-{}", std::process::id()));
         fs::create_dir_all(tmp.join("global")).unwrap();
@@ -1131,6 +1291,48 @@ mod tests {
             (scores[1] - expect(9.0)).abs() < 1e-9,
             "a term in most rows, where FTS5's idf is 1e-6: {scores:?}"
         );
+        fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn demotion_passes_a_never_used_candidate_only_through_the_identifier_rule() {
+        let mut c = candidate("Totals round since ABC-77", "b");
+        c.never_used = true;
+        let kept = [c];
+        assert_eq!(gate(&kept, &[2.0], 10, "totals round", false).len(), 1, "off, it passes by score");
+        assert!(gate(&kept, &[2.0], 10, "totals round", true).is_empty());
+        assert_eq!(gate(&kept, &[2.0], 10, "ABC-77 totals round", true)[0].1, "identifier");
+    }
+
+    #[test]
+    fn the_uses_table_ranks_the_hot_cache_and_marks_never_used_memories() {
+        let tmp = std::env::temp_dir().join(format!("monot-uses-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("global")).unwrap();
+        for stem in ["a", "b", "c", "d", "e"] {
+            fs::write(tmp.join(format!("global/{stem}.md")), "---\nname: n\ndescription: d\nmetadata:\n  type: decision\n---\n\nThe queue drains.\n").unwrap();
+        }
+        let line = |address: &str, delivered: u64, used: u64, sessions: u64, last: Option<&str>| {
+            serde_json::json!({"address": address, "delivered": delivered, "used": used, "sessions_used": sessions, "last_used": last}).to_string()
+        };
+        let lines = [
+            line("global/a", 9, 3, 3, Some("2026-11-10")),
+            line("global/b", 9, 3, 3, Some("2026-11-20")),
+            line("global/c", 9, 6, 5, Some("2026-10-01")),
+            line("global/d", 4, 0, 2, None),
+            line("global/e", 5, 0, 0, None),
+            line("repo/handoffs/feat--x", 9, 9, 9, Some("2026-11-30")),
+        ];
+        fs::write(tmp.join("uses.jsonl"), lines.join("\n") + "\n").unwrap();
+        let scopes = scopes(&tmp, &tmp, None, None);
+        let mut ix = Index::open(&tmp).unwrap();
+        ix.sync(&scopes).unwrap();
+        let hot = |ix: &Index| ix.hot(&scopes).unwrap().into_iter().map(|c| c.address).collect::<Vec<_>>();
+        assert_eq!(hot(&ix), ["global/c", "global/b", "global/a"], "most sessions first, then the latest yes");
+        let never: Vec<String> = ix.search(&["queue".into()], &scopes, 10).unwrap().into_iter().filter(|c| c.never_used).map(|c| c.address).collect();
+        assert_eq!(never, ["global/e"], "4 deliveries are too few");
+        ix.set_uses("").unwrap();
+        assert!(hot(&ix).is_empty() && ix.all(&scopes).unwrap().iter().all(|c| !c.never_used), "the stats job replaces the table");
         fs::remove_dir_all(tmp).unwrap();
     }
 }

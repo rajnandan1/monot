@@ -1,5 +1,7 @@
+mod cli;
 mod extract;
 mod git;
+mod history;
 mod index;
 mod mcp;
 mod pick;
@@ -46,6 +48,16 @@ fn run(args: &[String], started: u128) {
         }
         return;
     }
+    if let Some(result) = user_command(&args) {
+        match result {
+            Ok(text) => print!("{text}"),
+            Err(e) => {
+                eprintln!("monot: {e}");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if session_skipped() {
         return;
     }
@@ -65,6 +77,30 @@ fn run(args: &[String], started: u128) {
     if let Err(e) = result {
         log(json!({"event": "error", "cmd": args.join(" "), "error": e.to_string()}));
     }
+}
+
+/// Commands the user types: they print their result, and a failure exits 1 with the reason on stderr.
+fn user_command(args: &[&str]) -> Option<std::result::Result<String, String>> {
+    let cwd = || std::env::current_dir().unwrap_or_default();
+    Some(match args {
+        ["restore"] | ["restore", "--help" | "-h"] => Ok(cli::RESTORE_HELP.into()),
+        ["restore", address] => cli::restore(address, None, &home(), &user_home(), now_secs()),
+        ["restore", address, "--to", to] => {
+            let done = cli::restore(address, Some(to), &home(), &user_home(), now_secs());
+            if done.is_ok() {
+                log(json!({"event": "restore", "address": address, "to": to}));
+            }
+            done
+        }
+        ["restore", ..] => Err(cli::RESTORE_HELP.into()),
+        ["suggestions", "--help" | "-h"] => Ok(cli::SUGGESTIONS_HELP.into()),
+        ["suggestions"] => cli::suggestions(&cwd(), &home(), None),
+        ["suggestions", flag @ ("--apply" | "--drop"), n] => cli::suggestions(&cwd(), &home(), Some((flag, n))),
+        ["suggestions", ..] => Err(cli::SUGGESTIONS_HELP.into()),
+        ["stats", "--help" | "-h"] => Ok(stats::HELP.into()),
+        ["stats", rest @ ..] if rest != ["--job"] => stats::cli(rest),
+        _ => return None,
+    })
 }
 
 /// Ticket 15: an opted-out, headless or scratchpad session writes nothing anywhere.
@@ -93,7 +129,7 @@ fn handoff() -> Result<()> {
     Ok(())
 }
 
-/// Show what is due, record where the session starts, retire idle records.
+/// Show what is due and the hot cache, in one JSON object.
 fn start_session() -> Result<()> {
     let input = read_input()?;
     let sid = session_id(&input)?;
@@ -101,14 +137,27 @@ fn start_session() -> Result<()> {
         .into_iter()
         .chain(update::version_mismatch())
         .collect();
+    let hot = begin(&input, &sid);
+    let mut out = json!({});
     if !due.is_empty() {
-        println!("{}", json!({"systemMessage": due.join("\n")}));
+        out["systemMessage"] = json!(due.join("\n"));
     }
+    if let Ok(Some(text)) = &hot {
+        out["hookSpecificOutput"] = json!({"hookEventName": "SessionStart", "additionalContext": text});
+    }
+    if out != json!({}) {
+        println!("{out}");
+    }
+    hot.map(drop)
+}
+
+/// Record where the session starts, add the hot cache on startup, clear and compact, retire idle records.
+fn begin(input: &Value, sid: &str) -> Result<Option<String>> {
     let source = input["source"].as_str().unwrap_or("startup");
     let repo = git::Repo::find(input["cwd"].as_str().unwrap_or(""));
     let branch = repo.as_ref().and_then(|r| r.branch()).unwrap_or_default();
-    let identity = repo.map(|r| r.identity).unwrap_or_default();
-    let (_lock, mut s) = load_session(&sid)?;
+    let identity = repo.as_ref().map(|r| r.identity.clone()).unwrap_or_default();
+    let (_lock, mut s) = load_session(sid)?;
     match source {
         "compact" => {
             s["ledger"] = json!([]);
@@ -119,12 +168,45 @@ fn start_session() -> Result<()> {
         _ => s = json!({"branch": branch, "repo": identity, "turns": 0, "ledger": []}),
     }
     s["source"] = json!(source);
-    save_session(&sid, &s)?;
+    let mut text = None;
+    if matches!(source, "startup" | "clear" | "compact") && extract::hot_on(&extract::settings_text(&home())) {
+        match hot(repo.as_ref(), sid, &mut s) {
+            Ok(found) => text = found,
+            Err(e) => log(json!({"event": "error", "cmd": "handoff hot", "error": e.to_string()})),
+        }
+    }
+    save_session(sid, &s)?;
     sweep();
     if source == "resume" {
-        extract::mark_ended(&sid, false)?;
+        extract::mark_ended(sid, false)?;
     }
-    Ok(())
+    Ok(text)
+}
+
+/// The hot cache: up to 3 memories of the session's scopes that the used signal said yes to in the most sessions,
+/// each written to the session ledger, so recall never injects it again in this context window. A `hot` log line is
+/// neither an injection nor a pick, so the uses file never counts it.
+fn hot(repo: Option<&git::Repo>, sid: &str, s: &mut Value) -> Result<Option<String>> {
+    let (ix, scopes) = index::open_for(&home(), &user_home(), repo)?;
+    let ranked = ix.hot(&scopes)?;
+    let now = now_ms() as i64;
+    let lines = index::fit(
+        ranked.iter().filter(|c| {
+            !seen(s, &c.address) && index::flag_note(c, now).is_none() && drop_reason(c, sid, repo).is_none()
+        }),
+        index::HOT_FRAME.chars().count(),
+        index::HOT_CHARS,
+    );
+    if lines.is_empty() {
+        return Ok(None);
+    }
+    for (c, line) in &lines {
+        see(s, &c.address);
+        log(json!({"event": "hot", "session": sid, "memory": c.address, "chars": line.chars().count(),
+                   "identifiers": index::identifiers(c, line)}));
+    }
+    let block: Vec<&str> = lines.iter().map(|(_, l)| l.as_str()).collect();
+    Ok(Some(format!("{}\n{}", index::HOT_FRAME, block.join("\n"))))
 }
 
 /// Ticket 08: a record idle for 7 days retires; session and status files that old are deleted.
@@ -266,23 +348,28 @@ fn recall(started: u128) -> Result<()> {
                 rec.branch
             )
         };
-        context.push(format!("{header} {reflects}\n\n{body}"));
-        see(&mut s, &address);
+        let pushed = format!("{header} {reflects}\n\n{body}");
         log(json!({"event": "pushed", "session": sid, "address": address, "how": how,
-                   "branch": rec.branch, "aliases": rec.aliases}));
+                   "branch": rec.branch, "aliases": rec.aliases, "chars": pushed.chars().count()}));
+        context.push(pushed);
+        see(&mut s, &address);
         injected.push(address);
     }
     let mut searched = json!({});
+    let mut gate_chars = 0;
+    let toml = extract::settings_text(&home());
     let query = index::query_of(prompt);
     match query {
         Err(reason) => log(
             json!({"event": "skipped", "session": sid, "reason": reason, "prompt_hash": fnv(prompt)}),
         ),
-        Ok(query) => match level2(query, repo.as_ref(), &sid, &s) {
+        Ok(query) => match level2(query, repo.as_ref(), &sid, &s, extract::demote_on(&toml)) {
             Ok((lines, detail)) => {
                 if !lines.is_empty() {
                     let block: Vec<&str> = lines.iter().map(|(_, l)| l.as_str()).collect();
-                    context.push(format!("{}\n{}", index::FRAME, block.join("\n")));
+                    let lines = format!("{}\n{}", index::FRAME, block.join("\n"));
+                    gate_chars = lines.chars().count();
+                    context.push(lines);
                 }
                 for (address, _) in lines {
                     see(&mut s, &address);
@@ -294,7 +381,7 @@ fn recall(started: u128) -> Result<()> {
         },
     }
     if query != Err("empty-args")
-        && let Err(e) = pick::start(&input, &s)
+        && let Err(e) = pick::start(&input, &s, &toml)
     {
         log(json!({"event": "error", "cmd": "recall pick", "error": e.to_string()}));
     }
@@ -309,7 +396,7 @@ fn recall(started: u128) -> Result<()> {
     save_session(&sid, &s)?;
     let ended = now_ms();
     let mut line = json!({"event": "recall", "session": sid, "started_at": started, "ended_at": ended,
-                          "prompt_hash": fnv(prompt), "injected": injected});
+                          "prompt_hash": fnv(prompt), "injected": injected, "chars": gate_chars});
     if let (Some(line), Some(searched)) = (line.as_object_mut(), searched.as_object()) {
         line.extend(searched.clone());
     }
@@ -319,11 +406,13 @@ fn recall(started: u128) -> Result<()> {
 
 /// Ticket 15's last steps: drop what must not be injected (ticket 09), keep at most 3 lines that pass the gate and are not echoes (issue 19).
 /// The lines are chosen first; then each, best first, takes its whole memory if that fits in the room they leave in the 400-token budget.
+/// With `demote`, the gate passes a never-used memory only through the identifier rule.
 fn level2(
     query: &str,
     repo: Option<&git::Repo>,
     sid: &str,
     s: &Value,
+    demote: bool,
 ) -> Result<(Vec<(String, String)>, Value)> {
     let terms = index::terms(query);
     let (ix, scopes) = index::open_for(&home(), &user_home(), repo)?;
@@ -332,6 +421,8 @@ fn level2(
     for c in ix.search(&terms, &scopes, 10)? {
         let reason = if seen(s, &c.address) {
             Some("ledger")
+        } else if index::flag_note(&c, now_ms() as i64).is_some() {
+            Some("flagged")
         } else {
             drop_reason(&c, sid, repo)
         };
@@ -342,29 +433,27 @@ fn level2(
     }
     kept.truncate(5);
     let (size, scores) = ix.scores(&terms, &kept)?;
-    let mut lines = vec![];
-    let mut vias = serde_json::Map::new();
-    let mut chars = index::FRAME.chars().count();
-    let (echoes, passing): (Vec<_>, Vec<_>) = index::gate(&kept, &scores, size, query)
+    let (echoes, passing): (Vec<_>, Vec<_>) = index::gate(&kept, &scores, size, query, demote)
         .into_iter()
         .partition(|(c, _)| index::echo(c, query));
     if !echoes.is_empty() {
         dropped.insert("echo", echoes.len());
     }
-    for (c, via) in passing.into_iter().take(index::MAX_LINES) {
-        let line = index::line(c, 0);
-        if chars + line.chars().count() + 1 > index::MAX_CHARS {
-            break;
-        }
-        chars += line.chars().count() + 1;
-        vias.insert(c.address.clone(), json!(via));
-        lines.push((c, line));
+    let demoted = if demote {
+        let passed = index::gate(&kept, &scores, size, query, false).len();
+        passed - echoes.len() - passing.len()
+    } else {
+        0
+    };
+    if demoted > 0 {
+        dropped.insert("demoted", demoted);
     }
-    for (c, line) in &mut lines {
-        let whole = index::line(c, index::MAX_CHARS - chars + line.chars().count());
-        chars = chars - line.chars().count() + whole.chars().count();
-        *line = whole;
-    }
+    let lines = index::fit(passing.iter().map(|(c, _)| *c), index::FRAME.chars().count(), index::MAX_CHARS);
+    let vias: serde_json::Map<String, Value> = passing
+        .iter()
+        .filter(|(c, _)| lines.iter().any(|(l, _)| std::ptr::eq(*l, *c)))
+        .map(|(c, via)| (c.address.clone(), json!(via)))
+        .collect();
     let identifiers: serde_json::Map<String, Value> = lines
         .iter()
         .map(|(c, line)| (c.address.clone(), json!(index::identifiers(c, line))))

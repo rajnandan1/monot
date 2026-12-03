@@ -176,6 +176,12 @@ class HarnessTest(unittest.TestCase):
         self.assertEqual((ask.call_count, len(first["memories"]), len(first["memories"]["m1"])), (2, 5, 4096))
         self.assertEqual(questions["m1"]["instructions"], "Read `memories.m1`. Does it say that ABC-12 is open?")
 
+    def test_an_identifier_inside_a_longer_one_is_lacked(self):
+        prompt = "see ABC-123, src/a.py_old, x/y-z and /w/src/b.py; also aa/aa/aab"
+        ids = ["ABC-12", "src/a.py", "x/y", "src/b.py", "ABC-123", "aa/aa"]
+        self.assertEqual(harness.lacked(ids, prompt), ["ABC-12", "src/a.py", "x/y"])
+        self.assertEqual(harness.lacked(["aa/aa"], "aa/aa/aa."), [], "an overlapping occurrence holds it")
+
     def test_level_two_metrics(self):
         cases = [dict(id="C1", session="new", at="2026-01-05T10:40:00Z", prompt="check src/export.py again", repo="github.com/x/app"),
                  dict(id="C2", session="new", at="2026-01-05T10:30:01Z", prompt="/implement continue the export work", repo=None)]
@@ -455,6 +461,9 @@ class HarnessTest(unittest.TestCase):
                       "Rewrites that lost old detail: 1: github.com/x/app/e.", text)
         harness.extraction_lines(None, check)
         self.assertEqual(len(asked), 5, "a reconcile logged in the same millisecond as its fact has its own cache row")
+        flagged = dict(event="dedupe", session="S1", action="reconcile", address="github.com/x/app/d", flag="github.com/x/app/d",
+                       flagged=True, copy="d.2026-01-01T000000Z.md", at=ms)
+        self.assertEqual(harness.reconciles([flagged]), [(flagged, None)], "a reconcile from a flag has no fact to stand in")
 
         fact = os.path.join(repo, "state.md")
         for expires, kept in (("2026-01-10", False), ("2026-01-05", True)):

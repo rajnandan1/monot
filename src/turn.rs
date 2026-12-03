@@ -19,6 +19,11 @@ pub struct Turn {
     pub prompt_id: String,
     /// An assistant line follows the prompt; a built-in command such as `/model` gets none.
     pub answered: bool,
+    /// The `message.model` of the first assistant message that names a model, `<synthetic>` aside.
+    pub model: String,
+    /// The `usage` of each assistant message, counted once per message: cache reads, and all input tokens.
+    pub cache_read: u64,
+    pub input_tokens: u64,
 }
 
 pub enum Event {
@@ -209,6 +214,20 @@ pub fn turns(transcript: &[u8]) -> Vec<(Turn, usize)> {
     out
 }
 
+/// Each prompt queued while a turn ran, as its enqueue line's time in ms and the hash of its text, as the harness's
+/// `scan` keeps them.
+pub fn queued(transcript: &[u8]) -> Vec<(i64, String)> {
+    transcript
+        .split(|&b| b == b'\n')
+        .filter_map(|raw| serde_json::from_slice::<Value>(raw).ok())
+        .filter(|line| line["type"] == "queue-operation" && line["operation"] == "enqueue")
+        .filter_map(|line| {
+            let at = line["timestamp"].as_str().and_then(ms_of)?;
+            Some((at, crate::fnv(line["content"].as_str().unwrap_or(""))))
+        })
+        .collect()
+}
+
 /// An ISO 8601 UTC time such as `2026-01-10T08:00:01.250Z` in ms since 1970.
 pub(crate) fn ms_of(time: &str) -> Option<i64> {
     let secs = crate::record::parse_iso(time)? as i64;
@@ -240,14 +259,19 @@ impl Turn {
             branch: text(&prompt["gitBranch"]),
             prompt_id: text(&prompt["promptId"]),
             answered: false,
+            ..Default::default()
         };
         let mut tools: HashMap<String, (String, Value)> = HashMap::new();
+        let mut messages = HashSet::new();
         for line in lines {
             let spoken = (line["type"] == "user" || line["type"] == "assistant") && line["isApiErrorMessage"] != true;
             if spoken && let Some(b) = line["gitBranch"].as_str().filter(|b| !b.is_empty()) {
                 turn.branch = b.to_string();
             }
             turn.answered |= spoken && line["type"] == "assistant";
+            if spoken && line["type"] == "assistant" {
+                turn.count_message(line, &mut messages);
+            }
             let Some(blocks) = line["message"]["content"].as_array() else {
                 continue;
             };
@@ -286,6 +310,25 @@ impl Turn {
             }
         }
         turn
+    }
+
+    /// Claude Code writes one line per content block, each repeating its message's `usage`, so a message counts once,
+    /// by its first line.
+    fn count_message(&mut self, line: &Value, messages: &mut HashSet<String>) {
+        let message = &line["message"];
+        let id = [&message["id"], &line["requestId"], &line["uuid"]].into_iter().find_map(Value::as_str).unwrap_or("");
+        if !messages.insert(id.to_string()) {
+            return;
+        }
+        if let Some(model) = message["model"].as_str().filter(|m| !m.is_empty() && *m != "<synthetic>")
+            && self.model.is_empty()
+        {
+            self.model = model.to_string();
+        }
+        let usage = |k: &str| message["usage"][k].as_u64().unwrap_or(0);
+        let read = usage("cache_read_input_tokens");
+        self.cache_read += read;
+        self.input_tokens += usage("input_tokens") + usage("cache_creation_input_tokens") + read;
     }
 
     /// The last text block, or the last two when the last is too short to carry the state.
