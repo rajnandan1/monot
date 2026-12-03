@@ -201,6 +201,7 @@ class Replay:
         self.scans, self.places, self.texts, self.cands, self.rot, self.copies, self.births = {}, {}, {}, {}, {}, {}, {}
         self.flags = read_flags(home)
         self.drops = Counter()
+        self.gate = Counter()
         self.by_sid = defaultdict(list)
         for e in self.log:
             if e.get("session"):
@@ -255,6 +256,11 @@ class Replay:
                 if e.get("event") == "recall":
                     got = h.injection_verdicts(s["turns"], e, self.home)
                     t, verdicts = got if got else (None, [])
+                    for a, v in verdicts:
+                        if v is not None:
+                            self.gate["judged"] += 1
+                            self.gate["yes"] += v
+                            self.gate["named"] += named(after_of(t), a)
                 elif e.get("event") == "deliver" and e.get("memory"):
                     got = h.pick_verdict(s["turns"], e, picks, self.home)
                     t, verdicts = (got[0], [(e["memory"], got[1])]) if got else (None, [])
@@ -343,6 +349,8 @@ class Replay:
                 if e.get("event") == "pushed" and e.get("address"):
                     ledger.append((e["at"], w, e["address"]))
                     pushed[w].append(e["address"])
+                    cover["pushed"] += 1
+                    cover["pushed_found"] += bool(self.text(e["address"]))
             out.append((sid, s, prompts, given, ledger, pushed, compacts))
             p = self.place(sid)
             for _, t in prompts:
@@ -408,13 +416,14 @@ def share(k, n):
 
 
 def table(rows):
-    out = ["| Arm | Trigger | Prompts with a hot set | Deliveries | No gain | Net deliveries | Net hit rate (95%) | "
+    out = ["| Arm | Trigger | Prompts with a hot set | Deliveries | Hit rate (used / judged) | No gain | Net deliveries | "
+           "Net hit rate (95%) | "
            "Strict net hit rate | Named net hit rate | Net hit rate without the top task | Median chars | Tasks (net) | "
            "Net with no task | Sessions (net) | Most net hits in one task |",
-           "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
+           "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for (arm, tr), m in rows.items():
-        out.append("| %s | %s | %d | %d | %s | %d | %s | %s | %s | %s | %d | %d | %d | %d | %d |" % (
-            arm, tr, m["prompts"], m["deliveries"], share(m["no_gain"], m["judged"]), m["net"],
+        out.append("| %s | %s | %d | %d | %s | %s | %d | %s | %s | %s | %s | %d | %d | %d | %d | %d |" % (
+            arm, tr, m["prompts"], m["deliveries"], share(m["used"], m["judged"]), share(m["no_gain"], m["judged"]), m["net"],
             harness.rate(m["net_used"], m["net"]), share(m["strict"], m["net"]), share(m["named"], m["net"]),
             share(*m["rest"]), m["median"], m["tasks"], m["untasked"], m["sessions"], m["top_task"]))
     return out
@@ -466,7 +475,10 @@ def main(argv):
                cv["prompts"], share(cv["task"], cv["prompts"]), share(cv["folder"], cv["prompts"]),
                share(cv["repo"], cv["prompts"])), "",
            "Bar: net hit rate >= %.1f%% with >= %d net deliveries across >= %d tasks, median chars <= %d." % (
-               100 * BAR, MIN_NET, MIN_TASKS, h.HOT_CHARS), ""] + table(rows) + [
+               100 * BAR, MIN_NET, MIN_TASKS, h.HOT_CHARS), "",
+           "Gate injections under this replay's used signal: %s used, %s used by name. Pushed handoff records whose "
+           "file still exists: %s." % (share(rp.gate["yes"], rp.gate["judged"]), share(rp.gate["named"], rp.gate["judged"]),
+                                       share(cv["pushed_found"], cv["pushed"])), ""] + table(rows) + [
            "", "Passes the bar: %s. Best arm: %s %s." % (
                ", ".join("%s %s" % k for k, m in rows.items() if passes(m)) or "none", *top),
            "", "Cascade, every prompt, net deliveries by level (hits/net): %s." % ", ".join(
