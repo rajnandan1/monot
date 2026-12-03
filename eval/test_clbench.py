@@ -5,6 +5,7 @@ import shutil
 import sqlite3
 import tempfile
 import unittest
+from unittest import mock
 
 import clbench
 
@@ -149,6 +150,33 @@ class Prompt(unittest.TestCase):
         self.assertEqual(clbench.feedback_of(T, h, 4, q), "4 wrong: 7, was 8")
         self.assertEqual(clbench.feedback_of(T, dict(h, correct=True), 4, q), "4 right: 7 in 3")
         self.assertEqual(clbench.feedback_of(T, dict(h, budget_exceeded=True), 4, q), "4 over budget, was 8")
+
+
+class Flags(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+
+    def test_no_picks_turns_picks_off_and_keeps_the_gate_injection(self):
+        arm = clbench.Arm("c", self.dir, "unused", picks=False)
+        with open(os.path.join(arm.mhome, "extract.toml")) as fh:
+            self.assertEqual(fh.read().splitlines(), ['provider = "claude-code"', "pick = false"])
+        gate = json.dumps({"hookSpecificOutput": {"additionalContext": "made-up memory"}})
+        with mock.patch.object(arm, "hook", return_value=gate) as hook, mock.patch.object(clbench, "wait_pick") as wait:
+            self.assertEqual(arm.before("s1", "How many?", "p1"), 1)
+        self.assertEqual([c.args[0] for c in hook.call_args_list], [["recall"]])
+        wait.assert_not_called()
+        with open(arm.ctx) as fh:
+            self.assertIn("made-up memory", fh.read())
+
+    def test_full_system_prompt_leaves_the_exclude_flag_out(self):
+        reply = mock.Mock(stdout='{"result": "ok"}', stderr="", returncode=0)
+        for full in (False, True):
+            arm = clbench.Arm("b", self.dir, "unused", full_system_prompt=full)
+            arm.env, arm.projects = {}, self.dir
+            with mock.patch.object(clbench.subprocess, "run", return_value=reply) as run:
+                arm.claude("How many?", "s1", True)
+            self.assertEqual("--exclude-dynamic-system-prompt-sections" in run.call_args.args[0], not full)
 
 
 class Reading(unittest.TestCase):
