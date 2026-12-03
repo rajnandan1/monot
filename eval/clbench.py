@@ -15,6 +15,7 @@ Nothing from the benchmark is committed: the prompts and the questions are read 
   python3 clbench.py report RUN_DIR...             the table per arm
 
 CL-Bench's prompt asks the agent to keep memory notes; `run --no-memory-instruction` leaves that request out.
+`run --no-picks` turns picks off in arm c; `run --full-system-prompt` keeps the per-machine sections in the system prompt.
 """
 import argparse
 import ast
@@ -366,8 +367,9 @@ def now():
 class Arm:
     """One arm's world: its home, its folder with a made-up origin on main, and for arm c a Monot home."""
 
-    def __init__(self, arm, out, binary):
+    def __init__(self, arm, out, binary, picks=True, full_system_prompt=False):
         self.arm, self.out, self.binary = arm, out, binary
+        self.picks, self.full_system_prompt = picks, full_system_prompt
         self.folder = os.path.join(out, "proj")
         os.makedirs(os.path.join(self.folder, ".git", "refs", "heads"), exist_ok=True)
         with open(os.path.join(self.folder, ".git", "config"), "w") as fh:
@@ -379,6 +381,9 @@ class Arm:
         self.log = os.path.join(self.mhome, "log", "monot.jsonl") if self.mhome else None
         if self.mhome:
             pick_home(self.mhome, PROVIDER)
+            if not picks:
+                with open(os.path.join(self.mhome, "extract.toml"), "w") as fh:
+                    fh.write(PROVIDER + "pick = false\n")
         self.ctx = os.path.join(out, "context.json")
         self.settings = json.dumps({"hooks": {"UserPromptSubmit": [{"hooks": [
             {"type": "command", "command": "cat '%s' 2>/dev/null; true" % self.ctx}]}]}})
@@ -409,14 +414,13 @@ class Arm:
             return ""
 
     def before(self, sid, text, pid):
-        """Arm c, before a turn: recall, the pick once its job logs, delivered through `monot deliver`; both texts go to
-        Claude through the stub UserPromptSubmit hook."""
+        """Arm c, before a turn: recall, then with picks on the pick once its job logs, delivered through `monot
+        deliver`; both texts go to Claude through the stub UserPromptSubmit hook."""
         parts = []
         if self.mhome:
             parts.append(self.context(self.hook(["recall"], dict(hook_event_name="UserPromptSubmit", prompt=text,
                                                                  prompt_id=pid), sid)))
-            line = wait_pick(self.log, sid, pid)
-            if line.get("memory"):
+            if self.picks and wait_pick(self.log, sid, pid).get("memory"):
                 parts.append(self.context(self.hook(["deliver"], dict(hook_event_name="PostToolUse", prompt_id=pid,
                                                                       tool_name="Read"), sid)))
         parts = [p for p in parts if p]
@@ -465,8 +469,9 @@ class Arm:
 
     def claude(self, text, sid, first):
         args = ["claude", "-p", "--output-format", "json", "--model", MODEL, "--effort", EFFORT,
-                "--permission-mode", "bypassPermissions", "--tools", TOOLS, "--strict-mcp-config",
-                "--exclude-dynamic-system-prompt-sections"]
+                "--permission-mode", "bypassPermissions", "--tools", TOOLS, "--strict-mcp-config"]
+        if not self.full_system_prompt:
+            args.append("--exclude-dynamic-system-prompt-sections")
         if self.mhome:
             args += ["--settings", self.settings, "--mcp-config", self.mcp]
         r = None
@@ -573,13 +578,14 @@ def run(args):
     out = args.out or os.path.join(RUNS, "%s-run%d-%s" % (now(), args.run, args.arm))
     os.makedirs(out, exist_ok=True)
     binary = os.path.abspath(args.binary)
-    arm = Arm(args.arm, out, binary)
+    arm = Arm(args.arm, out, binary, picks=not args.no_picks, full_system_prompt=args.full_system_prompt)
     arm.new_home("home")
     rows_path = os.path.join(out, "questions.jsonl")
     done = read(rows_path) if os.path.exists(rows_path) else []
     meta = dict(arm=args.arm, run=args.run, questions=len(sequence), model=MODEL, effort=EFFORT, pin=PIN,
                 claude=subprocess.run(["claude", "--version"], capture_output=True, text=True).stdout.strip(),
-                binary=binary, max_usd=args.max_usd, memory_instruction=not args.no_memory_instruction)
+                binary=binary, max_usd=args.max_usd, memory_instruction=not args.no_memory_instruction,
+                no_picks=args.no_picks, full_system_prompt=args.full_system_prompt)
     with open(os.path.join(out, "meta.json"), "w") as fh:
         json.dump(meta, fh, indent=2)
     feedback = None
@@ -678,6 +684,9 @@ def main(argv=None):
     r.add_argument("--out", help="run directory; an existing one resumes after its last question")
     r.add_argument("--no-memory-instruction", action="store_true",
                    help="leave CL-Bench's memory instruction out of every prompt")
+    r.add_argument("--no-picks", action="store_true", help="arm c with pick = false: only gate injections reach Claude")
+    r.add_argument("--full-system-prompt", action="store_true",
+                   help="leave --exclude-dynamic-system-prompt-sections out of the claude call")
     rep = sub.add_parser("report")
     rep.add_argument("dirs", nargs="+")
     a = p.parse_args(argv)
