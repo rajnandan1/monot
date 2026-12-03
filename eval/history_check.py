@@ -38,7 +38,7 @@ K = 5
 MAX_TERMS = 12
 REF = "2026-10-07T105458Z"
 STAMP = re.compile(rb'"timestamp":\s*"([^"]+)"')
-HIT = re.compile(r"^(\S+) turn (\d+) \S+ .+?(?: skip (\d+))?: (.*)$")
+HIT = re.compile(r"^(\S+) turn (\d+) (\S+) .+?(?: skip (\d+))?: (.*)$")
 STOP = set("""about above after again against also among anything around away back because been before being below
 between both but came come could does doing done down during each else even every from further give going gone good
 have having here hers into just keep know like look made make many maybe might more most much must need next none
@@ -70,7 +70,7 @@ def parse_hits(text):
     for line in text.splitlines():
         m = HIT.match(line)
         if m:
-            out.append(dict(session=m.group(1), turn=int(m.group(2)), skip=int(m.group(3) or 0), snippet=m.group(4)))
+            out.append(dict(session=m.group(1), turn=int(m.group(2)), at=m.group(3), skip=int(m.group(4) or 0), snippet=m.group(5)))
     return out
 
 
@@ -185,6 +185,72 @@ def stand_in(root, identity):
     return folder
 
 
+def queue(home, sessions, entries):
+    """A home copy whose extract/ also names the repo of every session that has no queue entry, from the harness's
+    identity() of its folder: the repo scope the binary would have had if the queue had seen these sessions."""
+    os.makedirs(os.path.join(home, "extract"), exist_ok=True)
+    for s in sessions:
+        path = os.path.join(home, "extract", s["sid"] + ".json")
+        ident = h.identity(s["cwd"])[1]
+        if s["sid"] not in entries and ident:
+            with open(path, "w") as fh:
+                json.dump(dict(identity=ident), fh)
+
+
+def entry_identities(folder):
+    """Session id to whether its queue entry names a repo."""
+    out = {}
+    for name in os.listdir(folder) if os.path.isdir(folder) else []:
+        if name.endswith(".json"):
+            try:
+                with open(os.path.join(folder, name)) as fh:
+                    out[name[:-5]] = bool(json.load(fh).get("identity"))
+            except (OSError, ValueError):
+                out[name[:-5]] = False
+    return out
+
+
+def live_identities(sessions, entries):
+    """How the binary resolves the repo of each interactive session today: queue entry, its last folder, or none.
+    Split at the first session that has a queue entry, since sessions before the queue existed never got one."""
+    start = min((s["first"] for s in sessions if entries.get(s["sid"])), default=None)
+    out = {}
+    for s in sessions:
+        cwd = mcp_last_cwd(s["path"])
+        how = "queue" if entries.get(s["sid"]) else "folder" if cwd and h.git_dirs(cwd)[1] else "none"
+        side = "since" if start and s["first"] >= start else "before"
+        out.setdefault(side, {}).setdefault(how, 0)
+        out[side][how] += 1
+    return start, out
+
+
+def mcp_last_cwd(path):
+    """The last cwd in a transcript's final 64 KB, as src/mcp.rs last_cwd reads it."""
+    with open(path, "rb") as fh:
+        fh.seek(max(0, os.path.getsize(path) - 65536))
+        data = fh.read().decode("utf-8", "replace")
+    cwd = None
+    for line in data.splitlines():
+        try:
+            o = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(o, dict) and isinstance(o.get("cwd"), str):
+            cwd = o["cwd"]
+    return cwd
+
+
+def reference(run):
+    """Memory recall's numbers from the reference run's report: carried and built-in over all identifiers, and the
+    share of pairs with a push by the third prompt."""
+    with open(os.path.join(run, "report.md")) as fh:
+        text = fh.read()
+    row = re.search(r"^\| all \| (.*?) \| (.*?) \|", text, re.M)
+    push = re.search(r"got a push by its third real prompt: (.*?\))", text)
+    return dict(carried=row.group(1) if row else "n/a", builtin=row.group(2) if row else "n/a",
+                push=push.group(1) if push else "n/a")
+
+
 def misses(cases, results, labels):
     """The reference run's misses at the binary's gate: (case, candidate) pairs labeled useful and not injected."""
     out = []
@@ -224,15 +290,18 @@ def main():
     os.makedirs(out_dir, exist_ok=True)
     work = tempfile.mkdtemp(prefix="monot-history-")
     home, world_root = os.path.join(work, "monot"), os.path.join(work, "user")
-    subprocess.run(["rsync", "-a", "--exclude", "/eval", os.path.expanduser("~/.monot/"), home + "/"], check=True)
-    for f in ("history.db", "history.db-wal", "history.db-shm"):
-        if os.path.exists(os.path.join(home, f)):
-            os.unlink(os.path.join(home, f))
+    queued_home = os.path.join(work, "monot-queued")
+    for dst in (home, queued_home):
+        subprocess.run(["rsync", "-a", "--exclude", "/eval", os.path.expanduser("~/.monot/"), dst + "/"], check=True)
+        drop_cache(dst)
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "MONOT"))}
     env.update(HOME=world_root, MONOT_HOME=home, CLAUDE_CODE_SESSION_ID="history-check")
 
     sessions, _ = h.load()
     by_sid = {s["sid"]: s for s in sessions}
+    entries = entry_identities(os.path.join(home, "extract"))
+    queue(queued_home, sessions, entries)
+    homes = dict(repo=home, queued=queued_home, all=home)
     paths = sorted(p for d in os.listdir(h.PROJECTS) if os.path.isdir(os.path.join(h.PROJECTS, d))
                    for p in [os.path.join(h.PROJECTS, d, f) for f in os.listdir(os.path.join(h.PROJECTS, d))]
                    if p.endswith(".jsonl"))
@@ -262,11 +331,11 @@ def main():
         folder = stand_in(work, it["identity"])
         row = dict(kind=it["kind"], id=it["id"], query_terms=len(query.split()), folder=bool(folder))
         reads = 1 if it["kind"] == "pair" else K
-        for scope in ("repo", "all"):
-            if not query or (scope == "repo" and not folder):
+        for scope in ("repo", "queued", "all"):
+            if not query or (scope != "all" and not folder):
                 row[scope] = None
                 continue
-            srv = Server(args.binary, dict(env, CLAUDE_PROJECT_DIR=folder or work), folder or work)
+            srv = Server(args.binary, dict(env, MONOT_HOME=homes[scope], CLAUDE_PROJECT_DIR=folder or work), folder or work)
             try:
                 got = lookup(srv, query, scope, reads)
             finally:
@@ -274,7 +343,8 @@ def main():
             sids = [x["session"] for x in got["hits"]]
             res = dict(error=got["error"], hits=len(sids), cold_ms=got["cold_ms"], warm_ms=got["warm_ms"],
                        read_ms=got["read_ms"], search_chars=got["search_chars"], read_chars=got["read_chars"],
-                       future=sum(1 for s in sids if s in it["drop"]))
+                       future=sum(1 for s in sids if s in it["drop"]),
+                       late=sum(1 for x in got["hits"] if x["at"] != "no-time" and h.ts_of(x["at"]) >= it["t"]))
             if it["kind"] == "pair":
                 p, S, E = it["pair"], by_sid[it["pair"]["new"]], by_sid.get(it["pair"]["earlier"])
                 folders = [S["cwd"]] + ([E["cwd"]] if E else [])
@@ -295,7 +365,8 @@ def main():
                     per_hit = [got["hits"][k]["snippet"] + "\n" + (got["windows"][k] if k < len(got["windows"]) else "")
                                for k in range(len(got["hits"]))]
                     res.update(found=any(any(i in t for i in idents) for t in per_hit),
-                               found_all=any(all(i in t for i in idents) for t in per_hit))
+                               found_all=any(all(i in t for i in idents) for t in per_hit),
+                               matched=sorted({i for t in per_hit for i in idents if i in t}))
             row[scope] = res
         if it["kind"] == "pair":
             row.update(ended=it["ended"], rule=it["pair"]["rule"])
@@ -303,78 +374,109 @@ def main():
             pk = {x["address"] for x in it["result"].get("picked") or []}
             row.update(picked=it["cand"]["address"] in pk)
         rows.append(row)
-        print("%d/%d %s %s" % (n, len(items), it["kind"], json.dumps({s: row[s] and {k: row[s].get(k) for k in ("hits", "rank", "found")} for s in ("repo", "all")})), flush=True)
+        print("%d/%d %s %s" % (n, len(items), it["kind"], json.dumps({s: row[s] and {k: row[s].get(k) for k in ("hits", "rank", "found")} for s in homes})), flush=True)
 
     empty = {}
     db = sqlite3.connect(os.path.join(home, "history.db"))
+    live = live_identities(sessions, entries)
     for sid, ident in db.execute("SELECT session, identity FROM files"):
         empty[sid] = not ident
     db.close()
+    first = {}
+    last = items[-1]
+    for scope in ("repo", "all"):
+        drop_cache(homes[scope])
+        folder = stand_in(work, last["identity"])
+        srv = Server(args.binary, dict(env, MONOT_HOME=homes[scope], CLAUDE_PROJECT_DIR=folder or work), folder or work)
+        try:
+            first[scope] = srv.history(query=query_of(last["prompt"]), k=K, **({"all": True} if scope == "all" else {}))[2]
+        finally:
+            srv.close()
+
     with open(os.path.join(out_dir, "rows.jsonl"), "w") as fh:
         fh.writelines(json.dumps(r) + "\n" for r in rows)
-    write_report(out_dir, rows, pairs, empty, args, run)
+    write_report(out_dir, rows, pairs, empty, args, run, first, live)
     shutil.rmtree(work)
+
+
+def drop_cache(home):
+    for f in ("history.db", "history.db-wal", "history.db-shm"):
+        if os.path.exists(os.path.join(home, f)):
+            os.unlink(os.path.join(home, f))
 
 
 def pctl(values, q):
     return "%.0f" % h.pct(values, q) if values else "n/a"
 
 
-def write_report(out_dir, rows, pairs, empty, args, run):
+def write_report(out_dir, rows, pairs, empty, args, run, first, live):
     P = [r for r in rows if r["kind"] == "pair"]
     M = [r for r in rows if r["kind"] == "miss"]
     earlier = {p["id"]: p["pair"]["earlier"] for p in pairs}
-
-    def at5(scope, subset):
-        return wilson_rate(sum(1 for r in subset if r[scope] and r[scope].get("rank")), len(subset))
-
-    def found(scope, key="found"):
-        judged = [r for r in M if r[scope] and r[scope].get("idents")]
-        return wilson_rate(sum(1 for r in judged if r[scope].get(key)), len(M)), len(judged)
-
+    ref = reference(run)
+    scopes = ("repo", "queued", "all")
     ended = [r for r in P if r["ended"]]
-    all_ids = sum(r["all"]["ids"] for r in P if r["all"])
-    new_ids = sum(r["all"]["new_ids"] for r in P if r["all"])
-    no_ident = sum(1 for r in P if empty.get(earlier[r["id"]]))
-    calls = [r[s] for r in rows for s in ("repo", "all") if r[s]]
-    cold = [c["cold_ms"] for c in calls]
-    warm = [c["warm_ms"] for c in calls]
+    total = lambda key: sum(next((r[s][key] for s in scopes if r[s]), 0) for r in P)
+    cells = lambda f: " | ".join(f(s) for s in scopes)
+
+    def at5(subset):
+        return cells(lambda s: wilson_rate(sum(1 for r in subset if r[s] and r[s].get("rank")), len(subset)))
+
+    def found(key):
+        return cells(lambda s: wilson_rate(sum(1 for r in M if r[s] and r[s].get(key)), len(M)))
+
+    calls = [r[s] for r in rows for s in scopes if r[s]]
+    cold, warm = [c["cold_ms"] for c in calls], [c["warm_ms"] for c in calls]
     reads = [m for c in calls for m in c["read_ms"]]
-    schars = [c["search_chars"] for c in calls]
-    rchars = [x for c in calls for x in c["read_chars"]]
+    schars, rchars = [c["search_chars"] for c in calls], [x for c in calls for x in c["read_chars"]]
     errors = sorted({c["error"][:80] for c in calls if c["error"]})
-    future = sum(c["future"] for c in calls)
+    start, counts = live
     lines = [
         "# History tool check, %s" % datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
         "",
         "Binary `%s` (`monot mcp` over stdio), home a copy of ~/.monot without eval/, transcripts as of each "
-        "later session's start. Memory recall's numbers come from the reference run `%s`." % (args.binary, os.path.basename(run)),
+        "later session's start (or each case's prompt): an ended transcript whole, a running one cut at that time. "
+        "Memory recall's numbers come from the reference run `%s`." % (args.binary, os.path.basename(run)),
         "",
         "Query rule (query_of): the prompt's identifiers, then its words of 4 or more letters outside a stop list, "
-        "at most %d terms. Searches ask for k = %d hits." % (MAX_TERMS, K),
+        "at most %d terms. Searches ask for k = %d hits. Scopes: repo is the binary's default search as it resolves "
+        "repos from this home; repo, queued is the same search with a queue entry naming each session's repo (what "
+        "the binary resolves for a session the extraction queue has seen); all is all = true." % (MAX_TERMS, K),
         "",
-        "| Measure | history, repo scope | history, all = true | memory recall (reference run) |",
-        "|---|---|---|---|",
-        "| recall@5, %d handoff pairs | %s | %s | push by prompt 3 in 76 of 76 pairs |" % (len(P), at5("repo", P), at5("all", P)),
-        "| recall@5, %d pairs whose earlier session had ended | %s | %s | |" % (len(ended), at5("repo", ended), at5("all", ended)),
-        "| final-state identifiers in the top 5 hits or the top hit's read | %s | %s | carried by the record 91%% (416/456), built-in 27%% (123/456) |" % (
-            wilson_rate(sum(r["repo"]["found"] for r in P if r["repo"]), all_ids),
-            wilson_rate(sum(r["all"]["found"] for r in P if r["all"]), all_ids)),
-        "| same, only identifiers the first prompt does not name | %s | %s | |" % (
-            wilson_rate(sum(r["repo"]["new_found"] for r in P if r["repo"]), new_ids),
-            wilson_rate(sum(r["all"]["new_found"] for r in P if r["all"]), new_ids)),
-        "| misses found (a top-5 hit or its read holds an identifier of the memory's line), %d misses | %s | %s | 0 of %d injected at the gate; %d picked |" % (
-            len(M), found("repo")[0], found("all")[0], len(M), sum(r["picked"] for r in M)),
-        "| misses found with every identifier in one hit | %s | %s | |" % (found("repo", "found_all")[0], found("all", "found_all")[0]),
+        "| Measure | history, repo | history, repo, queued | history, all | memory recall (reference run) |",
+        "|---|---|---|---|---|",
+        "| recall@5, %d handoff pairs | %s | push by prompt 3: %s |" % (len(P), at5(P), ref["push"]),
+        "| recall@5, %d pairs whose earlier session had ended | %s | |" % (len(ended), at5(ended)),
+        "| final-state identifiers in the top 5 hits or the top hit's read, %d | %s | carried by the record %s; built-in %s |" % (
+            total("ids"), cells(lambda s: wilson_rate(sum(r[s]["found"] for r in P if r[s]), total("ids"))),
+            ref["carried"], ref["builtin"]),
+        "| same, only the %d identifiers the first prompt does not name | %s | |" % (
+            total("new_ids"), cells(lambda s: wilson_rate(sum(r[s]["new_found"] for r in P if r[s]), total("new_ids")))),
+        "| misses found (a top-5 hit or its read holds one identifier of the memory's line), %d misses | %s | 0 injected at the gate; %d picked |" % (
+            len(M), found("found"), sum(r["picked"] for r in M)),
+        "| misses found with every identifier in one hit | %s | |" % found("found_all"),
         "",
         "- Misses with no identifier left to look for (none in the line beyond the prompt's, or the file is gone): %d." % (
             sum(1 for r in M if not (r["all"] and r["all"].get("idents")))),
-        "- Pairs whose earlier session has an empty repo identity in the cache (deleted worktree, no queue entry), "
-        "so a repo-scope search cannot return it: %d of %d." % (no_ident, len(P)),
+        "- Pairs whose earlier session has no repo identity in the repo-scope cache (no queue entry, and its last folder "
+        "is no longer a git checkout): %d of %d." % (sum(1 for r in P if empty.get(earlier[r["id"]])), len(P)),
         "- Pairs or misses with no stand-in folder (local repo): %d. Empty queries: %d." % (
             sum(1 for r in rows if not r["folder"]), sum(1 for r in rows if not r["query_terms"])),
-        "- Hits from the later session itself or a left-out session (must be 0): %d." % future,
+        "- Hits from the later session itself or a left-out session: %d. Hits whose turn started at or after the "
+        "cut: %d. Both must be 0." % (sum(c["future"] for c in calls), sum(c["late"] for c in calls)),
         "- Tool errors: %s." % ("; ".join(errors) or "none"),
+        "",
+        "## Repo identity today",
+        "",
+        "How the binary resolves the repo of each interactive session (the harness's load()) in the live transcripts: "
+        "a queue entry naming the repo, else a last folder inside a git checkout, else none.",
+        "",
+    ]
+    for side, label in (("since", "Started since the first session with a queue entry (%s)" % (start and start.strftime("%Y-%m-%d"))),
+                        ("before", "Started before it")):
+        c = counts.get(side, {})
+        lines.append("- %s: queue %d, folder %d, none %d." % (label, c.get("queue", 0), c.get("folder", 0), c.get("none", 0)))
+    lines += [
         "",
         "## Cost",
         "",
@@ -388,23 +490,22 @@ def write_report(out_dir, rows, pairs, empty, args, run):
         "| characters per search reply | %s | %s |" % (pctl(schars, 0.5), pctl(schars, 1.0)),
         "| characters per read reply | %s | %s |" % (pctl(rchars, 0.5), pctl(rchars, 1.0)),
         "",
-        "First cold search, which indexes every transcript in its scope up to its time: repo scope %s ms, all = true %s ms." % (
-            next(("%.0f" % r["repo"]["cold_ms"] for r in rows if r["repo"]), "n/a"),
-            next(("%.0f" % r["all"]["cold_ms"] for r in rows if r["all"]), "n/a")),
+        "First call on an empty cache, at the last item's time, which builds the cache for its scope: repo %s ms, "
+        "all %s ms." % tuple("%.0f" % first[s] if s in first else "n/a" for s in ("repo", "all")),
         "",
         "## Bar",
         "",
+        "Useful: recall@5 of 50% or more, or at least 1 in 4 misses found.",
+        "",
     ]
-    for scope in ("repo", "all"):
+    for scope in scopes:
         k5 = sum(1 for r in P if r[scope] and r[scope].get("rank"))
         fm = sum(1 for r in M if r[scope] and r[scope].get("found"))
-        ok = (P and k5 / len(P) >= 0.5) or (M and fm * 4 >= len(M))
-        lines.append("- %s: recall@5 %d of %d, misses found %d of %d: %s." % (
-            "Repo scope" if scope == "repo" else "all = true", k5, len(P), fm, len(M), "pass" if ok else "fail"))
+        ok = (P and k5 * 2 >= len(P)) or (M and fm * 4 >= len(M))
+        lines.append("- %s: recall@5 %d of %d, misses found %d of %d: %s." % (scope, k5, len(P), fm, len(M), "pass" if ok else "fail"))
     with open(os.path.join(out_dir, "report.md"), "w") as fh:
         fh.write("\n".join(lines) + "\n")
     print("\n".join(lines) + "\n\nwritten to %s/report.md" % out_dir)
-
 
 if __name__ == "__main__":
     sys.exit(main())

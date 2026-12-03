@@ -49,8 +49,8 @@ class Hits(unittest.TestCase):
         text = ("A turn 3 2026-01-10T08:00:00Z feat/walrus skip 57: ...the walrus: header [tool] Bash x\n"
                 "B turn 0 no-time no-branch: [user] walrus")
         self.assertEqual(hc.parse_hits(text), [
-            dict(session="A", turn=3, skip=57, snippet="...the walrus: header [tool] Bash x"),
-            dict(session="B", turn=0, skip=0, snippet="[user] walrus")])
+            dict(session="A", turn=3, at="2026-01-10T08:00:00Z", skip=57, snippet="...the walrus: header [tool] Bash x"),
+            dict(session="B", turn=0, at="no-time", skip=0, snippet="[user] walrus")])
         self.assertEqual(hc.parse_hits("No turn matches in 4 sessions."), [])
 
 
@@ -90,6 +90,17 @@ class AsOfWorld(unittest.TestCase):
         self.assertFalse(os.path.samefile(w.path(running), running), "a link going back in time is replaced by a copy")
         self.assertEqual(text(w.path(running)), before[running].rsplit("\n", 2)[0] + "\n")
         self.assertEqual({p: text(p) for p in before}, before, "a real transcript changed")
+
+
+class Reference(unittest.TestCase):
+    def test_memory_recall_numbers_come_from_the_run_report(self):
+        run = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, run)
+        with open(os.path.join(run, "report.md"), "w") as fh:
+            fh.write("| all | 50% (1/2, 9–91%) | 0% (0/2, 0–66%) | x | y |\n"
+                     "- Pairs whose new session got a push by its third real prompt: 100% (2/2, 34–100%); first\n")
+        self.assertEqual(hc.reference(run), dict(carried="50% (1/2, 9–91%)", builtin="0% (0/2, 0–66%)",
+                                                 push="100% (2/2, 34–100%)"))
 
 
 class Misses(unittest.TestCase):
