@@ -91,7 +91,7 @@ When one owner, such as `acme` in `github.com/acme/web`, has a public repo and a
 
 ## Turn Monot off or remove it
 
-To disable Monot for one session, start Claude with `MONOT=0 claude`. Monot then adds no memory or handoff record to Claude's context, writes no handoff record, starts no pick and does not queue the session for extraction. The MCP tools, which let Claude read, store, delete and flag memories, still answer when Claude calls them.
+To disable Monot for one session, start Claude with `MONOT=0 claude`. Monot then adds no memory or handoff record to Claude's context, writes no handoff record, starts no pick and does not queue the session for extraction. The MCP tools, which let Claude read, store, delete and flag memories and search past sessions, still answer when Claude calls them.
 
 To remove Monot completely, run the three commands below. The last command deletes the whole folder that `MONOT_HOME` names in your shell, else `~/.monot`. It deletes every memory, handoff record and setting that Monot wrote there, and also any other file in that folder. You cannot undo it. So look into the folder before you run the command. If you set `MONOT_HOME` only in the `env` key of `~/.claude/settings.json`, your shell does not see it, so run `export MONOT_HOME=<the same folder>` first.
 

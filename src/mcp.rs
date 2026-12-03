@@ -1,4 +1,4 @@
-use crate::{git, index, record, scan, stats};
+use crate::{git, history, index, record, scan, stats};
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::{ServiceExt, schemars, tool, tool_router, transport::stdio};
 use serde::Deserialize;
@@ -51,6 +51,26 @@ struct FlagParams {
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
+struct HistoryParams {
+    /// Words to search for in the turns of past sessions. Leave it out to read one session or to list sessions.
+    query: Option<String>,
+    /// A session id, as a search hit, the list or a memory's `source` line shows it.
+    session: Option<String>,
+    /// The first turn to read; 0 when left out.
+    from: Option<usize>,
+    /// The last turn to read; the session's last turn when left out.
+    to: Option<usize>,
+    /// How many characters of the turn `from` to pass over, as a search hit or a cut read gives it.
+    skip: Option<usize>,
+    /// A time such as 2026-01-10T08:00:01Z, as a memory's `source` line shows it: the read ends at the turn of that time.
+    at: Option<String>,
+    /// True to search or list the sessions of every repository, not only this one.
+    all: Option<bool>,
+    /// How many hits or sessions to return, 1 to 20; 5 hits or 10 sessions when left out.
+    k: Option<usize>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
 struct StatsParams {
     /// The first local day, YYYY-MM-DD; 6 days before `to` when left out.
     from: Option<String>,
@@ -60,7 +80,7 @@ struct StatsParams {
     memories: Option<bool>,
 }
 
-/// Monot's five tools, served over stdio (ticket 18: `monot mcp`).
+/// Monot's six tools, served over stdio (ticket 18: `monot mcp`).
 #[derive(Clone)]
 pub struct Server {
     home: PathBuf,
@@ -78,7 +98,7 @@ pub(crate) enum Kind {
 #[tool_router(server_handler)]
 impl Server {
     #[tool(
-        description = "Search Monot's memories for this repository and the global ones, or read one whole memory by its address. Use it for \"what did we decide about X\" and to expand a recalled line."
+        description = "Search Monot's memories for this repository and the global ones, or read one whole memory by its address. Use it for \"what did we decide about X\" and to expand a recalled line. A whole memory has a `source` line with the session id and the time that it came from; `history` reads the turns of that session."
     )]
     fn recall(&self, Parameters(p): Parameters<RecallParams>) -> Result<String, String> {
         let query = p.query.trim();
@@ -275,6 +295,57 @@ impl Server {
         Ok(text)
     }
 
+    #[tool(
+        description = "Search and read the turns of past Claude Code sessions, for when a memory is too short to answer. With `query`: the best turns of this repository's sessions, or of one `session`, each with its session id, turn number, time, branch and a snippet. With `session` and no `query`: that session's turns from `from` to `to`, or the turns that end at the time `at`. A memory's `source` line holds the session id and the time that the memory came from. With neither: this repository's latest sessions, each with its id, start time, branch and first prompt. A read returns at most 8,000 characters and says where to read on; a hit in a long turn gives the `skip` that reaches it. A turn is the prompt and Claude's text in full, and one line of at most 200 characters per tool call; tool output is left out. Secrets are redacted. Only the transcripts that Claude Code still keeps are searched: Claude Code deletes a transcript after `cleanupPeriodDays`, 30 days by default."
+    )]
+    fn history(&self, Parameters(p): Parameters<HistoryParams>) -> Result<String, String> {
+        let given = |s: &Option<String>| s.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        let (query, session) = (given(&p.query), given(&p.session));
+        let identity = match session.is_some() || p.all == Some(true) {
+            true => None,
+            false => Some(self.repo().ok_or("no git repository here; pass all = true for the sessions of every repository")?.identity),
+        };
+        let fail = |e: rusqlite::Error| e.to_string();
+        let mut cache = history::Cache::open(&self.home).map_err(fail)?;
+        let mut sessions = cache
+            .scoped(&self.home, history::transcripts(&self.user_home), identity.as_deref())
+            .map_err(fail)?;
+        if let Some(id) = &session {
+            sessions.retain(|s| s.id == *id);
+            if sessions.is_empty() {
+                return Err(format!("no transcript for session {id}: Claude Code deleted it or never wrote one"));
+            }
+        }
+        if query.is_none() && session.is_none() {
+            let found = history::list(sessions.iter(), p.k.unwrap_or(2 * DEFAULT_K).clamp(1, MAX_K));
+            self.log("history", json!({"mode": "list", "sessions": found.len()}));
+            return Ok(match found.is_empty() {
+                true => "No session has a transcript.".into(),
+                false => found.join("\n"),
+            });
+        }
+        cache.index(&sessions).map_err(fail)?;
+        let Some(query) = query else {
+            let at = match given(&p.at) {
+                Some(at) => Some(crate::turn::ms_of(&at).ok_or("at must be a time such as 2026-01-10T08:00:01Z")?),
+                None => None,
+            };
+            let text = cache.read(&sessions[0], p.from, p.to, p.skip, at)?;
+            self.log("history", json!({"mode": "read", "of": sessions[0].id}));
+            return Ok(text);
+        };
+        let k = p.k.unwrap_or(DEFAULT_K).clamp(1, MAX_K);
+        let found = cache.search(&query, identity.as_deref(), session.as_deref(), k).map_err(fail)?;
+        self.log(
+            "history",
+            json!({"mode": "search", "query_hash": crate::fnv(&query), "hits": found.len(), "sessions": sessions.len()}),
+        );
+        Ok(match found.is_empty() {
+            true => format!("No turn matches in {} sessions.", sessions.len()),
+            false => found.join("\n"),
+        })
+    }
+
     // ken: the session ID is read once, so a server that outlives `/clear` reads the older transcript; re-read it when a stale ID is measured.
     fn repo(&self) -> Option<git::Repo> {
         git::Repo::find(&self.cwd).or_else(|| {
@@ -323,7 +394,7 @@ pub fn serve() -> crate::Result<()> {
         })
 }
 
-fn last_cwd(transcript: &Path) -> Option<String> {
+pub(crate) fn last_cwd(transcript: &Path) -> Option<String> {
     let mut f = fs::File::open(transcript).ok()?;
     let from = f.metadata().ok()?.len().saturating_sub(TAIL_BYTES);
     f.seek(SeekFrom::Start(from)).ok()?;

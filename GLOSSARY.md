@@ -51,7 +51,7 @@ A memory in no repo's scope. Every session may recall it.
 _Avoid_: shared memory, user memory (that is level 3)
 
 **Home**:
-The one directory on a machine that holds all of Monot's state: memories, handoff records, the index and the log.
+The one directory on a machine that holds all of Monot's state: memories, handoff records, the index, the history cache and the log.
 _Avoid_: data dir, store, cache
 
 **Index**:
@@ -202,6 +202,14 @@ _Avoid_: digest, push (only when contrasting with pull)
 The one memory, or none, that an LLM chooses for a prompt in a background job that the prompt hook starts, off the prompt path. It reaches Claude with the result of the turn's first tool call that finds it ready, never inside a subagent, and a turn with no tool call drops it. A picked memory skips the gate. Picks are on only when `extract.toml` holds `pick = true`. The file that Monot writes holds that line, so a new install has picks on, and `pick = false` turns them off.
 _Avoid_: prefetch, rerank, suggestion (that is a line for CLAUDE.md)
 
+**History**:
+The turns of past sessions that Claude searches and reads with the `history` tool, as far back as Claude Code keeps their transcripts. A turn is shown as its prompt, Claude's text and one line per tool call, after the secret scan. Monot keeps no transcript of its own.
+_Avoid_: transcript search, session log, archive
+
+**History cache**:
+The searchable cache built from the transcripts that Claude Code keeps, so that a `history` search does not read every transcript. It holds only text that passed the secret scan, and it can be deleted and rebuilt at any time. When Claude Code deletes a transcript, the cache drops that transcript's turns at the next `history` call or the next daily stats run.
+_Avoid_: index (that is built from the memory files), transcript store, archive
+
 **Session ledger**:
 The per-context-window record of which memories were already injected, and which handoff records the window created, so none is injected twice. It is cleared with the context, on clear and compact.
 _Avoid_: seen-set, cache
@@ -257,11 +265,11 @@ A line that extraction proposes for a repo's CLAUDE.md, kept in a per-repo file 
 _Avoid_: rule (a rule lives in CLAUDE.md), tip, recommendation
 
 **Own tool call**:
-A call Claude makes to one of Monot's five MCP tools: recall, remember, forget, flag or stats. Extraction and picks never see one, since a memory about using memory is noise and a remembered fact is already stored.
+A call Claude makes to one of Monot's six MCP tools: recall, remember, forget, flag, stats or history. Extraction and picks never see one, since a memory about using memory is noise and a remembered fact is already stored.
 _Avoid_: self call, meta call, memory tool use
 
 **Secret scan**:
-The check every text Monot stores or sends goes through, using gitleaks' rules. A hit drops a fact; in a handoff record or in extraction's input it is replaced by `[REDACTED:<rule-id>]`.
+The check every text Monot stores or sends goes through, using gitleaks' rules. A hit drops a fact; in a handoff record, in extraction's input or in a turn that `history` returns it is replaced by `[REDACTED:<rule-id>]`.
 _Avoid_: sanitizer, secret filter, DLP
 
 ### Measuring

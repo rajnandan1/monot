@@ -517,7 +517,7 @@ pub(crate) fn shares_identifier(a: &str, b: &str) -> bool {
         .any(|x| b.iter().any(|y| x == y || x.ends_with(&format!("/{y}")) || y.ends_with(&format!("/{x}"))))
 }
 
-fn phrase(term: &str) -> String {
+pub(crate) fn phrase(term: &str) -> String {
     format!("\"{}\"", term.replace('"', ""))
 }
 

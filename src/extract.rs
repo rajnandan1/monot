@@ -26,7 +26,7 @@ const IDENT_CANDIDATES: usize = 10;
 const TOOL_CHARS: usize = 200;
 const PROSE_CHARS: usize = 1000;
 const PROSE_KEYS: [&str; 5] = ["body", "description", "content", "text", "message"];
-/// An own tool call: `recall`, `remember`, `forget` and `stats` are Monot's doing, so the short form leaves them out.
+/// An own tool call: `recall`, `remember`, `forget`, `flag`, `stats` and `history` are Monot's doing, so the short form leaves them out.
 const OWN_TOOL: &str = "mcp__plugin_monot_monot__";
 const TOOL_KEYS: [&str; 8] = [
     "command",
@@ -122,6 +122,10 @@ struct Entry {
 
 fn entry_path(sid: &str) -> PathBuf {
     crate::home().join("extract").join(format!("{sid}.json"))
+}
+
+pub fn identity_of(home: &Path, sid: &str) -> Option<String> {
+    load(&home.join("extract").join(format!("{sid}.json"))).map(|e| e.identity).filter(|i| !i.is_empty())
 }
 
 fn load(path: &Path) -> Option<Entry> {
@@ -724,8 +728,7 @@ fn condense(turns: &[(Turn, usize)], split: usize) -> (String, bool) {
                 marked = true;
             }
         }
-        let head = if t.real { format!("[user] {}", t.ask) } else { "[task notification]".into() };
-        out.push(lines(t, head, true));
+        out.push(lines(t, true));
     }
     (out.join("\n"), marked)
 }
@@ -736,13 +739,13 @@ fn read(t: &Turn) -> bool {
 }
 
 /// One turn's lines of the short form: its prompt, the assistant's text and one line per tool call that is not
-/// Monot's own.
+/// Monot's own. A task notification's own text is left out.
 pub fn short_form(t: &Turn) -> String {
-    lines(t, format!("[user] {}", t.ask), false)
+    lines(t, false)
 }
 
-fn lines(t: &Turn, head: String, prose: bool) -> String {
-    let mut out = vec![head];
+fn lines(t: &Turn, prose: bool) -> String {
+    let mut out = vec![if t.real { format!("[user] {}", t.ask) } else { "[task notification]".into() }];
     for event in &t.events {
         match event {
             Event::Text(text) => out.push(format!("[assistant] {text}")),
@@ -1769,6 +1772,7 @@ mod tests {
                 tool("Bash", json!({"command": "cargo test"})),
                 tool("mcp__plugin_monot_monot__forget", json!({"address": "a/b"})),
                 tool("mcp__plugin_monot_monot__flag", json!({"address": "a/b", "note": "X is now Y"})),
+                tool("mcp__plugin_monot_monot__history", json!({"query": "runner"})),
             ],
             ..Default::default()
         };

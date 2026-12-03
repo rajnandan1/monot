@@ -1,6 +1,7 @@
 mod cli;
 mod extract;
 mod git;
+mod history;
 mod index;
 mod mcp;
 mod pick;

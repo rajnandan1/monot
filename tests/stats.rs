@@ -84,8 +84,12 @@ impl Home {
         self.rows().into_iter().find(|r| r["day"] == day).unwrap_or_else(|| panic!("no row for {day}"))
     }
 
-    /// The `stats` tool's text for these arguments, from `monot mcp` over stdio.
     fn stats_text(&self, args: Value) -> String {
+        self.tool_text("stats", args)
+    }
+
+    /// A tool's text for these arguments, from `monot mcp` over stdio.
+    fn tool_text(&self, name: &str, args: Value) -> String {
         let mut child = Command::new(env!("CARGO_BIN_EXE_monot"))
             .arg("mcp")
             .env_clear()
@@ -105,7 +109,7 @@ impl Home {
         writeln!(stdin, "{}", json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": hello})).unwrap();
         reply(1);
         writeln!(stdin, "{}", json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).unwrap();
-        let call = json!({"name": "stats", "arguments": args});
+        let call = json!({"name": name, "arguments": args});
         writeln!(stdin, "{}", json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": call})).unwrap();
         let text = reply(2)["result"]["content"][0]["text"].as_str().unwrap().to_string();
         drop(stdin);
@@ -851,4 +855,33 @@ fn session_start_starts_the_job() {
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     assert_eq!(h.rows()[0]["day"], "2026-01-10");
+}
+
+#[test]
+fn the_job_drops_a_deleted_transcripts_turns_from_the_history_cache() {
+    let h = Home::new("history-prune");
+    h.transcript("S", &[
+        json!({"type": "user", "timestamp": "2026-01-10T08:00:00Z", "message": {"content": "Why is the walrus export slow?"}}),
+        json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "It reads every row twice."}]}}),
+    ]);
+    assert!(h.tool_text("history", json!({"query": "walrus", "all": true})).starts_with("S turn 0 "));
+    let count = |table: &str| {
+        let db = rusqlite::Connection::open(h.path(".monot/history.db")).unwrap();
+        db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get::<_, i64>(0)).unwrap()
+    };
+    assert_eq!((count("files"), count("turns")), (1, 1));
+
+    fs::remove_file(h.path(".claude/projects/-w-app/S.jsonl")).unwrap();
+    h.job();
+    assert_eq!((count("files"), count("turns")), (0, 0));
+
+    for file in ["history.db-wal", "history.db-shm"] {
+        let _ = fs::remove_file(h.path(".monot").join(file));
+    }
+    h.put(".monot/history.db", "not a database, and long enough to pass for a header");
+    h.again();
+    h.job();
+    let log = fs::read_to_string(h.path(".monot/log/monot.jsonl")).unwrap();
+    assert!(log.contains("\"cmd\":\"history\"") && log.contains("\"event\":\"error\""), "{log}");
+    assert!(!h.text().is_empty(), "the rows are still written");
 }
