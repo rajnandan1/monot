@@ -71,6 +71,7 @@ fn run(args: &[String], started: u128) {
         ["deliver"] => pick::deliver(started),
         ["update", "--job"] => update::job(),
         ["stats", "--job"] => stats::job(),
+        ["stats", rest @ ..] => stats::cli(rest),
         _ => return,
     };
     if let Err(e) = result {
@@ -299,13 +300,15 @@ fn recall(started: u128) -> Result<()> {
                 rec.branch
             )
         };
-        context.push(format!("{header} {reflects}\n\n{body}"));
-        see(&mut s, &address);
+        let pushed = format!("{header} {reflects}\n\n{body}");
         log(json!({"event": "pushed", "session": sid, "address": address, "how": how,
-                   "branch": rec.branch, "aliases": rec.aliases}));
+                   "branch": rec.branch, "aliases": rec.aliases, "chars": pushed.chars().count()}));
+        context.push(pushed);
+        see(&mut s, &address);
         injected.push(address);
     }
     let mut searched = json!({});
+    let mut gate_chars = 0;
     let query = index::query_of(prompt);
     match query {
         Err(reason) => log(
@@ -315,7 +318,9 @@ fn recall(started: u128) -> Result<()> {
             Ok((lines, detail)) => {
                 if !lines.is_empty() {
                     let block: Vec<&str> = lines.iter().map(|(_, l)| l.as_str()).collect();
-                    context.push(format!("{}\n{}", index::FRAME, block.join("\n")));
+                    let lines = format!("{}\n{}", index::FRAME, block.join("\n"));
+                    gate_chars = lines.chars().count();
+                    context.push(lines);
                 }
                 for (address, _) in lines {
                     see(&mut s, &address);
@@ -342,7 +347,7 @@ fn recall(started: u128) -> Result<()> {
     save_session(&sid, &s)?;
     let ended = now_ms();
     let mut line = json!({"event": "recall", "session": sid, "started_at": started, "ended_at": ended,
-                          "prompt_hash": fnv(prompt), "injected": injected});
+                          "prompt_hash": fnv(prompt), "injected": injected, "chars": gate_chars});
     if let (Some(line), Some(searched)) = (line.as_object_mut(), searched.as_object()) {
         line.extend(searched.clone());
     }

@@ -1406,12 +1406,16 @@ fn the_stats_tool_prints_the_ranges_rows_and_their_totals() {
         "prompts": 12, "injections": 4, "used_signal": {"yes": 2, "judged": 4}, "picks_delivered": 1,
         "pushes": {"settle": 1}, "right_pushes": {"right": 1, "wrong": 0, "unjudged": 0},
         "late_pushes": {"late": 0, "judged": 1}, "extraction_runs": 2, "facts": {"new": 3, "replaced": 0, "skipped": 0, "dropped": 0},
-        "strikes": 0, "pick_cost": 0.0, "extraction_cost": 0.333, "hook_ms": {"median": 35, "p95": 90}, "errors": 1}));
+        "strikes": 0, "pick_cost": 0.0, "extraction_cost": 0.333, "hook_ms": {"median": 35, "p95": 90}, "errors": 1,
+        "models": {"claude-x": {"sessions": 2, "injections": 1, "used_signal": {"yes": 1, "judged": 1}},
+                   "claude-y": {"sessions": 1, "injections": 3, "used_signal": {"yes": 0, "judged": 2}}}}));
     older.as_object_mut().unwrap().remove("picks_used");
     let file: Vec<String> = [
         stats_row("2026-01-08", 1_767_900_000_000, json!({})),
         older,
-        stats_row("2026-01-10", 1_768_100_000_000, json!({})),
+        stats_row("2026-01-10", 1_768_100_000_000, json!({"added_tokens": {"injections": 100, "picks": 50, "pushes": 300},
+            "cached_input": {"read": 900, "total": 1000},
+            "models": {"claude-x": {"sessions": 1, "injections": 2, "used_signal": {"yes": 1, "judged": 2}}}})),
         stats_row("2026-01-11", 1_768_521_600_000, json!({})),
     ]
     .iter()
@@ -1426,7 +1430,11 @@ fn the_stats_tool_prints_the_ranges_rows_and_their_totals() {
         "{}: the newest row was written at 2026-01-16 05:30:00 local time.\n{STATS_HEADER}\n\
          2026-01-09 0.8.0,0.9.0 3 12 4 2/4 1 - 1 1/1 0/1 2 3 0 - 0 0.33 35/90 1\n\
          2026-01-10 0.9.0 2 10 3 1/3 2 1/2 3 2/3 1/3 5 7 1 2 1 1.81 40/70 0\n\
-         total - - 22 7 3/7 3 - 4 3/4 1/4 7 10 1 - 1 2.14 - 1",
+         total - - 22 7 3/7 3 - 4 3/4 1/4 7 10 1 - 1 2.14 - 1\n\
+         Extraction cost per used memory: 0.46 USD (1.83 USD of extraction over 4 used-signal yes: 3 injections, 1 picks).\n\
+         Added tokens, estimated as characters / 4: injections 100, picks 50, pushes 300. Cached input share: 900/1000 tokens (90%).\n\
+         By model, sessions counted once a day: claude-x: sessions 3, injections 3, used_signal 2/3; claude-y: sessions 1, \
+         injections 3, used_signal 0/2.",
         rows.display()
     );
     assert!(!err);
@@ -1494,7 +1502,7 @@ fn the_stats_tool_waits_for_the_lock_then_recomputes_the_open_days() {
     assert!(waited >= Duration::from_millis(900) && waited < Duration::from_secs(10), "{waited:?}");
     let lines: Vec<&str> = text.lines().collect();
     assert!(!err && !lines[0].contains("lock"), "{text}");
-    assert_eq!(lines.len(), 5, "6 days back is in the range, 7 days back is not: {text}");
+    assert_eq!(lines.len(), 8, "6 days back is in the range, 7 days back is not, then 3 summary lines: {text}");
     assert_eq!((prompts(lines[3]), prompts(lines[4])), ("2", "3"), "{text}");
     m.close();
 }

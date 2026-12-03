@@ -312,7 +312,7 @@ fn take(taken: &Path, sid: &str, id: &str, started: u128) -> crate::Result<()> {
         json!({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": result["text"]}})
     );
     crate::log(json!({"event": "deliver", "session": sid, "prompt_id": id, "ms": crate::now_ms() - started,
-                      "memory": address}));
+                      "memory": address, "chars": result["text"].as_str().map_or(0, |t| t.chars().count())}));
     Ok(())
 }
 

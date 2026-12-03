@@ -6,7 +6,6 @@ use serde_json::{Value, json};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
-use std::time::{Duration, Instant};
 
 const DEFAULT_K: usize = 5;
 const MAX_K: usize = 20;
@@ -57,6 +56,8 @@ struct StatsParams {
     from: Option<String>,
     /// The last local day, YYYY-MM-DD; today when left out.
     to: Option<String>,
+    /// True adds the memories used most and those delivered 5 or more times and never used, over every logged day.
+    memories: Option<bool>,
 }
 
 /// Monot's five tools, served over stdio (ticket 18: `monot mcp`).
@@ -266,27 +267,12 @@ impl Server {
     }
 
     #[tool(
-        description = "How Monot performed, as counts per day: prompts, injections, picks, pushes, facts, cost and hook time. Use when the user asks how Monot did, helped or cost on a day or over a range of days."
+        description = "How Monot performed, as counts per day: prompts, injections, picks, pushes, facts, cost and hook time, then cost per used memory, added tokens and a split by model. With memories, also the memories used most and those never used. Use when the user asks how Monot did, helped or cost on a day or over a range of days."
     )]
     fn stats(&self, Parameters(p): Parameters<StatsParams>) -> Result<String, String> {
-        let (from, to) = stats::range(p.from.as_deref(), p.to.as_deref())?;
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut lock = stats::lock();
-        while matches!(lock, Ok(None)) && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(100));
-            lock = stats::lock();
-        }
-        let failed = match &lock {
-            Ok(Some(_)) => stats::recompute().err().map(|e| format!("The recompute failed: {e}")),
-            Ok(None) => None,
-            Err(e) => Some(format!("The stats lock failed: {e}")),
-        };
-        let table = stats::table(&from, &to, matches!(lock, Ok(None))).map_err(|e| e.to_string())?;
+        let text = stats::show(p.from.as_deref(), p.to.as_deref(), p.memories.unwrap_or(false))?;
         self.log("stats", json!({}));
-        Ok(match failed {
-            Some(e) => format!("{e}\n{table}"),
-            None => table,
-        })
+        Ok(text)
     }
 
     // ken: the session ID is read once, so a server that outlives `/clear` reads the older transcript; re-read it when a stale ID is measured.

@@ -19,6 +19,11 @@ pub struct Turn {
     pub prompt_id: String,
     /// An assistant line follows the prompt; a built-in command such as `/model` gets none.
     pub answered: bool,
+    /// The `message.model` of the first assistant message that names a model, `<synthetic>` aside.
+    pub model: String,
+    /// The `usage` of each assistant message, counted once per message: cache reads, and all input tokens.
+    pub cache_read: u64,
+    pub input_tokens: u64,
 }
 
 pub enum Event {
@@ -240,14 +245,19 @@ impl Turn {
             branch: text(&prompt["gitBranch"]),
             prompt_id: text(&prompt["promptId"]),
             answered: false,
+            ..Default::default()
         };
         let mut tools: HashMap<String, (String, Value)> = HashMap::new();
+        let mut messages = HashSet::new();
         for line in lines {
             let spoken = (line["type"] == "user" || line["type"] == "assistant") && line["isApiErrorMessage"] != true;
             if spoken && let Some(b) = line["gitBranch"].as_str().filter(|b| !b.is_empty()) {
                 turn.branch = b.to_string();
             }
             turn.answered |= spoken && line["type"] == "assistant";
+            if spoken && line["type"] == "assistant" {
+                turn.count_message(line, &mut messages);
+            }
             let Some(blocks) = line["message"]["content"].as_array() else {
                 continue;
             };
@@ -286,6 +296,25 @@ impl Turn {
             }
         }
         turn
+    }
+
+    /// Claude Code writes one line per content block, each repeating its message's `usage`, so a message counts once,
+    /// by its first line.
+    fn count_message(&mut self, line: &Value, messages: &mut HashSet<String>) {
+        let message = &line["message"];
+        let id = [&message["id"], &line["requestId"], &line["uuid"]].into_iter().find_map(Value::as_str).unwrap_or("");
+        if !messages.insert(id.to_string()) {
+            return;
+        }
+        if let Some(model) = message["model"].as_str().filter(|m| !m.is_empty() && *m != "<synthetic>")
+            && self.model.is_empty()
+        {
+            self.model = model.to_string();
+        }
+        let usage = |k: &str| message["usage"][k].as_u64().unwrap_or(0);
+        let read = usage("cache_read_input_tokens");
+        self.cache_read += read;
+        self.input_tokens += usage("input_tokens") + usage("cache_creation_input_tokens") + read;
     }
 
     /// The last text block, or the last two when the last is too short to carry the state.
