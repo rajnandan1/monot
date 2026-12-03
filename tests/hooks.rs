@@ -3628,7 +3628,20 @@ fn hot_of(out: &str) -> Option<String> {
 }
 
 #[test]
-fn session_start_adds_the_most_used_memories_once_per_context_window() {
+fn session_start_adds_no_hot_cache_without_a_hot_line() {
+    let w = World::new("hot-off");
+    let repo = w.home.join(".monot/repos/github.com/someone/app");
+    let src = "source: E 2026-01-02T03:04:05Z\n";
+    w.memory(&repo, "queue-drains-nightly", "decision", src, "The export queue drains nightly", "The export queue drains nightly at 02:00.");
+    uses(&w, &[("github.com/someone/app/queue-drains-nightly", 9, 5, 4, Some("2026-11-20"))]);
+
+    assert!(hot_of(&w.hook(&["handoff"], "S", json!({"source": "startup"}))).is_none());
+    assert!(log_of(&w, "hot").is_empty());
+    fs::remove_dir_all(&w.root).unwrap();
+}
+
+#[test]
+fn session_start_adds_the_most_used_memories_once_per_context_window_with_hot_on() {
     let w = World::new("hot");
     w.branch("feat/x");
     fs::create_dir_all(w.folder.join("src")).unwrap();
@@ -3661,6 +3674,8 @@ fn session_start_adds_the_most_used_memories_once_per_context_window() {
     ]);
     fs::create_dir_all(w.home.join(".monot/update")).unwrap();
     fs::write(w.home.join(".monot/update/state.json"), r#"{"attempted_at":1,"failures":4,"message":"Monot could not update itself: x."}"#).unwrap();
+
+    fs::write(w.home.join(".monot/extract.toml"), "provider = \"claude-code\"\npick = true\nhot = true\n").unwrap();
 
     let out = w.hook(&["handoff"], "S", json!({"source": "startup"}));
     assert!(out.chars().count() < 10_000, "under the hook cap: {out}");

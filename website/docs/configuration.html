@@ -71,8 +71,8 @@
 <span class="k">pick</span> = true
 <span class="c"># The most pick calls in one context window. Without this line, the limit is 10.</span>
 <span class="k">pick_cap</span> = 10
-<span class="c"># The hot cache is on with or without this line. Change true to false to turn it off.</span>
-<span class="k">hot</span> = true
+<span class="c"># The hot cache is experimental and off with or without this line. Change false to true to turn it on.</span>
+<span class="k">hot</span> = false
 <span class="c"># Demotion is off with or without this line. Change false to true to turn demotion on.</span>
 <span class="k">demote</span> = false</code></pre></div>
 <p>A context window, which the <code>pick_cap</code> comment names, is all the text that Claude sees at one time. Put each comment on a line of its own, with <code>#</code> as the first character. Monot does not read a comment at the end of a line as a comment. For example, Monot reads <code>pick = true  # on</code> as a value other than <code>true</code>, so picks stay off. It reads <code>extract = false  # off</code> as a value other than <code>false</code>, so extraction stays on.</p>
