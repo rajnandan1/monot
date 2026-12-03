@@ -8,6 +8,7 @@ import unittest
 from unittest import mock
 
 import clbench
+import clbench_sql
 
 T = dict(QUESTION_TEMPLATE="Q {question_num}/{total}: {question_text} ({queries_used}/{budget})",
          QUERY_RESULT_TEMPLATE="Result {queries_used}/{budget}, {remaining} left:\n\n{result_text}",
@@ -177,6 +178,93 @@ class Flags(unittest.TestCase):
             with mock.patch.object(clbench.subprocess, "run", return_value=reply) as run:
                 arm.claude("How many?", "s1", True)
             self.assertEqual("--exclude-dynamic-system-prompt-sections" in run.call_args.args[0], not full)
+
+
+class Plugin(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+
+    def test_every_hook_runs_monot_with_the_cli_entrypoint(self):
+        out = clbench.plugin_copy(clbench.PLUGIN, os.path.join(self.dir, "plugin"))
+        with open(os.path.join(out, "hooks", "hooks.json")) as fh:
+            new = json.load(fh)["hooks"]
+        with open(os.path.join(clbench.PLUGIN, "hooks", "hooks.json")) as fh:
+            old = json.load(fh)["hooks"]
+        self.assertEqual(list(new), list(old))
+        for event in new:
+            a, b = old[event][0]["hooks"][0], new[event][0]["hooks"][0]
+            self.assertEqual(a.get("timeout"), b.get("timeout"))
+            if "args" in a:
+                self.assertEqual([b["command"]] + b["args"], ["env", clbench.ENTRYPOINT, "monot"] + a["args"])
+            else:
+                self.assertEqual(b["command"].replace("env %s " % clbench.ENTRYPOINT, ""), a["command"])
+                self.assertIn("exec env %s monot handoff" % clbench.ENTRYPOINT, b["command"])
+
+    def test_the_project_folder_is_outside_home_and_account_sync_is_off(self):
+        self.assertFalse(clbench.PROJ_ROOT.startswith((os.path.expanduser("~") + "/", "/private/tmp/claude-")))
+        with mock.patch.object(clbench, "PROJ_ROOT", os.path.join(self.dir, "root")):
+            arm = clbench.PluginArm("b", os.path.join(self.dir, "made-up-run"), "monot", "template")
+        self.assertEqual(arm.folder, os.path.join(self.dir, "root", "made-up-run", "proj"))
+        self.assertTrue(os.path.exists(os.path.join(arm.folder, ".git", "config")))
+        arm.db_path = "made-up.db"
+        args = arm.argv("s1")
+        settings = json.loads(args[args.index("--settings") + 1])
+        self.assertEqual(settings, dict(syncClaudeAiPlugins=False, syncClaudeAiSkills=False))
+
+    def test_the_tool_protocol_replaces_the_action_turns(self):
+        t = dict(T, QUESTION_TEMPLATE="Q {question_num}/{total}: {question_text}\n\nActions:\n  QUERY {queries_used}")
+        text = clbench.tool_prompt(t, "How many?", 2, 40, "1 right", notice="Changed.")
+        self.assertTrue(text.startswith("FEEDBACK FROM PREVIOUS ACTION: 1 right\n\nChanged.\n\nQ 2/40: How many?"))
+        self.assertIn('{"action": "ANSWER", "content": "<answer>"}', text)
+        self.assertIn("budget: 15", text)
+        for gone in ("Actions:", "made-up schema", "Keep notes"):
+            self.assertNotIn(gone, text)
+
+    def test_the_query_after_the_budget_runs_nothing(self):
+        count, conn = os.path.join(self.dir, "count"), sqlite3.connect(":memory:")
+        run = lambda: clbench_sql.query(conn, count, "{queries_used}/{budget} {remaining}\n{result_text}", "SELECT 7")
+        self.assertTrue(run().startswith("1/15 14\n"))
+        for _ in range(14):
+            run()
+        with mock.patch.object(clbench_sql, "run_sql") as sql:
+            self.assertEqual(run(), clbench_sql.OVER)
+        sql.assert_not_called()
+        self.assertEqual(clbench.calls_in(count), 16)
+
+    def test_the_server_lists_one_tool_and_answers_a_call(self):
+        ask = lambda method, params=None: clbench_sql.reply(dict(id=1, method=method, params=params), lambda s: s)
+        self.assertEqual([t["name"] for t in ask("tools/list")["result"]["tools"]], ["query"])
+        called = ask("tools/call", dict(name="query", arguments=dict(sql="SELECT 1")))
+        self.assertEqual(called["result"]["content"], [dict(type="text", text="SELECT 1")])
+        self.assertIn("error", ask("tools/call", dict(name="other")))
+        self.assertIsNone(clbench_sql.reply(dict(method="notifications/initialized"), None))
+
+    def test_one_prompt_then_one_repair_on_the_same_session(self):
+        t = dict(T, QUESTION_TEMPLATE="{question_text}\nActions:\n")
+        for used, right in ((3, True), (16, False)):
+            arm = mock.Mock(mhome=None)
+            arm.count.return_value = os.path.join(self.dir, "count%d" % used)
+            arm.end.return_value = {}
+            with open(arm.count.return_value, "w") as fh:
+                fh.write("x\n" * used)
+            arm.claude.side_effect = [dict(result="no json", total_cost_usd=0.5),
+                                      dict(result='{"action": "ANSWER", "content": "7"}', total_cost_usd=0.25)]
+            q = dict(question_id="made-up", question="How many?", answer="7", answer_type="integer")
+            h = clbench.ask_tool(arm, t, q, 1, 40, None, None, mock.Mock())
+            first, second = arm.claude.call_args_list
+            self.assertEqual((first.args[1], first.args[2], second.args[2]), (second.args[1], True, False))
+            self.assertEqual((h["correct"], h["budget_exceeded"], h["num_queries"], h["turns"], h["cost_usd"]),
+                             (right, not right, used, 2, 0.75))
+
+    def test_counts_come_from_the_sessions_own_log_lines(self):
+        lines = [dict(event="recall", session="s1", injected=["a", "b"]), dict(event="pick", session="s1", memory="a"),
+                 dict(event="pick", session="s1", memory=None, skip="cap"), dict(event="deliver", session="s1"),
+                 dict(event="pick_drop", session="s1", reason="no_tool_call"), dict(event="mcp", session="s1"),
+                 dict(event="deliver", session="s2")]
+        self.assertEqual(clbench.monot_counts(lines, "s1"), dict(
+            gate_injections=2, picks_chosen=1, picks_delivered=1, picks_dropped=dict(no_tool_call=1),
+            pick_skips=dict(cap=1), monot_mcp_calls=1))
 
 
 class Reading(unittest.TestCase):
