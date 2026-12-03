@@ -43,9 +43,9 @@ class Order(unittest.TestCase):
 
 class Evaluate(unittest.TestCase):
     def test_integer_takes_the_first_number(self):
-        q = dict(answer=58, answer_type="integer")
-        self.assertTrue(clbench.evaluate("58 reviews", q))
-        self.assertFalse(clbench.evaluate("about 57 or 58", q))
+        q = dict(answer=73, answer_type="integer")
+        self.assertTrue(clbench.evaluate("73 reviews", q))
+        self.assertFalse(clbench.evaluate("about 72 or 73", q))
         self.assertFalse(clbench.evaluate("none", q))
 
     def test_float_uses_tolerance_or_one_percent(self):
