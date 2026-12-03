@@ -9,6 +9,7 @@ Every arm answers the same questions in the same order, one fresh `claude -p` se
 `run --plugin` is arms b and c as a live session has them: Claude runs the SQL through the `query` tool of
 clbench_sql.py, one question is one prompt, and in arm c Claude Code fires Monot's hooks from a copy of plugin/.
 Its project folder is under /private/tmp/monot-clbench/, and the account's synced plugins and skills are off.
+With `--pick-at-prompt`, a second UserPromptSubmit hook (clbench_pick.py) holds each prompt until its pick is ready.
 The answering agent runs through the user's own `claude` login. Data and runs live under ~/.monot/eval/clbench/.
 Nothing from the benchmark is committed: the prompts and the questions are read from the pinned clone at run time.
 
@@ -19,6 +20,7 @@ Nothing from the benchmark is committed: the prompts and the questions are read 
 
 CL-Bench's prompt asks the agent to keep memory notes; `run --no-memory-instruction` leaves that request out.
 `run --plugin` takes the `monot` on PATH and no memory instruction.
+`run --plugin --arm c --pick-at-prompt` gives Claude each pick with its prompt, not after a tool call.
 `run --no-picks` turns picks off in arm c; `run --full-system-prompt` keeps the per-machine sections in the system prompt.
 """
 import argparse
@@ -64,6 +66,7 @@ PLUGIN_CALL_SECONDS = 600  # with --plugin one call holds all of a question's qu
 ENTRY_WAIT = 60  # for the queue entry that the detached capture job writes
 PLUGIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "plugin")
 SQL_SERVER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "clbench_sql.py")
+PICK_HOOK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "clbench_pick.py")
 ENTRYPOINT = "CLAUDE_CODE_ENTRYPOINT=cli"  # Monot skips sdk-cli, which `claude -p` sets
 # With --plugin the project folder is outside the home folder: Claude Code loads `.claude/CLAUDE.md` from every
 # ancestor of it. Not /private/tmp/claude-*, which Monot skips.
@@ -534,8 +537,9 @@ class Arm:
         return r
 
 
-def plugin_copy(src, dst):
-    """A copy of the plugin whose hooks differ in one thing: each `monot` runs with CLAUDE_CODE_ENTRYPOINT=cli."""
+def plugin_copy(src, dst, waits=None):
+    """A copy of the plugin whose hooks differ in one thing: each `monot` runs with CLAUDE_CODE_ENTRYPOINT=cli.
+    With `waits`, UserPromptSubmit also gets clbench_pick.py, which writes its wait per prompt to that file."""
     shutil.copytree(src, dst, dirs_exist_ok=True)
     path = os.path.join(dst, "hooks", "hooks.json")
     with open(os.path.join(src, "hooks", "hooks.json")) as fh:
@@ -548,6 +552,11 @@ def plugin_copy(src, dst):
             if hook["command"].count("exec monot ") != 1:
                 sys.exit("hooks.json: no single `exec monot` in a shell hook")
             hook["command"] = hook["command"].replace("exec monot ", "exec env %s monot " % ENTRYPOINT)
+    if waits:
+        # sys.executable: the hooks' PATH need not hold the harness's python3.
+        config["hooks"]["UserPromptSubmit"][0]["hooks"].append(dict(
+            type="command", command="env", args=[ENTRYPOINT, sys.executable, PICK_HOOK, os.path.abspath(waits)],
+            timeout=PICK_WAIT + 20))
     with open(path, "w") as fh:
         json.dump(config, fh, indent=2)
     return dst
@@ -558,11 +567,12 @@ class PluginArm(Arm):
 
     timeout = PLUGIN_CALL_SECONDS
 
-    def __init__(self, arm, out, binary, result_template, picks=True):
+    def __init__(self, arm, out, binary, result_template, picks=True, pick_at_prompt=False):
         super().__init__(arm, out, binary, picks=picks, full_system_prompt=True,
                          folder=os.path.join(PROJ_ROOT, os.path.basename(os.path.abspath(out)), "proj"))
         self.result_template, self.db_path = result_template, None
-        self.plugin = plugin_copy(PLUGIN, os.path.join(out, "plugin")) if self.mhome else None
+        waits = os.path.join(out, "waits.jsonl") if pick_at_prompt else None
+        self.plugin = plugin_copy(PLUGIN, os.path.join(out, "plugin"), waits) if self.mhome else None
         os.makedirs(os.path.join(out, "queries"), exist_ok=True)
 
     def new_home(self, name):
@@ -746,6 +756,8 @@ def run(args):
     t = templates()
     if args.plugin and args.arm == "a":
         sys.exit("--plugin runs arms b and c only")
+    if args.pick_at_prompt and (not args.plugin or args.arm != "c" or args.no_picks):
+        sys.exit("--pick-at-prompt needs --plugin, --arm c and picks on")
     if args.no_memory_instruction or args.plugin:
         del t["MEMORY"]
     pre, post = questions()
@@ -756,7 +768,8 @@ def run(args):
     if args.plugin:
         # The hooks run `monot` by name, so the harness takes the same one.
         binary = shutil.which("monot") or sys.exit("--plugin needs monot on PATH")
-        arm = PluginArm(args.arm, out, binary, t["QUERY_RESULT_TEMPLATE"], picks=not args.no_picks)
+        arm = PluginArm(args.arm, out, binary, t["QUERY_RESULT_TEMPLATE"], picks=not args.no_picks,
+                        pick_at_prompt=args.pick_at_prompt)
     else:
         arm = Arm(args.arm, out, binary, picks=not args.no_picks, full_system_prompt=args.full_system_prompt)
     arm.new_home("home")
@@ -766,7 +779,7 @@ def run(args):
                 claude=subprocess.run(["claude", "--version"], capture_output=True, text=True).stdout.strip(),
                 binary=binary, max_usd=args.max_usd, memory_instruction="MEMORY" in t,
                 no_picks=args.no_picks, full_system_prompt=args.full_system_prompt or args.plugin, plugin=args.plugin,
-                folder=arm.folder,
+                pick_at_prompt=args.pick_at_prompt, folder=arm.folder,
                 monot=subprocess.run([binary, "version"], capture_output=True, text=True).stdout.strip()
                 if os.path.exists(binary) else "")
     with open(os.path.join(out, "meta.json"), "w") as fh:
@@ -879,6 +892,8 @@ def main(argv=None):
                    help="leave --exclude-dynamic-system-prompt-sections out of the claude call")
     r.add_argument("--plugin", action="store_true",
                    help="SQL as a tool, and Monot in arm c as a plugin whose hooks Claude Code fires")
+    r.add_argument("--pick-at-prompt", action="store_true",
+                   help="with --plugin, arm c: hold each prompt until its pick is ready and send the pick with it")
     rep = sub.add_parser("report")
     rep.add_argument("dirs", nargs="+")
     a = p.parse_args(argv)

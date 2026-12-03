@@ -3,6 +3,8 @@ import json
 import os
 import shutil
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -200,6 +202,41 @@ class Plugin(unittest.TestCase):
             else:
                 self.assertEqual(b["command"].replace("env %s " % clbench.ENTRYPOINT, ""), a["command"])
                 self.assertIn("exec env %s monot handoff" % clbench.ENTRYPOINT, b["command"])
+
+    def test_pick_at_prompt_adds_one_prompt_hook_after_recall(self):
+        waits = os.path.join(self.dir, "waits.jsonl")
+        hooks = []
+        for name, path in (("plain", None), ("pap", waits)):
+            out = clbench.plugin_copy(clbench.PLUGIN, os.path.join(self.dir, name), path)
+            with open(os.path.join(out, "hooks", "hooks.json")) as fh:
+                hooks.append(json.load(fh)["hooks"])
+        plain, pap = hooks
+        added = pap["UserPromptSubmit"][0]["hooks"].pop()
+        self.assertEqual(plain, pap)
+        self.assertEqual(added, dict(type="command", command="env", timeout=clbench.PICK_WAIT + 20,
+                                     args=[clbench.ENTRYPOINT, sys.executable, clbench.PICK_HOOK, waits]))
+
+    def test_the_pick_hook_sends_the_delivered_pick_with_the_prompt(self):
+        stub = os.path.join(self.dir, "monot")
+        with open(stub, "w") as fh:
+            fh.write("#!%s\nimport json, sys\np = json.load(sys.stdin)\nassert sys.argv[1] == 'deliver'\n"
+                     "print(json.dumps({'hookSpecificOutput': {'hookEventName': p['hook_event_name'], "
+                     "'additionalContext': 'made-up pick for ' + p['prompt_id']}}))\n" % sys.executable)
+        os.chmod(stub, 0o755)
+        os.makedirs(os.path.join(self.dir, "log"))
+        with open(os.path.join(self.dir, "log", "monot.jsonl"), "w") as fh:
+            for pid, memory in (("p1", "made-up/memory"), ("p2", None)):
+                fh.write(json.dumps(dict(event="pick", session="s1", prompt_id=pid, memory=memory, skip=None)) + "\n")
+        waits = os.path.join(self.dir, "waits.jsonl")
+        env = dict(os.environ, MONOT_HOME=self.dir, PATH=self.dir + ":" + os.environ["PATH"])
+        out = [subprocess.run([sys.executable, clbench.PICK_HOOK, waits], env=env, capture_output=True, text=True,
+                              check=True, input=json.dumps(dict(session_id="s1", prompt_id=pid))).stdout
+               for pid in ("p1", "p2")]
+        self.assertEqual(json.loads(out[0])["hookSpecificOutput"],
+                         dict(hookEventName="UserPromptSubmit", additionalContext="made-up pick for p1"))
+        self.assertEqual(out[1], "")
+        self.assertEqual([(w["memory"], w["chars"]) for w in clbench.read(waits)],
+                         [("made-up/memory", 19), (None, 0)])
 
     def test_the_project_folder_is_outside_home_and_account_sync_is_off(self):
         self.assertFalse(clbench.PROJ_ROOT.startswith((os.path.expanduser("~") + "/", "/private/tmp/claude-")))
