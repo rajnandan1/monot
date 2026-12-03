@@ -215,7 +215,7 @@ The per-context-window record of which memories were already injected or added b
 _Avoid_: seen-set, cache
 
 **Hot cache**:
-Up to 3 memories that the session start hook adds to Claude's context on startup, clear and compact, before any prompt: the memories of the session's scopes that the used signal said yes to in 3 or more sessions, the most sessions first, then the latest yes, in a budget of 1,500 characters. It skips what recall would drop, never holds a handoff record, and puts each memory in the session ledger. Its `hot` log line is neither an injection nor a pick, so the uses file never counts it and a memory never earns its place from the hot cache itself. `hot = false` in `extract.toml` turns it off.
+Up to 3 memories that the session start hook adds to Claude's context on startup, clear and compact, before any prompt: the memories of the session's scopes that the used signal said yes to in 3 or more sessions, the most sessions first, then the latest yes, in a budget of 1,500 characters. It skips what recall would drop, never holds a handoff record, and puts each memory in the session ledger. Its `hot` log line is neither an injection nor a pick, so the uses file never counts it. `hot = false` in `extract.toml` turns it off.
 _Avoid_: L0, tier, hot path (that is the prompt path), pinned memories, preload
 
 **Demotion**:
