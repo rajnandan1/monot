@@ -224,6 +224,10 @@ _Avoid_: merge, consolidation, cleanup
 The part of dedupe that rewrites each other memory of the repo that a new fact makes out of date. It can reach the memories the session received, even when no fact looks like them. A memory whose last change is later than the end of the session's last turn is newer than the fact and wins where they disagree.
 _Avoid_: strike (that is a failed extraction run), update, sync
 
+**Replaced copy**:
+The old text of a fact that dedupe or a restore rewrote, kept beside it as `replaced/<stem>.<UTC second>.md`. `monot restore <address>` lists a fact's replaced copies and puts one back; the text it overwrites becomes a replaced copy too. Forget deletes them with the fact.
+_Avoid_: backup, version, history
+
 **Provider**:
 The LLM service that extraction and picks send session text to. Monot has one, the Plan provider: SessionStart writes `provider = "claude-code"` to `extract.toml` when the file is missing, and never replaces a file that exists.
 _Avoid_: vendor, backend, model (one provider serves many models)
@@ -245,7 +249,7 @@ A failed extraction run that is the session's own fault: too long for the model,
 _Avoid_: error, retry
 
 **Suggestion**:
-A line that extraction proposes for a repo's CLAUDE.md, kept in a per-repo file for the user to copy by hand. It is never a fact and never recalled.
+A line that extraction proposes for a repo's CLAUDE.md, kept in a per-repo file until the user applies or drops it with `monot suggestions`. Applying appends the line to CLAUDE.md at the folder root. It is never a fact and never recalled.
 _Avoid_: rule (a rule lives in CLAUDE.md), tip, recommendation
 
 **Own tool call**:

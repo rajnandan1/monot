@@ -3350,3 +3350,31 @@ fn a_session_start_step_that_fails_is_logged_and_the_later_steps_still_run() {
     assert!(w.home.join(".monot/extract.toml").exists(), "the default file is still written");
     wait_for(&w.home.join(".monot/stats/state.json"), "attempted_at");
 }
+
+#[test]
+fn user_commands_print_their_result_even_when_monot_is_off() {
+    let w = World::new("user-commands");
+    let file = w.home.join(".monot/repos/github.com/someone/app/claude-md-suggestions.md");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, "- Run make lint (s1, 2026-12-01)\n").unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_monot"))
+            .args(args)
+            .current_dir(w.folder.join(".git"))
+            .env_clear()
+            .env("HOME", &w.home)
+            .env("MONOT", "0")
+            .output()
+            .unwrap();
+        (String::from_utf8(out.stdout).unwrap(), String::from_utf8(out.stderr).unwrap(), out.status.code())
+    };
+    assert_eq!(run(&["suggestions"]), ("1. Run make lint\n".into(), String::new(), Some(0)));
+    assert!(run(&["suggestions", "--help"]).0.starts_with("Usage: monot suggestions"));
+    assert!(run(&["restore"]).0.starts_with("Usage: monot restore"));
+    let (out, err, code) = run(&["restore", "global/x", "--to", "1"]);
+    assert_eq!((out.as_str(), code), ("", Some(1)));
+    assert!(err.starts_with("monot: no replaced copy of global/x"), "{err}");
+    assert_eq!(run(&["suggestions", "--apply", "1"]).2, Some(0));
+    assert_eq!(fs::read_to_string(w.folder.join("CLAUDE.md")).unwrap(), "- Run make lint\n");
+    fs::remove_dir_all(&w.root).unwrap();
+}

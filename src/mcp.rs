@@ -325,7 +325,7 @@ pub(crate) fn file_of(address: &str, home: &Path, user_home: &Path) -> Option<(P
 }
 
 /// Ticket 26: a replaced fact's old texts sit beside it as `replaced/<stem>.<timestamp>.md`.
-fn replaced_copies(path: &Path, stem: &str) -> Vec<PathBuf> {
+pub(crate) fn replaced_copies(path: &Path, stem: &str) -> Vec<PathBuf> {
     let dir = path.parent().map(|d| d.join("replaced"));
     fs::read_dir(dir.unwrap_or_default())
         .into_iter()
@@ -344,6 +344,11 @@ fn replaced_copies(path: &Path, stem: &str) -> Vec<PathBuf> {
                 .is_some_and(|t| t.starts_with(|c: char| c.is_ascii_digit()))
         })
         .collect()
+}
+
+/// The file name of a copy in `replaced/`: the stem and the UTC second, without colons.
+pub(crate) fn copy_name(stem: &str, secs: u64) -> String {
+    format!("{stem}.{}.md", record::iso(secs).replace(':', ""))
 }
 
 #[cfg(test)]
