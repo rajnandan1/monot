@@ -194,6 +194,9 @@ fn recompute_due() -> crate::Result<Option<Read>> {
     }
     state.attempted_at = now;
     crate::write_atomic(&path, &serde_json::to_string(&state)?)?;
+    if let Err(e) = crate::history::prune(&crate::home(), &crate::user_home()) {
+        crate::log(json!({"event": "error", "cmd": "history", "error": e.to_string()}));
+    }
     rebuild().map(Some)
 }
 

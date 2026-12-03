@@ -1275,7 +1275,7 @@ fn mcp_tools_remember_recall_and_forget() {
     let tools = m.call("tools/list", json!({}));
     let mut names: Vec<&str> = tools["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
     names.sort();
-    assert_eq!(names, ["flag", "forget", "recall", "remember", "stats"]);
+    assert_eq!(names, ["flag", "forget", "history", "recall", "remember", "stats"]);
 
     let (text, err) = m.tool("remember", json!({"text": "The asana slug is hard-coded in src/slugs.py (ABC-1234): the vendor API rejects anything else.", "description": "The asana slug is hard-coded in src/slugs.py (ABC-1234)", "type": "decision", "scope": "repo", "name": "Asana slug"}));
     assert!(!err && text.starts_with("Stored as github.com/someone/app/asana-slug ("), "{text}");
@@ -1316,6 +1316,7 @@ fn mcp_tools_remember_recall_and_forget() {
     assert!(text.contains("builtin/") && text.contains("/vendor-quirks: The vendor API rejects unknown slugs"), "{text}");
     let (text, _) = m.tool("recall", json!({"query": "github.com/someone/app/asana-slug"}));
     assert!(text.starts_with(&format!("{}\n\n---\nname: asana-slug\n", repo.join("asana-slug.md").display())), "{text}");
+    assert!(text.contains("\nsource: M 20"), "the whole memory names its source session and time for `history`: {text}");
     let (text, _) = m.tool("recall", json!({"query": "zzzz qqqq"}));
     assert_eq!(text, "No memory matches.");
 
@@ -1347,6 +1348,88 @@ fn mcp_tools_remember_recall_and_forget() {
         assert!(log.contains(event), "{event}\n{log}");
     }
     assert!(!log.contains(&token));
+}
+
+#[test]
+fn history_lists_searches_and_reads_past_sessions() {
+    let w = World::new("mcp-history");
+    let transcript = |sid: &str, lines: &[Value]| {
+        let path = w.builtin_dir().with_file_name(format!("{sid}.jsonl"));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, lines.iter().map(|l| l.to_string() + "\n").collect::<String>()).unwrap();
+    };
+    let ask = |time: &str, text: &str| json!({"type": "user", "cwd": w.folder, "timestamp": time, "gitBranch": "feat/x", "message": {"content": text}});
+    let say = |text: &str| json!({"type": "assistant", "cwd": w.folder, "message": {"content": [{"type": "text", "text": text}]}});
+    transcript("S1", &[ask("2026-01-09T08:00:00Z", "Why is the walrus export slow?"), say("It reads every row twice.")]);
+    transcript("M", &[
+        ask("2026-01-10T08:00:00Z", "Plan the heron import."),
+        say("Planned in three steps."),
+        ask("2026-01-10T08:05:00Z", "Remember the plan."),
+        say("Stored."),
+    ]);
+
+    let older = fs::File::options().write(true).open(w.builtin_dir().with_file_name("S1.jsonl")).unwrap();
+    older.set_modified(SystemTime::now() - Duration::from_secs(3600)).unwrap();
+
+    let mut m = Mcp::start(&w);
+    let (text, err) = m.tool("history", json!({}));
+    assert!(!err, "{text}");
+    assert_eq!(text, "M 2026-01-10T08:00:00Z feat/x: Plan the heron import.\nS1 2026-01-09T08:00:00Z feat/x: Why is the walrus export slow?");
+    assert_eq!(m.tool("history", json!({"k": 1})).0, "M 2026-01-10T08:00:00Z feat/x: Plan the heron import.");
+
+    let (text, err) = m.tool("history", json!({"query": "walrus export"}));
+    assert!(!err, "{text}");
+    assert_eq!(text, "S1 turn 0 2026-01-09T08:00:00Z feat/x: [user] Why is the walrus export slow? [assistant] It reads every row twice.");
+    assert_eq!(m.tool("history", json!({"query": "walrus", "session": "M"})).0, "No turn matches in 1 sessions.");
+    assert_eq!(m.tool("history", json!({"query": "walrus", "all": true, "session": " "})).0, text);
+
+    m.tool("remember", json!({"text": "The heron import has three steps.", "description": "The heron import has three steps", "type": "decision", "scope": "repo", "name": "heron-plan"}));
+    let (memory, _) = m.tool("recall", json!({"query": "github.com/someone/app/heron-plan"}));
+    let source: Vec<&str> = memory.lines().find_map(|l| l.strip_prefix("source: ")).unwrap().split(' ').collect();
+    let (text, err) = m.tool("history", json!({"session": source[0], "at": source[1]}));
+    assert!(!err && text.starts_with("Session M: turns 0 to 1 of 2, numbered 0 to 1.\n\n[turn 0 2026-01-10T08:00:00Z feat/x]\n[user] Plan the heron import.\n"), "{text}");
+    assert!(text.ends_with("[turn 1 2026-01-10T08:05:00Z feat/x]\n[user] Remember the plan.\n[assistant] Stored."), "{text}");
+    let (text, _) = m.tool("history", json!({"session": "M", "from": 1}));
+    assert!(text.starts_with("Session M: turns 1 to 1 of 2, numbered 0 to 1.\n\n[turn 1 "), "{text}");
+
+    for (args, what) in [
+        (json!({"session": "nope"}), "no transcript for session nope"),
+        (json!({"session": "M", "at": "soon"}), "at must be a time"),
+        (json!({"session": "M", "from": 7}), "the session has 2 turns"),
+    ] {
+        let (text, err) = m.tool("history", args);
+        assert!(err && text.contains(what), "{text}");
+    }
+    m.close();
+    assert!(w.home.join(".monot/history.db").is_file());
+
+    let log = fs::read_to_string(w.home.join(".monot/log/monot.jsonl")).unwrap();
+    for event in ["\"mode\":\"list\"", "\"mode\":\"search\",\"query_hash\":\"", "\"mode\":\"read\",\"of\":\"M\""] {
+        assert!(log.contains(event), "{event}\n{log}");
+    }
+    assert!(!log.contains("walrus"));
+}
+
+#[test]
+fn history_outside_a_repo_needs_all() {
+    let w = World::new("mcp-history-loose");
+    let loose = World { folder: w.root.join("loose"), ..w.clone() };
+    fs::create_dir_all(&loose.folder).unwrap();
+    let path = w.home.join(".claude/projects/-elsewhere/S1.jsonl");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let lines = [
+        json!({"type": "user", "timestamp": "2026-01-09T08:00:00Z", "message": {"content": "Why is the walrus export slow?"}}),
+        json!({"type": "assistant", "message": {"content": [{"type": "text", "text": "It reads every row twice."}]}}),
+    ];
+    fs::write(path, lines.iter().map(|l| l.to_string() + "\n").collect::<String>()).unwrap();
+    let mut m = Mcp::start(&loose);
+    for args in [json!({"query": "walrus"}), json!({})] {
+        let (text, err) = m.tool("history", args);
+        assert!(err && text.contains("no git repository here; pass all = true"), "{text}");
+    }
+    assert!(m.tool("history", json!({"query": "walrus", "all": true})).0.starts_with("S1 turn 0 2026-01-09T08:00:00Z no-branch: "));
+    assert_eq!(m.tool("history", json!({"all": true})).0, "S1 2026-01-09T08:00:00Z no-branch: Why is the walrus export slow?");
+    m.close();
 }
 
 fn moved_into(w: &World) -> World {
