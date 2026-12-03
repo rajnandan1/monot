@@ -3658,9 +3658,14 @@ fn session_start_adds_the_most_used_memories_once_per_context_window() {
         (&app("old-state"), 9, 9, 9, Some("2026-11-30")),
         (&app("handoffs/feat--x"), 9, 9, 9, Some("2026-11-30")),
     ]);
+    fs::create_dir_all(w.home.join(".monot/update")).unwrap();
+    fs::write(w.home.join(".monot/update/state.json"), r#"{"attempted_at":1,"failures":4,"message":"Monot could not update itself: x."}"#).unwrap();
 
     let out = w.hook(&["handoff"], "S", json!({"source": "startup"}));
     assert!(out.chars().count() < 10_000, "under the hook cap: {out}");
+    assert_eq!(out.lines().count(), 1, "one JSON object: {out}");
+    let v: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(v["systemMessage"], "Monot could not update itself: x.", "the message beside the hot cache: {out}");
     let ctx = hot_of(&out).expect("the hot cache");
     let lines: Vec<&str> = ctx.lines().collect();
     assert_eq!(
