@@ -8,6 +8,7 @@ Every arm answers the same questions in the same order, one fresh `claude -p` se
   c  the Baseline plus Monot: recall and a pick on every prompt, capture after every turn, extraction after every question.
 `run --plugin` is arms b and c as a live session has them: Claude runs the SQL through the `query` tool of
 clbench_sql.py, one question is one prompt, and in arm c Claude Code fires Monot's hooks from a copy of plugin/.
+Its project folder is under /private/tmp/monot-clbench/, and the account's synced plugins and skills are off.
 The answering agent runs through the user's own `claude` login. Data and runs live under ~/.monot/eval/clbench/.
 Nothing from the benchmark is committed: the prompts and the questions are read from the pinned clone at run time.
 
@@ -64,6 +65,11 @@ ENTRY_WAIT = 60  # for the queue entry that the detached capture job writes
 PLUGIN = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "plugin")
 SQL_SERVER = os.path.join(os.path.dirname(os.path.abspath(__file__)), "clbench_sql.py")
 ENTRYPOINT = "CLAUDE_CODE_ENTRYPOINT=cli"  # Monot skips sdk-cli, which `claude -p` sets
+# With --plugin the project folder is outside the home folder: Claude Code loads `.claude/CLAUDE.md` from every
+# ancestor of it. Not /private/tmp/claude-*, which Monot skips.
+PROJ_ROOT = "/private/tmp/monot-clbench"
+# https://code.claude.com/docs/en/settings-reference#syncclaudeaiplugins
+NO_SYNC = json.dumps({"syncClaudeAiPlugins": False, "syncClaudeAiSkills": False})
 # Replaces QUESTION_TEMPLATE from "Actions:" to its end, and the JSON schema after it.
 TOOL_PROTOCOL = ('Run SQL with the `query` tool (budget: {budget} queries). Then reply with only '
                  '{{"action": "ANSWER", "content": "<answer>"}}\n'
@@ -391,10 +397,10 @@ def now():
 class Arm:
     """One arm's world: its home, its folder with a made-up origin on main, and for arm c a Monot home."""
 
-    def __init__(self, arm, out, binary, picks=True, full_system_prompt=False):
+    def __init__(self, arm, out, binary, picks=True, full_system_prompt=False, folder=None):
         self.arm, self.out, self.binary = arm, out, binary
         self.picks, self.full_system_prompt = picks, full_system_prompt
-        self.folder = os.path.join(out, "proj")
+        self.folder = folder or os.path.join(out, "proj")
         os.makedirs(os.path.join(self.folder, ".git", "refs", "heads"), exist_ok=True)
         with open(os.path.join(self.folder, ".git", "config"), "w") as fh:
             fh.write('[remote "origin"]\n\turl = https://github.com/made-up/clbench-db\n')
@@ -553,7 +559,8 @@ class PluginArm(Arm):
     timeout = PLUGIN_CALL_SECONDS
 
     def __init__(self, arm, out, binary, result_template, picks=True):
-        super().__init__(arm, out, binary, picks=picks, full_system_prompt=True)
+        super().__init__(arm, out, binary, picks=picks, full_system_prompt=True,
+                         folder=os.path.join(PROJ_ROOT, os.path.basename(os.path.abspath(out)), "proj"))
         self.result_template, self.db_path = result_template, None
         self.plugin = plugin_copy(PLUGIN, os.path.join(out, "plugin")) if self.mhome else None
         os.makedirs(os.path.join(out, "queries"), exist_ok=True)
@@ -573,7 +580,7 @@ class PluginArm(Arm):
         servers = {"sql": {"command": sys.executable, "args": [SQL_SERVER], "env": {
             "CLBENCH_DB": self.db_path, "CLBENCH_COUNT": self.count(sid), "CLBENCH_RESULT": self.result_template}}}
         args = ["claude", "-p", "--output-format", "json", "--model", MODEL, "--effort", EFFORT,
-                "--permission-mode", "bypassPermissions", "--tools", TOOLS, "--strict-mcp-config"]
+                "--permission-mode", "bypassPermissions", "--tools", TOOLS, "--strict-mcp-config", "--settings", NO_SYNC]
         if self.mhome:
             # --strict-mcp-config drops a plugin's own MCP server, so it is named here.
             servers["plugin_monot_monot"] = {"command": self.binary, "args": ["mcp"],
@@ -759,6 +766,7 @@ def run(args):
                 claude=subprocess.run(["claude", "--version"], capture_output=True, text=True).stdout.strip(),
                 binary=binary, max_usd=args.max_usd, memory_instruction="MEMORY" in t,
                 no_picks=args.no_picks, full_system_prompt=args.full_system_prompt or args.plugin, plugin=args.plugin,
+                folder=arm.folder,
                 monot=subprocess.run([binary, "version"], capture_output=True, text=True).stdout.strip()
                 if os.path.exists(binary) else "")
     with open(os.path.join(out, "meta.json"), "w") as fh:

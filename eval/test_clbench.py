@@ -201,6 +201,17 @@ class Plugin(unittest.TestCase):
                 self.assertEqual(b["command"].replace("env %s " % clbench.ENTRYPOINT, ""), a["command"])
                 self.assertIn("exec env %s monot handoff" % clbench.ENTRYPOINT, b["command"])
 
+    def test_the_project_folder_is_outside_home_and_account_sync_is_off(self):
+        self.assertFalse(clbench.PROJ_ROOT.startswith((os.path.expanduser("~") + "/", "/private/tmp/claude-")))
+        with mock.patch.object(clbench, "PROJ_ROOT", os.path.join(self.dir, "root")):
+            arm = clbench.PluginArm("b", os.path.join(self.dir, "made-up-run"), "monot", "template")
+        self.assertEqual(arm.folder, os.path.join(self.dir, "root", "made-up-run", "proj"))
+        self.assertTrue(os.path.exists(os.path.join(arm.folder, ".git", "config")))
+        arm.db_path = "made-up.db"
+        args = arm.argv("s1")
+        settings = json.loads(args[args.index("--settings") + 1])
+        self.assertEqual(settings, dict(syncClaudeAiPlugins=False, syncClaudeAiSkills=False))
+
     def test_the_tool_protocol_replaces_the_action_turns(self):
         t = dict(T, QUESTION_TEMPLATE="Q {question_num}/{total}: {question_text}\n\nActions:\n  QUERY {queries_used}")
         text = clbench.tool_prompt(t, "How many?", 2, 40, "1 right", notice="Changed.")
