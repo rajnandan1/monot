@@ -134,6 +134,11 @@ class Prompt(unittest.TestCase):
         self.assertEqual(text, "FEEDBACK FROM PREVIOUS ACTION: Result 1/15\n\nQ 2/40: How many? (1/15)\n\n\nmade-up schema\n"
                                "\n\nKeep notes in /made/up/memory.")
 
+    def test_without_a_memory_instruction_the_prompt_ends_at_the_schema(self):
+        bare = {k: v for k, v in T.items() if k != "MEMORY"}
+        text = clbench.prompt(bare, "How many?", 2, 40, 1, "Result 1/15", "/made/up/memory")
+        self.assertEqual(text, "FEEDBACK FROM PREVIOUS ACTION: Result 1/15\n\nQ 2/40: How many? (1/15)\n\n\nmade-up schema")
+
     def test_notice_goes_before_the_question(self):
         text = clbench.prompt(T, "How many?", 21, 40, 0, None, "/m", notice="NOTICE: changed.")
         self.assertTrue(text.startswith("NOTICE: changed.\n\nQ 21/40"))
