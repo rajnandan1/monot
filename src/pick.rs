@@ -38,8 +38,8 @@ const STALE: Duration = Duration::from_secs(2 * extract::DEADLINE.as_secs());
 /// The prompt hook starts the job for a prompt that passed every skip rule or failed only the short rule, when picks
 /// are on, the prompt has a plain `prompt_id` and the session has calls left (spec 3.2). The hook never waits for the job.
 /// A short prompt gets a pick because the job reads the session: `yes` or `merge it` often starts the work.
-pub fn start(input: &Value, s: &Value) -> crate::Result<()> {
-    let on = Settings::load(&crate::home()).ok().filter(|t| t.pick);
+pub fn start(input: &Value, s: &Value, toml: &str) -> crate::Result<()> {
+    let on = Settings::parse(toml).ok().filter(|t| t.pick);
     let Some((id, settings)) = prompt_id(input).zip(on) else {
         return Ok(());
     };

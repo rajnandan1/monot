@@ -299,7 +299,7 @@ fn uses_days_file() -> PathBuf {
 
 /// The uses file from the whole log: each memory the gate injected or a pick delivered, how often the used signal said
 /// yes, in how many sessions, and the local day of the last yes. Every other kind of line, a push included, is left out.
-/// Only the job writes it, after it lets go of the stats lock.
+/// Only the job writes it, after it lets go of the stats lock, and then loads it into the index for demotion and the hot cache.
 fn write_uses(lines: &[(String, Value)], files: &HashMap<String, PathBuf>) -> crate::Result<()> {
     let mut finals: UsesByDay = String::from_utf8_lossy(&read_or_empty(&uses_days_file())?)
         .lines()
@@ -380,7 +380,8 @@ fn write_uses(lines: &[(String, Value)], files: &HashMap<String, PathBuf>) -> cr
         text.push_str(&serde_json::to_string(&u)?);
         text.push('\n');
     }
-    Ok(crate::write_atomic(&uses_file(), &text)?)
+    crate::write_atomic(&uses_file(), &text)?;
+    Ok(crate::index::Index::open(&crate::home())?.set_uses(&text)?)
 }
 
 /// When a local day ends, in ms since 1970.
@@ -456,7 +457,7 @@ fn count(lines: &[&Value]) -> Row {
     let mut chars = Added::default();
     let n = |v: &Value| v.as_u64().unwrap_or(0);
     for e in lines {
-        if let Some(s) = e["session"].as_str().filter(|s| !s.is_empty()) {
+        if let Some(s) = e["session"].as_str().filter(|s| !s.is_empty() && e["event"] != "hot") {
             sessions.insert(s);
         }
         match e["event"].as_str().unwrap_or("") {

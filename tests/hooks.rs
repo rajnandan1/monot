@@ -3607,3 +3607,108 @@ fn user_commands_print_their_result_even_when_monot_is_off() {
     assert_eq!((&event["event"], &event["address"], &event["to"]), (&json!("restore"), &json!("github.com/someone/app/deploy"), &json!("1")));
     fs::remove_dir_all(&w.root).unwrap();
 }
+
+/// Made-up uses-file lines, and a stats state that keeps the session-start job from rewriting them.
+fn uses(w: &World, lines: &[(&str, u64, u64, u64, Option<&str>)]) {
+    let text: String = lines
+        .iter()
+        .map(|(a, d, u, s, l)| json!({"address": a, "delivered": d, "used": u, "sessions_used": s, "last_used": l}).to_string() + "\n")
+        .collect();
+    fs::create_dir_all(w.home.join(".monot/stats")).unwrap();
+    fs::write(w.home.join(".monot/uses.jsonl"), text).unwrap();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    fs::write(w.home.join(".monot/stats/state.json"), json!({"attempted_at": now.as_secs()}).to_string()).unwrap();
+}
+
+fn hot_of(out: &str) -> Option<String> {
+    let v: Value = serde_json::from_str(out.trim()).ok()?;
+    assert_eq!(v["hookSpecificOutput"]["hookEventName"], "SessionStart", "{out}");
+    Some(v["hookSpecificOutput"]["additionalContext"].as_str()?.to_string())
+}
+
+#[test]
+fn session_start_adds_the_most_used_memories_once_per_context_window() {
+    let w = World::new("hot");
+    w.branch("feat/x");
+    fs::create_dir_all(w.folder.join("src")).unwrap();
+    let repo = w.home.join(".monot/repos/github.com/someone/app");
+    let app = |stem: &str| format!("github.com/someone/app/{stem}");
+    w.fillers(&repo);
+    let src = "source: E 2026-01-02T03:04:05Z\n";
+    w.memory(&repo, "queue-drains-nightly", "decision", src, "The export queue drains nightly", "The export queue drains nightly at 02:00, never by hand.");
+    w.memory(&w.home.join(".monot/global"), "tabs-in-makefiles", "preference", src, "Tabs in Makefiles", "Makefiles use tabs; every other file uses four spaces.");
+    let long = "The release checklist runs the whole suite, tags the commit and waits for the build. ".repeat(30);
+    w.memory(&repo, "release-checklist", "gotcha", src, "The release checklist waits for the build", &long);
+    w.memory(&repo, "two-sessions", "decision", src, "Used in two sessions", "Only two sessions used this.");
+    w.memory(&repo, "flagged-note", "decision", src, "Flagged", "Claude flagged this note.");
+    w.memory(&repo, "gone-pointer", "pointer", src, "Points at a gone file", "See src/gone.py for the export.");
+    w.memory(&repo, "old-state", "state", &format!("{src}expires: 2026-01-16\n"), "Expired", "The deploy is frozen.");
+    fs::create_dir_all(repo.join("handoffs")).unwrap();
+    fs::write(repo.join("handoffs/feat--x.md"), "---\nbranch: feat/x\n---\n\nA handoff record.\n").unwrap();
+    let flagged_at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64 + 1;
+    let flag = json!({"address": app("flagged-note"), "note": "wrong now", "session": "F", "at": flagged_at});
+    fs::write(w.home.join(".monot/flags.jsonl"), format!("{flag}\n")).unwrap();
+    uses(&w, &[
+        (&app("queue-drains-nightly"), 9, 5, 4, Some("2026-11-20")),
+        ("global/tabs-in-makefiles", 9, 3, 3, Some("2026-11-25")),
+        (&app("release-checklist"), 9, 4, 4, Some("2026-11-10")),
+        (&app("two-sessions"), 9, 9, 2, Some("2026-11-30")),
+        (&app("flagged-note"), 9, 9, 9, Some("2026-11-30")),
+        (&app("gone-pointer"), 9, 9, 9, Some("2026-11-30")),
+        (&app("old-state"), 9, 9, 9, Some("2026-11-30")),
+        (&app("handoffs/feat--x"), 9, 9, 9, Some("2026-11-30")),
+    ]);
+
+    let out = w.hook(&["handoff"], "S", json!({"source": "startup"}));
+    assert!(out.chars().count() < 10_000, "under the hook cap: {out}");
+    let ctx = hot_of(&out).expect("the hot cache");
+    let lines: Vec<&str> = ctx.lines().collect();
+    assert_eq!(
+        lines[0],
+        "Memories that Claude used in the most earlier sessions (Monot). They reflect what was true when written. Full \
+         text: mcp__plugin_monot_monot__recall with the address."
+    );
+    assert_eq!(lines.len(), 4, "the first line and three memories: {ctx}");
+    assert!(lines[1].ends_with(&format!("{}: The export queue drains nightly at 02:00, never by hand.", app("queue-drains-nightly"))), "{ctx}");
+    assert!(lines[2].ends_with(&format!("{}: The release checklist waits for the build", app("release-checklist"))), "the recall line, since the body does not fit: {ctx}");
+    assert!(lines[3].ends_with("global/tabs-in-makefiles: Makefiles use tabs; every other file uses four spaces."), "{ctx}");
+    assert!(ctx.chars().count() <= 1500, "{}", ctx.chars().count());
+    let hot: Vec<Value> = log_of(&w, "hot");
+    assert_eq!(hot.iter().map(|e| e["memory"].as_str().unwrap()).collect::<Vec<_>>(), [app("queue-drains-nightly"), app("release-checklist"), "global/tabs-in-makefiles".into()]);
+    let state: Value = serde_json::from_str(&fs::read_to_string(w.home.join(".monot/sessions/S.json")).unwrap()).unwrap();
+    assert_eq!(state["ledger"].as_array().unwrap().len(), 3, "{state}");
+
+    let prompt = "does the export queue drain nightly at 02:00";
+    assert!(!w.pushed("S", prompt).unwrap_or_default().contains("queue-drains-nightly"), "the ledger stops a second copy");
+    assert!(hot_of(&w.hook(&["handoff"], "S", json!({"source": "resume"}))).is_none(), "a resumed window has them already");
+    assert!(hot_of(&w.hook(&["handoff"], "S", json!({"source": "compact"}))).is_some_and(|c| c.contains("queue-drains-nightly")), "compact clears the ledger");
+    assert!(hot_of(&w.hook(&["handoff"], "C", json!({"source": "clear"}))).is_some(), "clear starts a new window");
+
+    fs::write(w.home.join(".monot/extract.toml"), "provider = \"other\"\nhot = false\n").unwrap();
+    assert!(hot_of(&w.hook(&["handoff"], "T", json!({"source": "startup"}))).is_none(), "hot = false turns it off");
+    assert!(w.pushed("T", prompt).is_some_and(|c| c.contains("queue-drains-nightly")), "the prompt would inject it otherwise");
+    let recalls = log_of(&w, "recall");
+    assert!(recalls.iter().filter(|e| e["session"] == "S").all(|e| e["injected"].as_array().is_none_or(|a| a.iter().all(|x| *x != app("queue-drains-nightly")))));
+}
+
+#[test]
+fn demotion_drops_a_never_used_memory_unless_the_identifier_rule_passes_it() {
+    let w = World::new("demote");
+    w.branch("feat/x");
+    let repo = w.home.join(".monot/repos/github.com/someone/app");
+    let app = |stem: &str| format!("github.com/someone/app/{stem}");
+    w.fillers(&repo);
+    let src = "source: E 2026-01-02T03:04:05Z\n";
+    w.memory(&repo, "ledger-rounding", "decision", src, "Ledger totals round half-even", "Ledger totals round half-even since the drift.");
+    w.memory(&repo, "ledger-cents", "decision", src, "The cents column stays an integer since ABC-77", "The ledger cents column stays an integer.");
+    uses(&w, &[(&app("ledger-rounding"), 6, 0, 0, None), (&app("ledger-cents"), 6, 0, 0, None)]);
+    let prompt = "ledger totals round half-even and the cents column after ABC-77";
+
+    let ctx = w.pushed("A", prompt).expect("off by default");
+    assert!(ctx.contains("ledger-rounding") && ctx.contains("ledger-cents"), "{ctx}");
+    fs::write(w.home.join(".monot/extract.toml"), "demote = true\n").unwrap();
+    let ctx = w.pushed("B", prompt).expect("the identifier rule still passes one");
+    assert!(ctx.contains("ledger-cents") && !ctx.contains("ledger-rounding"), "{ctx}");
+    let b = log_of(&w, "recall").into_iter().find(|e| e["session"] == "B").unwrap();
+    assert_eq!((&b["dropped"]["demoted"], &b["via"][app("ledger-cents")]), (&json!(1), &json!("identifier")), "{b}");
+}

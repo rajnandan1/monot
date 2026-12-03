@@ -885,3 +885,19 @@ fn the_job_drops_a_deleted_transcripts_turns_from_the_history_cache() {
     assert!(log.contains("\"cmd\":\"history\"") && log.contains("\"event\":\"error\""), "{log}");
     assert!(!h.text().is_empty(), "the rows are still written");
 }
+
+/// A `hot` line is neither an injection nor a pick, and a session with only `hot` lines is not one of the day's sessions.
+#[test]
+fn a_hot_line_counts_in_no_column_of_the_row() {
+    let h = Home::new("hot");
+    h.log(&[
+        recall("2026-01-10T05:00:00Z", "S1", 30, injected("go", "app/m1", json!({}))),
+        at("2026-01-10T05:01:00Z", json!({"event": "hot", "session": "S2", "memory": "app/m1", "chars": 50})),
+    ]);
+    h.job();
+    let row = h.row("2026-01-10");
+    assert_eq!((&row["sessions"], &row["injections"], &row["picks_delivered"]), (&json!(1), &json!(1), &json!(0)), "{row}");
+    let db = rusqlite::Connection::open(h.path(".monot/index.db")).unwrap();
+    let loaded: i64 = db.query_row("SELECT delivered FROM uses WHERE address = 'app/m1'", [], |r| r.get(0)).unwrap();
+    assert_eq!(loaded, 1, "the job loads the uses file into the index");
+}
