@@ -288,7 +288,7 @@ Opened #48. CI passes except the Windows job, which times out in `cargo test exp
             <li><span class="edge">handoff</span><span>The record of its own branch, when a new session continues the task. Once per context window.</span></li>
             <li><span class="edge">recall, each prompt</span><span>At most 3 memories from exporter's facts, the built-in memory and global/, chosen by the gate.</span></li>
             <li><span class="edge">picks</span><span>One more memory per prompt from the same places, chosen by a model in the background.</span></li>
-            <li><span class="edge">mcp tools</span><span>When Claude calls them: read, search, store or delete.</span></li>
+            <li><span class="edge">mcp tools</span><span>When Claude calls them: read or search memories, store, delete or flag one, show daily counts, or search past sessions.</span></li>
             <li class="out"><span class="edge">extraction</span><span>After the session ends, new facts go to exporter/.</span></li>
           </ul>
         </div>
