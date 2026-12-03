@@ -3606,7 +3606,6 @@ fn user_commands_print_their_result_even_when_monot_is_off() {
     let log = fs::read_to_string(w.home.join(".monot/log/monot.jsonl")).unwrap();
     let event: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
     assert_eq!((&event["event"], &event["address"], &event["to"]), (&json!("restore"), &json!("github.com/someone/app/deploy"), &json!("1")));
-    fs::remove_dir_all(&w.root).unwrap();
 }
 
 /// Made-up uses-file lines, and a stats state that keeps the session-start job from rewriting them.
@@ -3637,7 +3636,6 @@ fn session_start_adds_no_hot_cache_without_a_hot_line() {
 
     assert!(hot_of(&w.hook(&["handoff"], "S", json!({"source": "startup"}))).is_none());
     assert!(log_of(&w, "hot").is_empty());
-    fs::remove_dir_all(&w.root).unwrap();
 }
 
 #[test]
