@@ -435,7 +435,9 @@ class Arm:
 
     def end(self, sid):
         """Arm c: SessionEnd, then extraction until the session's cursor reaches the transcript's end, as xr_session."""
-        if not self.mhome or not os.path.exists(self.transcript(sid)):
+        if not self.mhome:
+            return {}
+        if not os.path.exists(self.transcript(sid)):
             return dict(extract="no transcript")
         self.hook(["extract"], dict(hook_event_name="SessionEnd", reason="other"), sid)
         path, size = os.path.join(self.mhome, "extract", sid + ".json"), os.path.getsize(self.transcript(sid))
