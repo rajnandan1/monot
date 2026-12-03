@@ -1523,7 +1523,7 @@ def daily(orhome):
             late["late"] += is_late(s, push)
         hooks = [e["ended_at"] - e["started_at"] for e in rec if "started_at" in e and "ended_at" in e]
         print(json.dumps(dict(
-            day=day, versions=versions, sessions=len({e["session"] for lines in by.values() for e in lines if e.get("session")}),
+            day=day, versions=versions, sessions=len({e["session"] for lines in by.values() for e in lines if e.get("session") and e.get("event") != "hot"}),
             prompts=len(rec), searched=sum("candidates" in e for e in rec),
             prompt_skips=count(e.get("reason", "").replace("-", "_") for e in by["skipped"]), injections=len(gate),
             identifier_rule=sum(v == "identifier" for e in rec for v in (e.get("via") or {}).values()),

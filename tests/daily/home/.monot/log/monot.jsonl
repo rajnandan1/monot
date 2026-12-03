@@ -66,3 +66,4 @@
 {"event": "recall", "session": "drift", "started_at": 1767850200000, "ended_at": 1767850200013, "prompt_hash": "bb01e915d2b4fecd", "injected": ["github.com/acme/app/handoffs/feat--drift"], "terms": 5, "index_size": 51, "candidates": [], "dropped": {}, "via": {}, "echoes": [], "identifiers": {}, "at": 1767850200013}
 {"event": "error", "cmd": "mcp", "error": "broken pipe", "at": 1767852000000}
 {"event": "retired", "address": "github.com/acme/app/handoffs/feat--old", "at": 1767852060000}
+{"event": "hot", "session": "hot-only", "memory": "builtin/-w-app/export-rows", "chars": 120, "at": 1767587460000}

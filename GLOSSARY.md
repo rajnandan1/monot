@@ -195,7 +195,7 @@ The number inside the gate. A candidate with a score below it is injected only t
 _Avoid_: cutoff, gate (that is the rule)
 
 **Injection**:
-Handing recalled memories to Claude as extra context.
+Handing recalled memories to Claude as extra context. The hot cache is not an injection: it comes at session start and counts apart.
 _Avoid_: digest, push (only when contrasting with pull)
 
 **Pick**:
@@ -211,8 +211,16 @@ The searchable cache built from the transcripts that Claude Code keeps, so that 
 _Avoid_: index (that is built from the memory files), transcript store, archive
 
 **Session ledger**:
-The per-context-window record of which memories were already injected, and which handoff records the window created, so none is injected twice. It is cleared with the context, on clear and compact.
+The per-context-window record of which memories were already injected or added by the hot cache, and which handoff records the window created, so none is injected twice. It is cleared with the context, on clear and compact.
 _Avoid_: seen-set, cache
+
+**Hot cache**:
+Up to 3 memories that the session start hook adds to Claude's context on startup, clear and compact, before any prompt: the memories of the session's scopes that the used signal said yes to in 3 or more sessions, the most sessions first, then the latest yes, in a budget of 1,500 characters. It skips what recall would drop, never holds a handoff record, and puts each memory in the session ledger. Its `hot` log line is neither an injection nor a pick, so the uses file never counts it and a memory never earns its place from the hot cache itself. `hot = false` in `extract.toml` turns it off.
+_Avoid_: L0, tier, hot path (that is the prompt path), pinned memories, preload
+
+**Demotion**:
+The part of the gate, off unless `extract.toml` holds `demote = true`, that drops a candidate the uses file shows delivered 5 or more times and never used, unless the identifier rule passes it. The recall log line counts the drops as `demoted`.
+_Avoid_: decay, penalty, blocklist
 
 ### Writing
 
@@ -387,7 +395,7 @@ The extraction cost of the days shown, divided by their used-signal yes, of inje
 _Avoid_: cost per hit, ROI
 
 **Uses file**:
-`uses.jsonl` in the home: one line per memory with `delivered` (the gate's injections and the delivered picks), `used` (the used signal's yes), `sessions_used` (the sessions with a yes) and `last_used` (the local day of the last yes, or null). The stats job rewrites it whole from the whole log on each run. A day that ended more than 72 hours ago keeps its counts in `stats/uses-days.jsonl`, so a run reads only the transcripts of the later days; the first run counts every day the log holds. A push or any other kind of log line counts nothing. It only counts: recall ranking and the gate never read it.
+`uses.jsonl` in the home: one line per memory with `delivered` (the gate's injections and the delivered picks), `used` (the used signal's yes), `sessions_used` (the sessions with a yes) and `last_used` (the local day of the last yes, or null). The stats job rewrites it whole from the whole log on each run. A day that ended more than 72 hours ago keeps its counts in `stats/uses-days.jsonl`, so a run reads only the transcripts of the later days; the first run counts every day the log holds. A push, a hot cache line or any other kind of log line counts nothing. The stats job also copies the file into a table of the index, where the hot cache and demotion read it, so the prompt path reads no new file.
 _Avoid_: usage table, hit counts, use counts
 
 ### Updating
