@@ -365,6 +365,8 @@ fn level2(
     for c in ix.search(&terms, &scopes, 10)? {
         let reason = if seen(s, &c.address) {
             Some("ledger")
+        } else if index::flag_note(&c, now_ms() as i64).is_some() {
+            Some("flagged")
         } else {
             drop_reason(&c, sid, repo)
         };

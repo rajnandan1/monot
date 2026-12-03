@@ -105,7 +105,8 @@ fn pick(input: &Value, sid: &str, line: &mut Value) -> crate::Result<Option<Valu
     );
     let named = named_text(prompt, &folder, &scanner, line);
     let s = crate::load_session(sid)?.1;
-    let unseen = |c: &index::Candidate| !crate::seen(&s, &c.address);
+    let now = crate::now_ms() as i64;
+    let unseen = |c: &index::Candidate| !crate::seen(&s, &c.address) && index::flag_note(c, now).is_none();
     let memories = ix.all(&scopes)?;
     line["memories"] = json!(memories.len());
     let memories: Vec<_> = memories.into_iter().filter(unseen).collect();

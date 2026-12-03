@@ -4,7 +4,7 @@ use rmcp::{ServiceExt, schemars, tool, tool_router, transport::stdio};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::fs;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -12,6 +12,7 @@ const DEFAULT_K: usize = 5;
 const MAX_K: usize = 20;
 const DESCRIPTION_CHARS: usize = 150;
 const TAIL_BYTES: u64 = 64 * 1024;
+const NOTE_CHARS: usize = 300;
 
 #[derive(Deserialize, schemars::JsonSchema)]
 struct RecallParams {
@@ -43,6 +44,14 @@ struct ForgetParams {
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
+struct FlagParams {
+    /// The memory's address, as a recalled line shows it.
+    address: String,
+    /// At most 300 characters: what is wrong and what is true now, such as "X is now Y".
+    note: String,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
 struct StatsParams {
     /// The first local day, YYYY-MM-DD; 6 days before `to` when left out.
     from: Option<String>,
@@ -50,7 +59,7 @@ struct StatsParams {
     to: Option<String>,
 }
 
-/// Monot's four tools, served over stdio (ticket 18: `monot mcp`).
+/// Monot's five tools, served over stdio (ticket 18: `monot mcp`).
 #[derive(Clone)]
 pub struct Server {
     home: PathBuf,
@@ -202,6 +211,55 @@ impl Server {
             0 => format!("Forgot {address} ({})", path.display()),
             n => format!(
                 "Forgot {address} ({}) and {n} replaced copies",
+                path.display()
+            ),
+        })
+    }
+
+    #[tool(
+        description = "Report that a memory Monot injected or picked is wrong or out of date, by its address, with a short note on what is true now. Monot stops injecting and picking it, and the next extraction run rewrites it from the note. Use forget when the whole memory should go."
+    )]
+    fn flag(&self, Parameters(p): Parameters<FlagParams>) -> Result<String, String> {
+        let address = p.address.trim();
+        let (path, kind) = file_of(address, &self.home, &self.user_home)
+            .ok_or_else(|| format!("{address} is not a memory address"))?;
+        if matches!(kind, Kind::Handoff) {
+            return Err(format!(
+                "{address} is a handoff record: the next turn on its branch rewrites it, or edit {} yourself",
+                path.display()
+            ));
+        }
+        if !path.is_file() {
+            return Err(format!("no memory at {address}"));
+        }
+        let note = index::squash(&p.note);
+        let n = note.chars().count();
+        if n == 0 {
+            return Err("note is empty".into());
+        }
+        if n > NOTE_CHARS {
+            return Err(format!("note is {n} characters; the limit is {NOTE_CHARS}"));
+        }
+        let (note, rules) = scan::Scanner::new().redact(&note);
+        for rule in &rules {
+            crate::log(json!({"event": "redacted", "session": self.session, "rule": rule, "section": "flag"}));
+        }
+        let at = crate::now_ms() as i64;
+        let line = json!({"address": address, "note": note, "session": self.session, "at": at});
+        fs::create_dir_all(&self.home)
+            .and_then(|()| fs::OpenOptions::new().create(true).append(true).open(self.home.join("flags.jsonl")))
+            .and_then(|mut f| f.write_all(format!("{line}\n").as_bytes()))
+            .map_err(|e| e.to_string())?;
+        index::Index::open(&self.home)
+            .and_then(|ix| ix.flag(address, at, &note))
+            .map_err(|e| e.to_string())?;
+        self.log("flag", json!({"address": address}));
+        Ok(match kind {
+            Kind::Fact if !address.starts_with("global/") => format!(
+                "Flagged {address}: Monot stops injecting and picking it until extraction rewrites it from the note, or for 14 days."
+            ),
+            _ => format!(
+                "Flagged {address}: Monot stops injecting and picking it for 14 days or until its file changes. Extraction never rewrites it, so fix {} yourself if the note should last.",
                 path.display()
             ),
         })

@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>MCP tools · Monot docs</title>
-<meta name="description" content="Claude can call four tools: recall, remember, forget and stats.">
+<meta name="description" content="Claude can call five tools: recall, remember, forget, flag and stats.">
 <link rel="canonical" href="https://monot.dev/docs/mcp-tools.html">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Monot">
 <meta property="og:title" content="MCP tools · Monot docs">
-<meta property="og:description" content="Claude can call four tools: recall, remember, forget and stats.">
+<meta property="og:description" content="Claude can call five tools: recall, remember, forget, flag and stats.">
 <meta property="og:url" content="https://monot.dev/docs/mcp-tools.html">
 <meta property="og:image" content="https://monot.dev/assets/og/docs-mcp-tools.png">
 <meta property="og:image:width" content="1200">
@@ -17,7 +17,7 @@
 <meta property="og:image:alt" content="The Monot docs page MCP tools: recall, remember, forget and stats.">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="MCP tools · Monot docs">
-<meta name="twitter:description" content="Claude can call four tools: recall, remember, forget and stats.">
+<meta name="twitter:description" content="Claude can call five tools: recall, remember, forget, flag and stats.">
 <meta name="twitter:image" content="https://monot.dev/assets/og/docs-mcp-tools.png">
 <meta name="theme-color" content="#1f1e1c">
 <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
@@ -54,12 +54,12 @@
     <article>
       <p class="eyebrow"># how it works</p>
       <h1 id="mcp-tools">MCP tools</h1>
-      <p class="doc-lede">Claude can call four tools: recall, remember, forget and stats.</p>
+      <p class="doc-lede">Claude can call five tools: recall, remember, forget, flag and stats.</p>
 <p>The hooks inject very little: one handoff record, and at most 3 one-line memories per prompt. With <a href="configuration.html#picks">picks</a> on, a pick adds at most one more memory per prompt. This keeps prompts fast and Claude's context small. But sometimes Claude needs more:</p>
 <ul><li>Claude needs the full text of a memory.</li><li>Claude needs a memory that the gate blocked.</li><li>You want to save a fact now.</li></ul>
 <p>A hook cannot help here, because Claude cannot call a hook. Claude can call an MCP tool.</p>
-<p>The plugin also starts an MCP server, <code>monot mcp</code>. The server is the same binary, and it reads the same <code>~/.monot/</code>. The plugin install configures the server, so you do nothing extra. The server gives Claude four tools:</p>
-<ul><li><code>recall</code> takes an address or some words. With an address, it returns the whole memory. A recall line that Monot cut to 200 characters still carries its address. So Claude calls <code>recall</code> to read the rest. With other words, <code>recall</code> finds the memories that match and skips the gate. It returns 5 memories, or up to 20 if Claude asks for more.</li><li><code>remember</code> stores a new fact. Claude gives the fact a type, a scope and a description. The type is <code>decision</code>, <code>preference</code>, <code>pointer</code>, <code>state</code> or <code>gotcha</code>. The scope is <code>repo</code> or <code>global</code>. The description states the fact with its main identifier in at most 150 characters. A longer description gets an error that gives its length, and Claude writes a shorter one. <code>remember</code> refuses a description or text that holds a secret. <code>remember</code> stores the fact at once. <a href="configuration.html#extraction">Extraction</a> also writes facts, after a session ends.</li><li><code>forget</code> deletes one fact that Monot wrote. Claude gives the address of the fact.</li><li><code>stats</code> shows one row of counts per day. Ask Claude how Monot did today or this week, and Claude answers from counts that stay on your machine.</li></ul>
+<p>The plugin also starts an MCP server, <code>monot mcp</code>. The server is the same binary, and it reads the same <code>~/.monot/</code>. The plugin install configures the server, so you do nothing extra. The server gives Claude five tools:</p>
+<ul><li><code>recall</code> takes an address or some words. With an address, it returns the whole memory. A recall line that Monot cut to 200 characters still carries its address. So Claude calls <code>recall</code> to read the rest. With other words, <code>recall</code> finds the memories that match and skips the gate. It returns 5 memories, or up to 20 if Claude asks for more.</li><li><code>remember</code> stores a new fact. Claude gives the fact a type, a scope and a description. The type is <code>decision</code>, <code>preference</code>, <code>pointer</code>, <code>state</code> or <code>gotcha</code>. The scope is <code>repo</code> or <code>global</code>. The description states the fact with its main identifier in at most 150 characters. A longer description gets an error that gives its length, and Claude writes a shorter one. <code>remember</code> refuses a description or text that holds a secret. <code>remember</code> stores the fact at once. <a href="configuration.html#extraction">Extraction</a> also writes facts, after a session ends.</li><li><code>forget</code> deletes one fact that Monot wrote. Claude gives the address of the fact.</li><li><code>flag</code> marks a memory as wrong or out of date. Claude gives the address of the memory and a note of at most 300 characters on what is true now. Monot then stops injecting and picking the memory. The next extraction run of the repo gives the memory and the note to <a href="configuration.html#dedupe">dedupe</a>, which can rewrite the memory from the note. A rewrite, or any other change to the memory's file, clears the flag. A flag also clears by itself after 14 days. Dedupe never rewrites a built-in memory or a global memory, so a flag on one only hides it for 14 days. Monot replaces each secret in the note with <code>[REDACTED:&lt;rule-id&gt;]</code>, and keeps the flags in <code>~/.monot/flags.jsonl</code>.</li><li><code>stats</code> shows one row of counts per day. Ask Claude how Monot did today or this week, and Claude answers from counts that stay on your machine.</li></ul>
 <p>The tools run only when Claude calls them. You do not call them yourself. Instead, you tell Claude, for example, "remember that the Windows runner kills tests after 60 s". Claude then calls <code>remember</code>.</p>
 <h2 id="allow-the-tools">Allow the tools</h2>
 <p>Claude sees the tools as <code>mcp__plugin_monot_monot__recall</code>, <code>__remember</code>, <code>__forget</code> and <code>__stats</code>. Claude Code has a "don't ask" permission mode. In that mode, Claude Code denies these tools until you allow them. For example, you can allow them in <code>~/.claude/settings.json</code>:</p>

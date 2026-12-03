@@ -30,6 +30,7 @@ const SCHEMA: i64 = 3;
 pub const KINDS: [&str; 5] = ["decision", "preference", "pointer", "state", "gotcha"];
 const NAME_CHARS: usize = 64;
 const EXPIRES_SECS: u64 = 14 * 86400;
+const FLAG_MS: i64 = 14 * 86_400_000;
 
 static URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"https?://\S+").unwrap());
 static BACKTICK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"`([^`\s]{3,})`").unwrap());
@@ -67,6 +68,8 @@ pub struct Candidate {
     pub body: String,
     /// The file's mtime in nanoseconds.
     pub mtime: i64,
+    /// The newest flag on the address: its time in milliseconds and its note.
+    pub flag: Option<(i64, String)>,
 }
 
 /// Ticket 11: the repo's facts, the repo's built-in topic files (read-only) and the global memories.
@@ -242,16 +245,38 @@ impl Index {
         if version != SCHEMA {
             conn.execute_batch("DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS ft;")?;
         }
+        let flags_known: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'flags')",
+            [],
+            |r| r.get(0),
+        )?;
         conn.execute_batch(
             "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;
              CREATE TABLE IF NOT EXISTS files (id INTEGER PRIMARY KEY, path TEXT UNIQUE, dir TEXT, mtime INTEGER,
                  size INTEGER, address TEXT, kind TEXT, date TEXT, source TEXT, updated TEXT, expires TEXT, hash TEXT);
              CREATE INDEX IF NOT EXISTS files_dir ON files(dir);
+             CREATE TABLE IF NOT EXISTS flags (address TEXT PRIMARY KEY, at INTEGER, note TEXT);
              CREATE VIRTUAL TABLE IF NOT EXISTS ft USING fts5(name, description, body, idents,
                  tokenize = \"unicode61 remove_diacritics 0 tokenchars '_'\");",
         )?;
         conn.pragma_update(None, "user_version", SCHEMA)?;
-        Ok(Index { conn })
+        let ix = Index { conn };
+        if !flags_known {
+            let text = fs::read_to_string(home.join("flags.jsonl")).unwrap_or_default();
+            for v in text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()) {
+                if let (Some(address), Some(at), Some(note)) = (v["address"].as_str(), v["at"].as_i64(), v["note"].as_str()) {
+                    ix.flag(address, at, note)?;
+                }
+            }
+        }
+        Ok(ix)
+    }
+
+    /// Records a flag where recall's query sees it; `flags.jsonl` keeps it for a rebuilt index.
+    pub fn flag(&self, address: &str, at: i64, note: &str) -> rusqlite::Result<()> {
+        self.conn
+            .execute("INSERT OR REPLACE INTO flags (address, at, note) VALUES (?1, ?2, ?3)", params![address, at, note])
+            .map(drop)
     }
 
     /// Ticket 10: the index is a cache. Reindex files whose mtime or size changed, drop rows for files that are gone.
@@ -338,9 +363,9 @@ impl Index {
             .collect::<Vec<_>>()
             .join(" OR ");
         let sql = format!(
-            "SELECT m.id, f.address, m.bm25, f.hash, f.kind, f.date, f.source, f.updated, f.expires, m.name, m.description, m.body, f.mtime
+            "SELECT m.id, f.address, m.bm25, f.hash, f.kind, f.date, f.source, f.updated, f.expires, m.name, m.description, m.body, f.mtime, g.at, g.note
              FROM (SELECT rowid AS id, -bm25(ft, {WEIGHTS}) / ?6 AS bm25, name, description, body FROM ft WHERE ft MATCH ?1) m
-             JOIN files f ON f.id = m.id
+             JOIN files f ON f.id = m.id LEFT JOIN flags g ON g.address = f.address
              WHERE f.dir IN (?2, ?3, ?4) AND (f.expires = '' OR f.expires > ?7)
              ORDER BY m.bm25 DESC, f.date DESC LIMIT ?5"
         );
@@ -357,8 +382,8 @@ impl Index {
     pub fn all(&self, scopes: &[Scope]) -> rusqlite::Result<Vec<Candidate>> {
         self.conn
             .prepare(
-                "SELECT f.id, f.address, 0.0, f.hash, f.kind, f.date, f.source, f.updated, f.expires, m.name, m.description, m.body, f.mtime
-                 FROM files f JOIN ft m ON m.rowid = f.id
+                "SELECT f.id, f.address, 0.0, f.hash, f.kind, f.date, f.source, f.updated, f.expires, m.name, m.description, m.body, f.mtime, g.at, g.note
+                 FROM files f JOIN ft m ON m.rowid = f.id LEFT JOIN flags g ON g.address = f.address
                  WHERE f.dir IN (?1, ?2, ?3)
                  ORDER BY f.address",
             )?
@@ -435,7 +460,16 @@ fn candidate(r: &rusqlite::Row) -> rusqlite::Result<Candidate> {
         description: r.get(10)?,
         body: r.get(11)?,
         mtime: r.get(12)?,
+        flag: r.get::<_, Option<i64>>(13)?.zip(r.get::<_, Option<String>>(14)?),
     })
+}
+
+/// The note of a flag that is still live: no rewrite of the memory since, and at most 14 days old.
+pub fn flag_note(c: &Candidate, now_ms: i64) -> Option<&str> {
+    c.flag
+        .as_ref()
+        .filter(|(at, _)| *at >= c.mtime / 1_000_000 && now_ms - at < FLAG_MS)
+        .map(|(_, note)| note.as_str())
 }
 
 /// The candidates that pass, best score first, each with how: from `MIN_ROWS` rows, at the threshold (`"score"`), or
@@ -778,6 +812,7 @@ mod tests {
             description: description.into(),
             body: body.into(),
             mtime: 0,
+            flag: None,
         }
     }
 
@@ -1054,6 +1089,53 @@ mod tests {
             let rows: i64 = ix.conn.query_row("SELECT count(*) FROM files", [], |r| r.get(0)).unwrap();
             assert_eq!(rows, 0, "schema {other}");
         }
+        fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn a_flag_hides_until_the_file_changes_or_14_days_pass() {
+        let day = 86_400_000;
+        let now = 100 * day;
+        let mut c = candidate("d", "b");
+        c.mtime = (now - day) * 1_000_000;
+        assert_eq!(flag_note(&c, now), None);
+        c.flag = Some((now - 1000, "X is now Y".into()));
+        assert_eq!(flag_note(&c, now), Some("X is now Y"));
+        c.flag = Some((now - day, "tie".into()));
+        assert_eq!(flag_note(&c, now), Some("tie"), "a flag in the millisecond of the write counts");
+        c.flag = Some((now - 2 * day, "older".into()));
+        assert_eq!(flag_note(&c, now), None, "a rewrite after the flag clears it");
+        c.mtime = 0;
+        c.flag = Some((now - 14 * day, "expired".into()));
+        assert_eq!(flag_note(&c, now), None, "a flag 14 days old clears");
+        c.flag = Some((now - 14 * day + 1, "live".into()));
+        assert_eq!(flag_note(&c, now), Some("live"));
+    }
+
+    #[test]
+    fn a_new_index_loads_flags_from_flags_jsonl_and_a_rewrite_clears_them() {
+        let tmp = std::env::temp_dir().join(format!("monot-flags-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(tmp.join("global")).unwrap();
+        let fact = |body: &str| format!("---\nname: a\ndescription: d\nmetadata:\n  type: decision\n---\n\n{body}\n");
+        fs::write(tmp.join("global/a.md"), fact("The queue drains nightly.")).unwrap();
+        let at = crate::now_ms() as i64;
+        let line = |note: &str| serde_json::json!({"address": "global/a", "note": note, "session": "S", "at": at}).to_string();
+        fs::write(tmp.join("flags.jsonl"), format!("{}\nnot json\n{}\n", line("old note"), line("new note"))).unwrap();
+        let scopes = scopes(&tmp, &tmp, None, None);
+        let note = || {
+            let mut ix = Index::open(&tmp).unwrap();
+            ix.sync(&scopes).unwrap();
+            ix.all(&scopes).unwrap().into_iter().next().unwrap()
+        };
+        assert_eq!(flag_note(&note(), crate::now_ms() as i64), Some("new note"));
+        for f in ["index.db", "index.db-wal", "index.db-shm"] {
+            let _ = fs::remove_file(tmp.join(f));
+        }
+        assert_eq!(flag_note(&note(), crate::now_ms() as i64), Some("new note"), "a rebuilt index reads flags.jsonl");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        fs::write(tmp.join("global/a.md"), fact("The queue drains hourly.")).unwrap();
+        assert_eq!(flag_note(&note(), crate::now_ms() as i64), None, "the rewrite clears the flag");
         fs::remove_dir_all(tmp).unwrap();
     }
 

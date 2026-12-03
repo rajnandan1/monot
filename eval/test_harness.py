@@ -455,6 +455,9 @@ class HarnessTest(unittest.TestCase):
                       "Rewrites that lost old detail: 1: github.com/x/app/e.", text)
         harness.extraction_lines(None, check)
         self.assertEqual(len(asked), 5, "a reconcile logged in the same millisecond as its fact has its own cache row")
+        flagged = dict(event="dedupe", session="S1", action="reconcile", address="github.com/x/app/d", flag="github.com/x/app/d",
+                       flagged=True, copy="d.2026-01-01T000000Z.md", at=ms)
+        self.assertEqual(harness.reconciles([flagged]), [(flagged, None)], "a reconcile from a flag has no fact to stand in")
 
         fact = os.path.join(repo, "state.md")
         for expires, kept in (("2026-01-10", False), ("2026-01-05", True)):
