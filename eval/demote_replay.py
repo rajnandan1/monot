@@ -106,8 +106,9 @@ def funnel(cases, results, never_of, threshold):
 
 
 def live(log, delivered, sessions_of, threshold):
-    """{D: (gate injections of the live log, those over the threshold that D held as never used, of those with a
-    used-signal verdict, of those yes)}. The identifier rule is left out, so the second number is an upper bound."""
+    """{D: (gate injections of the live log, those passed by score that D held as never used, of those with a
+    used-signal verdict, of those yes)}. A line's `via` says how each passed, else its score against the threshold. A
+    demote-off gate logs "score" for a memory the identifier rule would also pass, so the second number is a ceiling."""
     files, scans = h.transcripts(), {}
     never = {d: never_used_of(delivered, sessions_of, d) for d in BARS}
     out = {d: [0, 0, 0, 0] for d in BARS}
@@ -120,10 +121,12 @@ def live(log, delivered, sessions_of, threshold):
         got = h.injection_verdicts(scans[sid]["turns"], e) if scans[sid] else None
         verdicts = dict(got[1]) if got else {}
         scores = {x.get("address"): x.get("score", 0) for x in e["candidates"] if isinstance(x, dict)}
+        via = e.get("via") or {}
         case = dict(at=datetime.fromtimestamp(e["at"] / 1000, timezone.utc).isoformat())
         for d in BARS:
             for a in h.gate_injections(e):
-                hit = scores.get(a, 0) >= threshold and a in never[d](case)
+                by_score = via[a] == "score" if a in via else scores.get(a, 0) >= threshold
+                hit = by_score and a in never[d](case)
                 out[d][0] += 1
                 out[d][1] += hit
                 out[d][2] += hit and verdicts.get(a) is not None
@@ -231,7 +234,7 @@ def main(argv):
             held_drops = len(arms[SHIPPED][2])
     body += ["", "## Live log (a second look, not part of the bar)", "",
              "Every gate injection of the whole log, with the same day-before use counts and the used signal's verdict.",
-             "", "| D | Gate injections | Over the threshold and never used (upper bound of drops) | With a verdict "
+             "", "| D | Gate injections | Passed by score and never used (at most this many drops) | With a verdict "
              "| Used |", "|---|---|---|---|---|"]
     body += ["| %d | %d | %d | %d | %s |" % (d, n, hit, judged, harness.rate(yes, judged))
              for d, (n, hit, judged, yes) in live(log, delivered, sessions_of, threshold).items()]
@@ -243,6 +246,9 @@ def main(argv):
                    if passing else " No D passes."))
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     text = "\n".join(["# Demotion replay", "", "Written %s by eval/demote_replay.py. Gate threshold %.2f." % (now, threshold),
+                      "", "A memory is never used at D, for one case, when on local days before the case's day the gate "
+                      "and the picks delivered it D or more times and the used signal never said yes. Arm D=n drops such "
+                      "injections unless the identifier rule passes them. Rerun: python3 eval/demote_replay.py %s" % " ".join(argv),
                       "", "## Verdict", "", verdict + " " + effect, "",
                       "The bar on the held-out set: precision higher, misses not higher, false injections lower, and the "
                       "dropped injections useful at most %.0f%% of the time. A dropped useful injection is also a new miss, "
