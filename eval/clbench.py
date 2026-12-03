@@ -13,6 +13,8 @@ Nothing from the benchmark is committed: the prompts and the questions are read 
   python3 clbench.py check-port                    free: order, scoring and SQL output against CL-Bench's published run
   python3 clbench.py run --arm c --questions 10    one arm of one run; --max-usd stops it past that spend
   python3 clbench.py report RUN_DIR...             the table per arm
+
+CL-Bench's prompt asks the agent to keep memory notes; `run --no-memory-instruction` leaves that request out.
 """
 import argparse
 import ast
@@ -259,7 +261,8 @@ def prompt(t, question, num, total, used, feedback, memory_dir, notice=None):
     if notice:
         text = "%s\n\n%s" % (notice, text)
     parts = ["FEEDBACK FROM PREVIOUS ACTION: %s\n" % feedback] if feedback else []
-    return "\n".join(parts + [text, t["SCHEMA"], "\n\n" + t["MEMORY"].format(memory_dir=memory_dir)])
+    memory = ["\n\n" + t["MEMORY"].format(memory_dir=memory_dir)] if "MEMORY" in t else []
+    return "\n".join(parts + [text, t["SCHEMA"]] + memory)
 
 
 def feedback_of(t, h, num, q):
@@ -563,6 +566,8 @@ def run(args):
     MODEL = args.model
     verify()
     t = templates()
+    if args.no_memory_instruction:
+        del t["MEMORY"]
     pre, post = questions()
     sequence = order(pre, post, args.run)[:args.questions]
     out = args.out or os.path.join(RUNS, "%s-run%d-%s" % (now(), args.run, args.arm))
@@ -574,7 +579,7 @@ def run(args):
     done = read(rows_path) if os.path.exists(rows_path) else []
     meta = dict(arm=args.arm, run=args.run, questions=len(sequence), model=MODEL, effort=EFFORT, pin=PIN,
                 claude=subprocess.run(["claude", "--version"], capture_output=True, text=True).stdout.strip(),
-                binary=binary, max_usd=args.max_usd)
+                binary=binary, max_usd=args.max_usd, memory_instruction=not args.no_memory_instruction)
     with open(os.path.join(out, "meta.json"), "w") as fh:
         json.dump(meta, fh, indent=2)
     feedback = None
@@ -671,6 +676,8 @@ def main(argv=None):
     r.add_argument("--binary", default=BINARY)
     r.add_argument("--model", default=MODEL, help="the answering agent's model")
     r.add_argument("--out", help="run directory; an existing one resumes after its last question")
+    r.add_argument("--no-memory-instruction", action="store_true",
+                   help="leave CL-Bench's memory instruction out of every prompt")
     rep = sub.add_parser("report")
     rep.add_argument("dirs", nargs="+")
     a = p.parse_args(argv)
