@@ -865,7 +865,7 @@ fn replace(
         .unwrap_or_default()
         .to_string_lossy()
         .into_owned();
-    let copy = format!("{stem}.{}.md", record::iso(secs).replace(':', ""));
+    let copy = crate::mcp::copy_name(&stem, secs);
     crate::write_atomic(&path.with_file_name("replaced").join(&copy), &text)?;
     crate::write_atomic(
         path,
