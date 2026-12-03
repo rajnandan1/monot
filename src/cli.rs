@@ -315,6 +315,19 @@ mod tests {
     }
 
     #[test]
+    fn restore_of_a_missing_file_writes_no_backup() {
+        let (tmp, home, _) = world("missing");
+        let dir = home.join("repos").join(ID);
+        fs::create_dir_all(dir.join("replaced")).unwrap();
+        fs::write(dir.join("replaced").join(copy_name("deploy", T0)), "old").unwrap();
+        let done = restore(&format!("{ID}/deploy"), Some("1"), &home, &tmp, T0 + 60).unwrap();
+        assert!(!done.contains("before the restore"), "{done}");
+        assert_eq!(fs::read_to_string(dir.join("deploy.md")).unwrap(), "old");
+        assert_eq!(fs::read_dir(dir.join("replaced")).unwrap().count(), 1);
+        fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
     fn restore_refuses_what_has_no_copies() {
         let (tmp, home, _) = world("refuse");
         let user = tmp.join("user");

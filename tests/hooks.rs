@@ -3376,5 +3376,19 @@ fn user_commands_print_their_result_even_when_monot_is_off() {
     assert!(err.starts_with("monot: no replaced copy of global/x"), "{err}");
     assert_eq!(run(&["suggestions", "--apply", "1"]).2, Some(0));
     assert_eq!(fs::read_to_string(w.folder.join("CLAUDE.md")).unwrap(), "- Run make lint\n");
+    for args in [&["restore", "a", "b", "c"][..], &["suggestions", "--apply"], &["suggestions", "--keep", "1"]] {
+        let (out, err, code) = run(args);
+        assert_eq!((out.as_str(), code), ("", Some(1)), "{args:?}");
+        assert!(err.starts_with("monot: Usage: monot"), "{err}");
+    }
+    let replaced = file.with_file_name("replaced");
+    fs::create_dir_all(&replaced).unwrap();
+    fs::write(replaced.join("deploy.2026-12-01T000000Z.md"), "old").unwrap();
+    fs::write(file.with_file_name("deploy.md"), "new").unwrap();
+    assert_eq!(run(&["restore", "github.com/someone/app/deploy", "--to", "1"]).2, Some(0));
+    assert_eq!(fs::read_to_string(file.with_file_name("deploy.md")).unwrap(), "old");
+    let log = fs::read_to_string(w.home.join(".monot/log/monot.jsonl")).unwrap();
+    let event: Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+    assert_eq!((&event["event"], &event["address"], &event["to"]), (&json!("restore"), &json!("github.com/someone/app/deploy"), &json!("1")));
     fs::remove_dir_all(&w.root).unwrap();
 }

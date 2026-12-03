@@ -80,7 +80,7 @@ fn run(args: &[String], started: u128) {
 
 /// Commands the user types: they print their result, and a failure exits 1 with the reason on stderr.
 fn user_command(args: &[&str]) -> Option<std::result::Result<String, String>> {
-    let cwd = std::env::current_dir().unwrap_or_default();
+    let cwd = || std::env::current_dir().unwrap_or_default();
     Some(match args {
         ["restore"] | ["restore", "--help" | "-h"] => Ok(cli::RESTORE_HELP.into()),
         ["restore", address] => cli::restore(address, None, &home(), &user_home(), now_secs()),
@@ -93,8 +93,8 @@ fn user_command(args: &[&str]) -> Option<std::result::Result<String, String>> {
         }
         ["restore", ..] => Err(cli::RESTORE_HELP.into()),
         ["suggestions", "--help" | "-h"] => Ok(cli::SUGGESTIONS_HELP.into()),
-        ["suggestions"] => cli::suggestions(&cwd, &home(), None),
-        ["suggestions", flag @ ("--apply" | "--drop"), n] => cli::suggestions(&cwd, &home(), Some((flag, n))),
+        ["suggestions"] => cli::suggestions(&cwd(), &home(), None),
+        ["suggestions", flag @ ("--apply" | "--drop"), n] => cli::suggestions(&cwd(), &home(), Some((flag, n))),
         ["suggestions", ..] => Err(cli::SUGGESTIONS_HELP.into()),
         _ => return None,
     })
