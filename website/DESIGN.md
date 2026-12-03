@@ -67,7 +67,7 @@ To preview the site, open `website/index.html` in a browser, or run `python3 -m 
 ## Files
 
 - `index.html` is the landing page. `docs/*.html` are the docs pages. `style.css` and `site.js` serve every page.
-- The docs bodies are the README, cut into pages by section. Extra headings give each page its "on this page" list.
+- The docs pages are the full reference, and you edit them by hand. Extra headings give each page its "on this page" list. The README is a short front page that links to them.
 - `assets/` holds copies of `monot-symbol.svg` and `favicon.svg`. The wordmark, horizontal and stacked files in `assets/logo/` draw the name OpenRecall, the project's earlier name, so the site sets "monot" as live text beside the symbol.
 
 ## Colors
