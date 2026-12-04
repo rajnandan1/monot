@@ -17,6 +17,7 @@ days. A candidate is a (memory, delivering session) pair whose window holds a ch
 Every file goes to ~/.monot/eval/contradicted/; the real data is only read.
 """
 import argparse
+import functools
 import glob
 import json
 import os
@@ -26,6 +27,14 @@ from collections import Counter, defaultdict
 from datetime import datetime, timezone
 
 import harness as h
+from secret_scan import Scanner
+
+scanner = functools.lru_cache(None)(Scanner)
+
+
+def scrub(value):
+    """value with every secret in its strings redacted, before it goes to Jev or into a file."""
+    return scanner().scrub(value)
 
 FROM, TO = "2026-11-04T00:00:00Z", "2026-12-03T23:59:59Z"
 NEXT_SESSIONS = 2
@@ -187,14 +196,14 @@ def tool_errors(path):
                 if not isinstance(b, dict):
                     continue
                 if b.get("type") == "tool_use":
-                    calls[b.get("id")] = (b.get("name"), json.dumps(b.get("input") or {})[:2000])
+                    calls[b.get("id")] = (b.get("name"), json.dumps(b.get("input") or {}))
                 elif b.get("type") == "tool_result" and b.get("tool_use_id") in calls:
                     c = b.get("content")
                     text = c if isinstance(c, str) else "\n".join(
                         x.get("text", "") for x in c or [] if isinstance(x, dict))
                     if b.get("is_error") or FAILED.search(text):
                         name, call = calls[b["tool_use_id"]]
-                        out.append((ms(o["timestamp"]), name, call, text[:4000]))
+                        out.append((ms(o["timestamp"]), name, scrub(call)[:2000], scrub(text)[:4000]))
     return out
 
 
@@ -237,7 +246,7 @@ def signals(d, s, later, idents, changed, errors, version_after=lambda at: None)
             hit = names(u["ask"], idents) or names(before, idents)
             if hit or (u is first_after and used):
                 out.append(dict(at=u_at, where=where, kind="correction", session=x["sid"], tie=hit or "used",
-                                user=u["ask"][:CHARS], assistant_before=before[-CHARS:]))
+                                user=scrub(u["ask"])[:CHARS], assistant_before=scrub(before)[-CHARS:]))
         for e_at, tool, call, text in errors(x):
             hit = e_at > at and (names(call, idents) or names(text, idents))
             if hit:
@@ -248,7 +257,7 @@ def signals(d, s, later, idents, changed, errors, version_after=lambda at: None)
         if at < c_at <= end:
             newer = version_after(c_at) if how == "rewrite" else None
             out.append(dict(at=c_at, where="log", kind=how, session=None, tie="address",
-                            **({"newer_version": h.memory_text(newer)[:CHARS]} if newer else {})))
+                            **({"newer_version": scrub(h.memory_text(newer))[:CHARS]} if newer else {})))
     return sorted(out, key=lambda x: x["at"])
 
 
@@ -330,7 +339,7 @@ def load_sessions(since_ms):
 
 def write_jsonl(path, rows):
     with open(path, "w") as fh:
-        fh.writelines(json.dumps(r) + "\n" for r in rows)
+        fh.writelines(json.dumps(scrub(r)) + "\n" for r in rows)
 
 
 def cmd_candidates(args):
@@ -372,7 +381,7 @@ def cmd_candidates(args):
         sig = signals(d, s, follow_ups(s, by_repo, d["at"]), idents_of(path, address, common), changed.get(address, ()),
                       errors, lambda at, a=address: version_at(a, at + 1000, renamed))
         every_row.append(dict(id="c" + h.fnv(address + " " + sid)[:10], address=address, session=sid, kind=d["kind"], at=d["at"], version=path,
-                              memory=h.memory_text(path)[:1500], source=h.front(path, "source"), repo=s["repo"],
+                              memory=scrub(h.memory_text(path))[:1500], source=h.front(path, "source"), repo=s["repo"],
                               signals=sig))
     generic = prune(every_row)
     counts["generic_ties"] = len(generic)
@@ -394,11 +403,11 @@ def loose_window(r, sessions, by_repo):
     """For the filter's miss rate: the delivery turn's reply and the next 3 user turns of each window session."""
     s = sessions[r["session"]]
     t = turn_at(s, dict(kind=r["kind"], at=r["at"], prompt_id=None, session=r["session"]))
-    out = [dict(where="delivery turn", assistant=reply_of(t)[-CHARS:])] if t else []
+    out = [dict(where="delivery turn", assistant=scrub(reply_of(t))[-CHARS:])] if t else []
     for rank, x in enumerate([s] + follow_ups(s, by_repo, r["at"])):
         real = [u for u in x["turns"] if u["real"] and u["start"].timestamp() * 1000 > r["at"]][:3]
-        out += [dict(where="same session" if rank == 0 else "next session %d" % rank, user=u["ask"][:CHARS // 2],
-                     assistant_before=h.reply_before(x, u["at"])[-CHARS // 2:]) for u in real]
+        out += [dict(where="same session" if rank == 0 else "next session %d" % rank, user=scrub(u["ask"])[:CHARS // 2],
+                     assistant_before=scrub(h.reply_before(x, u["at"]))[-CHARS // 2:]) for u in real]
     return out[:MAX_EVIDENCE + 1]
 
 
@@ -436,7 +445,7 @@ def jev_ask(row, ev):
     state = dict(memory=row["memory"], delivered=dict(at=when(row["at"]), how=row["kind"]), evidence=ev)
     lead = ("A coding assistant received 'memory' at 'delivered.at'. 'evidence' holds excerpts from the rest of that "
             "session and from the next sessions in the same repo, oldest first. ")
-    a = judge.ask(state, dict(
+    a = judge.ask(scrub(state), dict(
         verdict=dict(type="choice", criteria=VERDICTS, instructions=lead + "What does the evidence show about the "
                      "memory's advice or fact?"),
         kind=dict(type="choice", criteria=KINDS, instructions=lead + "Which kind of evidence bears most on whether the "

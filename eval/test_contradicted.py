@@ -179,5 +179,41 @@ class Sessions(unittest.TestCase):
         self.assertIsNone(c.skip_reason("/p/-Users-a-shop/s.jsonl", dict(cwd="/Users/a/shop", turns=real)))
 
 
+class Secrets(unittest.TestCase):
+    TOKEN = "ghp_" + "Zq8Xw3Kp9Lm2Nv7Bc4Rt6Yh1Jd5Fg0Sa3Ew8"  # made up
+
+    def test_files_get_no_secret(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "rows.jsonl")
+            c.write_jsonl(path, [dict(id="c1", signals=[dict(call="export GH_TOKEN=" + self.TOKEN)])])
+            with open(path) as fh:
+                text = fh.read()
+        self.assertNotIn(self.TOKEN, text)
+        self.assertIn("[REDACTED:", text)
+
+    def test_jev_gets_no_secret(self):
+        import judge
+        sent = []
+        real, judge.ask = judge.ask, lambda state, questions: sent.append(state) or {q: dict(choice="none") for q in questions}
+        try:
+            c.jev_ask(dict(id="c1", memory="use the cache flag", at=T0, kind="pick"), [dict(call="curl -H 'Authorization: token %s'" % self.TOKEN)])
+        finally:
+            judge.ask = real
+        self.assertNotIn(self.TOKEN, json.dumps(sent))
+
+    def test_a_secret_is_redacted_before_the_cut(self):
+        call = "x" * 1960 + " GH_TOKEN=" + self.TOKEN
+        lines = [dict(type="assistant", timestamp="2027-01-15T08:00:00Z", message=dict(content=[
+                     dict(type="tool_use", id="t1", name="Bash", input=dict(command=call))])),
+                 dict(type="user", timestamp="2027-01-15T08:00:01Z", message=dict(content=[
+                     dict(type="tool_result", tool_use_id="t1", is_error=True, content="Exit code 1")]))]
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "s1.jsonl")
+            with open(path, "w") as fh:
+                fh.writelines(json.dumps(o) + "\n" for o in lines)
+            (_, _, got, _), = c.tool_errors(path)
+        self.assertNotIn(self.TOKEN[:12], got)
+
+
 if __name__ == "__main__":
     unittest.main()
