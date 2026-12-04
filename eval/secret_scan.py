@@ -4,7 +4,9 @@ import math
 import os
 import re
 
-CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "third_party", "gitleaks", "gitleaks.toml")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CONFIG = os.path.join(ROOT, "third_party", "gitleaks", "gitleaks.toml")
+NAMES = os.path.join(ROOT, "src", "scan_names.txt")
 
 
 def strings(s):
@@ -46,9 +48,45 @@ def tables(toml):
     return out
 
 
-# Not from gitleaks: its generic-api-key rule takes only values made of [\w.=-]. Only the value is redacted.
-EXTRA = [("eval-env-secret", re.compile(r"""(?i)\b[A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_KEY)=[\\'"]*([^\s'"\\]{4,})""")),
-         ("eval-url-password", re.compile(r"""[a-z][a-z0-9+.-]*://[^\s:/@'"\\]+:([^\s@/'"\\]+)@"""))]
+def own_rules(names_file=NAMES):
+    """Monot's own rules, not from gitleaks, as src/scan.rs builds them: gitleaks' generic-api-key rule takes only
+    values made of [\w.=-]. A value that starts with $ is a reference and stays."""
+    with open(names_file, encoding="utf-8") as fh:
+        names = "(?:%s)" % "|".join(n.strip().replace("_", "[_-]") for n in fh if n.strip())
+    value = lambda lead: (r"""(?:'([^'\n$][^'\n]{3,})'|\\?"([^"\\\n$][^"\\\n]{3,})\\?"|([^\s'"\\$;&|()<>%s][^\s'"\\;&|()<>]{3,}))""" % lead)
+    return [("monot-named-secret", re.compile(r"(?i)\b[a-z0-9_-]*" + names + "=" + value(""))),
+            ("monot-named-secret", re.compile(r"(?i)--[a-z0-9_-]*" + names + r"[ \t]+" + value("-"))),
+            ("monot-url-password", re.compile(r"""[a-z][a-z0-9+.-]*://[^\s:/@'"\\]+:([^\s@/'"\\$][^\s@/'"\\]*)@"""))]
+
+
+OWN = own_rules()
+
+
+IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_.]*")
+
+
+def code_not_secret(text, m, g):
+    """A quote after NAME= that closes a quote opened before NAME (a grep pattern), or a bare identifier followed by
+    , or ) (a keyword argument such as token=token,)."""
+    line = text[text.rfind("\n", 0, m.start()) + 1:m.start()]
+    if g == 1:
+        return line.count("'") % 2 == 1
+    if g == 2:
+        escaped = line.count('\\"')
+        return (escaped if text[m.start(2) - 2] == "\\" else line.count('"') - escaped) % 2 == 1
+    word = IDENT.match(m.group(3))
+    return bool(word) and (m.group(g) + text[m.end(g):m.end(g) + 1])[word.end():word.end() + 1] in (",", ")")
+
+
+def own_hits(text):
+    """(start, end, rule id) of each value that Monot's own rules redact."""
+    hits = []
+    for rid, rx in OWN:
+        for m in rx.finditer(text):
+            g = next(i for i in range(1, rx.groups + 1) if m.group(i) is not None)
+            if rid != "monot-named-secret" or not code_not_secret(text, m, g):
+                hits.append((m.start(g), m.end(g), rid))
+    return hits
 
 POSIX = {"alnum": "0-9A-Za-z", "alpha": "A-Za-z", "digit": "0-9", "lower": "a-z", "upper": "A-Z", "xdigit": "0-9A-Fa-f"}
 
@@ -152,8 +190,8 @@ class Scanner:
                                    entropy=float((t.get("entropy") or ["0"])[0]),
                                    keywords=[k.lower() for k in t.get("keywords", [])], allow=[allow(a) for a in allows]))
 
-    def redact(self, text):
-        """The text with every secret replaced by [REDACTED:<rule-id>], and the ids of the rules that hit."""
+    def hits(self, text):
+        """(start, end, rule id) of each gitleaks rule's hit."""
         low, hits = text.lower(), []
         for r in self.rules:
             if r["keywords"] and not any(k in low for k in r["keywords"]):
@@ -173,9 +211,12 @@ class Scanner:
                 if allowed(self.globals, secret, matched, line) or allowed(r["allow"], secret, matched, line):
                     continue
                 hits.append((m.start() + lead, m.start() + lead + len(matched), r["id"]))
-        hits += [(m.start(1), m.end(1), rid) for rid, rx in EXTRA for m in rx.finditer(text)]
+        return hits
+
+    def redact(self, text):
+        """The text with every secret replaced by [REDACTED:<rule-id>], and the ids of the rules that hit."""
         out, at, ids = [], 0, []
-        for start, end, rid in sorted(hits):
+        for start, end, rid in sorted(self.hits(text) + own_hits(text)):
             if rid not in ids:
                 ids.append(rid)
             if start >= at:

@@ -1,3 +1,5 @@
+import json
+import os
 import unittest
 
 import secret_scan as s
@@ -29,15 +31,22 @@ class Gitleaks(unittest.TestCase):
         self.assertEqual(s.go_to_python(r"k(?i)ey"), r"k(?i:ey)")
 
 
-class Extra(unittest.TestCase):
-    def test_a_password_gitleaks_misses_loses_only_its_value(self):
+class Own(unittest.TestCase):
+    """Monot's own rule: the cases src/scan.rs tests too."""
+
+    def test_own_rule_redacts_the_shared_cases(self):
         sc = s.Scanner()
-        for text, want in [
-            ("DB_PASSWORD='%s' DB_USER=app" % PASSWORD, "DB_PASSWORD='[REDACTED:eval-env-secret]' DB_USER=app"),
-            ('TRACKING_PASSWORD=\'\\"%s\\"\'' % PASSWORD, 'TRACKING_PASSWORD=\'\\"[REDACTED:eval-env-secret]\\"\''),
-            ("postgres://app:%s@db:5432/shop" % PASSWORD, "postgres://app:[REDACTED:eval-url-password]@db:5432/shop"),
-        ]:
-            self.assertEqual(sc.redact(text)[0], want)
+        with open(os.path.join(s.ROOT, "src", "scan_cases.json"), encoding="utf-8") as fh:
+            cases = json.load(fh)
+        self.assertGreaterEqual(len(cases), 20)
+        for c in cases:
+            self.assertEqual(sc.redact(c["text"])[0], c["want"], c["text"])
+
+    def test_remember_keeps_a_variable_reference_and_refuses_a_literal_password(self):
+        sc = s.Scanner()
+        reference = 'Run the suite with GH_TOKEN=$(gh auth token) and API_KEY="$KEY".'
+        self.assertEqual(sc.redact(reference), (reference, []))
+        self.assertEqual(sc.redact("Seed with DB_PASSWORD='%s' first." % PASSWORD)[1], ["monot-named-secret"])
 
     def test_scrub_keeps_keys_and_plain_values(self):
         row = dict(id="c0123456789", address="github.com/acme/shop/cache-flag", at=5, signals=[dict(call="KEY_TOKEN=" + TOKEN)])

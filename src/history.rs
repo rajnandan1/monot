@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
 /// Bumped when the cache's tables or what its rows hold change; an older `history.db` is rebuilt.
-const SCHEMA: i64 = 1;
+const SCHEMA: i64 = 2;
 pub const READ_CHARS: usize = 8000;
 const NOTE_CHARS: usize = 300;
 const SNIPPET_CHARS: usize = 240;
