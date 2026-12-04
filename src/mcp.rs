@@ -158,7 +158,7 @@ impl Server {
         if let Some(rule) = rules.first() {
             self.log("remember", json!({"dropped": rule}));
             return Err(format!(
-                "not stored: the description or text holds a secret (gitleaks rule {rule}); rotate it"
+                "not stored: the description or text holds a secret (secret scan rule {rule}); rotate it"
             ));
         }
         let stem = index::free_stem(

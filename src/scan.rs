@@ -4,11 +4,15 @@ use std::collections::HashMap;
 /// gitleaks v8.30.1's default config, byte for byte (MIT, see third_party/gitleaks/LICENSE).
 const CONFIG: &str = include_str!("../third_party/gitleaks/gitleaks.toml");
 
+/// The name endings of Monot's own rule, shared with eval/secret_scan.py.
+const NAMES: &str = include_str!("scan_names.txt");
+
 /// The secret scan every stored text goes through (tickets 22 and 23): gitleaks' rules, run the way
 /// gitleaks' detect.go runs them, minus the rules that need a file path.
 pub struct Scanner {
     rules: Vec<Rule>,
     global: Vec<Allow>,
+    own: Vec<(&'static str, Regex)>,
 }
 
 struct Rule {
@@ -67,7 +71,11 @@ impl Scanner {
                 })
             })
             .collect();
-        Scanner { rules, global }
+        Scanner {
+            rules,
+            global,
+            own: own_rules(),
+        }
     }
 
     /// The text with every secret replaced by `[REDACTED:<rule-id>]`, and the ids of the rules that hit.
@@ -114,6 +122,19 @@ impl Scanner {
                 ));
             }
         }
+        for (id, re) in &self.own {
+            for c in re.captures_iter(text) {
+                let Some((group, value)) = (1..c.len()).find_map(|i| c.get(i).map(|m| (i, m)))
+                else {
+                    continue;
+                };
+                let start = c.get(0).unwrap().start();
+                if *id == "monot-named-secret" && code_not_secret(text, start, group, value) {
+                    continue;
+                }
+                hits.push((value.start(), value.end(), id));
+            }
+        }
         hits.sort();
         let (mut out, mut at, mut ids) = (String::new(), 0, Vec::<String>::new());
         for (start, end, id) in hits {
@@ -128,6 +149,61 @@ impl Scanner {
         }
         out += &text[at..];
         (out, ids)
+    }
+}
+
+/// Monot's own rules, not from gitleaks: gitleaks' generic-api-key rule takes only values made of [\w.=-], so it
+/// misses NAME='value' passwords with ! or *. Only the value is redacted; a value that starts with $ is a reference.
+fn own_rules() -> Vec<(&'static str, Regex)> {
+    let names: Vec<String> = NAMES
+        .lines()
+        .filter(|n| !n.trim().is_empty())
+        .map(|n| n.trim().replace('_', "[_-]"))
+        .collect();
+    let names = format!("(?:{})", names.join("|"));
+    let value = |lead: &str| {
+        format!(
+            r#"(?:'([^'\n$][^'\n]{{3,}})'|\\?"([^"\\\n$][^"\\\n]{{3,}})\\?"|([^\s'"\\$;&|()<>{lead}][^\s'"\\;&|()<>]{{3,}}))"#
+        )
+    };
+    let re = |p: String| Regex::new(&p).unwrap();
+    vec![
+        (
+            "monot-named-secret",
+            re(format!(r"(?i)\b[a-z0-9_-]*{names}={}", value(""))),
+        ),
+        (
+            "monot-named-secret",
+            re(format!(r"(?i)--[a-z0-9_-]*{names}[ \t]+{}", value("-"))),
+        ),
+        (
+            "monot-url-password",
+            re(r#"[a-z][a-z0-9+.-]*://[^\s:/@'"\\]+:([^\s@/'"\\$][^\s@/'"\\]*)@"#.to_string()),
+        ),
+    ]
+}
+
+/// A quote after NAME= that closes a quote opened before NAME (a grep pattern), or a bare identifier followed by
+/// , or ) (a keyword argument such as token=token,).
+fn code_not_secret(text: &str, start: usize, group: usize, value: regex::Match) -> bool {
+    let line = &text[text[..start].rfind('\n').map_or(0, |i| i + 1)..start];
+    let escaped = line.matches("\\\"").count();
+    match group {
+        1 => line.matches('\'').count() % 2 == 1,
+        2 if text[..value.start() - 1].ends_with('\\') => escaped % 2 == 1,
+        2 => (line.matches('"').count() - escaped) % 2 == 1,
+        _ => {
+            let v = value.as_str();
+            let word = v
+                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
+                .unwrap_or(v.len());
+            let after = v[word..]
+                .chars()
+                .next()
+                .or_else(|| text[value.end()..].chars().next());
+            v.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+                && matches!(after, Some(',' | ')'))
+        }
     }
 }
 
@@ -376,5 +452,26 @@ mod tests {
             go_to_rust(r"[\w.-]{0,50}[[:alnum:]]\b"),
             r"[0-9A-Za-z_.-]{0,50}[[:alnum:]](?-u:\b)"
         );
+    }
+
+    #[test]
+    fn own_rule_redacts_the_cases_eval_shares() {
+        let s = Scanner::new();
+        let cases: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("scan_cases.json")).unwrap();
+        assert!(cases.len() >= 20);
+        for c in &cases {
+            let (text, want) = (c["text"].as_str().unwrap(), c["want"].as_str().unwrap());
+            assert_eq!(s.redact(text).0, want, "{text}");
+        }
+    }
+
+    #[test]
+    fn remember_keeps_a_variable_reference_and_refuses_a_literal_password() {
+        let s = Scanner::new();
+        let reference = "Run the suite with GH_TOKEN=$(gh auth token) and API_KEY=\"$KEY\".";
+        assert_eq!(s.redact(reference), (reference.to_string(), vec![]));
+        let literal = format!("Seed with DB_PASSWORD='{}' first.", "Fake*Pass!word42");
+        assert_eq!(s.redact(&literal).1, ["monot-named-secret"]);
     }
 }

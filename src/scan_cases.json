@@ -1,0 +1,23 @@
+[
+  {"text":"DB_PASSWORD='Fake*Pass!word42' DB_USER=app","want":"DB_PASSWORD='[REDACTED:monot-named-secret]' DB_USER=app"},
+  {"text":"export API_TOKEN=\"Fake*Pass!word42\"","want":"export API_TOKEN=\"[REDACTED:monot-named-secret]\""},
+  {"text":"PGPASSWORD=pa$$w0rd!x psql -h db","want":"PGPASSWORD=[REDACTED:monot-named-secret] psql -h db"},
+  {"text":"db_password=Fake*Pass!word42 make seed","want":"db_password=[REDACTED:monot-named-secret] make seed"},
+  {"text":"TRACKING_PASSWORD='\\\"Fake*Pass!word42\\\"' run","want":"TRACKING_PASSWORD='[REDACTED:monot-named-secret]' run"},
+  {"text":"{\"command\": \"API_KEY=\\\"Fake*Pass!word42\\\" app\"}","want":"{\"command\": \"API_KEY=\\\"[REDACTED:monot-named-secret]\\\" app\"}"},
+  {"text":"ADMIN_SECRET='two words *here' next","want":"ADMIN_SECRET='[REDACTED:monot-named-secret]' next"},
+  {"text":"tool --password Fake*Pass!word42 --verbose","want":"tool --password [REDACTED:monot-named-secret] --verbose"},
+  {"text":"tool --api-key=Fake*Pass!word42","want":"tool --api-key=[REDACTED:monot-named-secret]"},
+  {"text":"tool --token \"Fake*Pass!word42\" --json","want":"tool --token \"[REDACTED:monot-named-secret]\" --json"},
+  {"text":"curl -d \"client_secret=Fake*Pass!word42&grant=x\"","want":"curl -d \"client_secret=[REDACTED:monot-named-secret]&grant=x\""},
+  {"text":"postgres://app:Fake*Pass!word42@db:5432/shop","want":"postgres://app:[REDACTED:monot-url-password]@db:5432/shop"},
+  {"text":"psql 'postgres://app:Fake*Pass!word42@db/shop'","want":"psql 'postgres://app:[REDACTED:monot-url-password]@db/shop'"},
+  {"text":"GH_TOKEN=$(gh auth token) gh pr list","want":"GH_TOKEN=$(gh auth token) gh pr list"},
+  {"text":"export X_TOKEN=${VAR} API_KEY=\"$OTHER\" DB_PASSWORD='$PW'","want":"export X_TOKEN=${VAR} API_KEY=\"$OTHER\" DB_PASSWORD='$PW'"},
+  {"text":"PASSWORD_POLICY=strict keeps the sentence","want":"PASSWORD_POLICY=strict keeps the sentence"},
+  {"text":"max_tokens=4096 and docker login --password-stdin","want":"max_tokens=4096 and docker login --password-stdin"},
+  {"text":"client(token=token, timeout=5) and check(valid_password=False)","want":"client(token=token, timeout=5) and check(valid_password=False)"},
+  {"text":"grep '^DB_PASSWORD=' .env | cut -d= -f2","want":"grep '^DB_PASSWORD=' .env | cut -d= -f2"},
+  {"text":"PASSWORD=abc is too short","want":"PASSWORD=abc is too short"},
+  {"text":"git@github.com:acme/shop.git and ssh://git@host:22/x","want":"git@github.com:acme/shop.git and ssh://git@host:22/x"}
+]
