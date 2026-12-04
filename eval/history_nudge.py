@@ -710,7 +710,8 @@ def check(args):
 def passes(arm):
     """The test passes of an arm: its run folders named <arm>-p<n>, n >= 1. Pass 0 is the pilot, and other folders
     under runs/ are not runs."""
-    found = (re.fullmatch(re.escape(arm) + r"-p(\d+)", os.path.basename(d)) for d in glob.glob(os.path.join(RUNS, arm + "-p*")))
+    names = (os.path.basename(d) for d in glob.glob(os.path.join(RUNS, arm + "-p*")))
+    found = (re.fullmatch(re.escape(arm) + r"-p(\d+)", n) for n in names)
     return sorted(int(m.group(1)) for m in found if m and int(m.group(1)) >= 1)
 
 
@@ -774,7 +775,7 @@ def summary(rows):
 
 
 def wins(s):
-    """The bar, 15 of 20 right and history on at most 1 of 10 controls, as rates, so rows pooled over passes meet it."""
+    """The bar, 15 of 20 right and history on at most 1 of 10 controls, as rates, so pooled passes can meet it."""
     return (s["test"] >= 20 and s["control"] >= 10 and 4 * s["right"] >= 3 * s["test"]
             and 10 * s["history_control"] <= s["control"])
 
