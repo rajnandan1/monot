@@ -66,6 +66,23 @@ class Ties(unittest.TestCase):
         self.assertEqual(rows[0]["signals"], [])
 
 
+class Excerpts(unittest.TestCase):
+    def test_the_excerpt_centres_on_the_tie_and_drops_the_nonce_header(self):
+        text = "<system>authentic event nonces for this delivery: x1</system>\n" + "a" * 900 + " cache-flag broke " + "b" * 900
+        got = c.around(text, "cache-flag", width=20)
+        self.assertIn("cache-flag broke", got)
+        self.assertTrue(got.startswith("...") and got.endswith("..."))
+        self.assertNotIn("nonces", c.around(text, "missing", width=20))
+
+    def test_the_log_is_read_under_the_new_repo_name(self):
+        events = [dict(event="deliver", at=1, session="s1", memory="github.com/acme/old/m"),
+                  dict(event="dedupe", action="replace", address="github.com/acme/old/m", at=2),
+                  dict(event="dedupe", action="replace", address="github.com/acme/new/m", at=3)]
+        every, changed = c.renamed_log(events, {"github.com/acme/old": "github.com/acme/new"})
+        self.assertEqual([d["address"] for d in every], ["github.com/acme/new/m"])
+        self.assertEqual(changed, {"github.com/acme/new/m": [(2, "rewrite"), (3, "rewrite")]})
+
+
 class Windows(unittest.TestCase):
     def test_follow_ups_are_the_next_two_sessions_of_the_repo_within_seven_days(self):
         s = session("s1", [turn(T0, "start")])

@@ -107,6 +107,28 @@ def renamed_path(address, renamed):
     return address
 
 
+def renamed_log(events, renamed):
+    """Deliveries and changes from the log, each address under the repo name it has on disk now."""
+    every = [dict(d, address=renamed_path(d["address"], renamed)) for d in deliveries(events, 0, float("inf"))]
+    changed = defaultdict(list)
+    for a, v in changes(events).items():
+        changed[renamed_path(a, renamed)] += v
+    return every, {a: sorted(v) for a, v in changed.items()}
+
+
+NONCES = re.compile(r"^<system>authentic event nonces.*?</system>\s*", re.S)
+
+
+def around(text, tie, width=CHARS // 2):
+    """The text near the identifier that tied it to the memory, without a Code Mode nonce header."""
+    text = NONCES.sub("", text)
+    m = re.search(r"(?<![A-Za-z0-9_-])%s(?![A-Za-z0-9_-])" % re.escape(tie), text)
+    if not m:
+        return text[:2 * width]
+    lo = max(0, m.start() - width)
+    return ("..." if lo else "") + text[lo:m.end() + width] + ("..." if m.end() + width < len(text) else "")
+
+
 def version_at(address, at, renamed=None):
     """The memory file as it stood at 'at' (ms): harness.fact_at for Monot's facts, today's file for a built-in one.
     None when no version exists."""
@@ -220,7 +242,7 @@ def signals(d, s, later, idents, changed, errors, version_after=lambda at: None)
             hit = e_at > at and (names(call, idents) or names(text, idents))
             if hit:
                 out.append(dict(at=e_at, where=where, kind="tool_error", session=x["sid"], tie=hit, tool=tool,
-                                call=call[:CHARS // 2], result=text[:CHARS]))
+                                call=around(call, hit), result=around(text, hit)))
     end = max([at] + [x["t1"] for x in [s] + later])
     for c_at, how in changed:
         if at < c_at <= end:
@@ -314,11 +336,9 @@ def write_jsonl(path, rows):
 def cmd_candidates(args):
     renamed = dict(r.split("=", 1) for r in args.renamed)
     os.makedirs(OUT, exist_ok=True)
-    events = h.read(LOG)
     lo, hi = ms(FROM), ms(TO)
-    every = deliveries(events, 0, float("inf"))
+    every, changed = renamed_log(h.read(LOG), renamed)
     window = [d for d in every if lo <= d["at"] <= hi]
-    changed = changes(events)
     sessions = load_sessions(lo - 86400000)
     by_repo = defaultdict(list)
     for s in sessions.values():
@@ -347,11 +367,11 @@ def cmd_candidates(args):
     counts["pairs"] = len(first)
     counts["memories"] = len({a for a, _ in first})
     every_row = []
-    for n, ((address, sid), (d, path)) in enumerate(first.items()):
+    for (address, sid), (d, path) in first.items():
         s = sessions[sid]
         sig = signals(d, s, follow_ups(s, by_repo, d["at"]), idents_of(path, address, common), changed.get(address, ()),
                       errors, lambda at, a=address: version_at(a, at + 1000, renamed))
-        every_row.append(dict(id="c%05d" % n, address=address, session=sid, kind=d["kind"], at=d["at"], version=path,
+        every_row.append(dict(id="c" + h.fnv(address + " " + sid)[:10], address=address, session=sid, kind=d["kind"], at=d["at"], version=path,
                               memory=h.memory_text(path)[:1500], source=h.front(path, "source"), repo=s["repo"],
                               signals=sig))
     generic = prune(every_row)
@@ -385,7 +405,7 @@ def loose_window(r, sessions, by_repo):
 def evidence(row):
     if "window" in row:
         return row["window"]
-    keep = ("where", "kind", "user", "assistant_before", "tool", "call", "result", "newer_version")
+    keep = ("where", "kind", "tie", "user", "assistant_before", "tool", "call", "result", "newer_version")
     out = []
     for x in row["signals"][:MAX_EVIDENCE]:
         e = {k: x[k] for k in keep if k in x}
@@ -469,9 +489,8 @@ def cmd_hand_set(args):
     contradicted, shuffled together."""
     rows = {r["id"]: r for r in h.read(os.path.join(OUT, "candidates.jsonl")) + h.read(os.path.join(OUT, "no-signal.jsonl"))}
     jev = {r["id"]: r for r in h.read(os.path.join(OUT, "jev.jsonl"))}
-    changed = changes(h.read(LOG))
-    every = h.read(os.path.join(OUT, "deliveries.jsonl"))
     renamed = dict(r.split("=", 1) for r in args.renamed)
+    every, changed = renamed_log(h.read(LOG), renamed)
     rng = random.Random(5)
     pool = sorted(i for i in jev if jev[i]["set"] == "candidate")
     agree = rng.sample(pool, min(args.n, len(pool)))
@@ -495,9 +514,8 @@ def cmd_report(args):
     hand = {r["id"]: r for r in h.read(os.path.join(OUT, "hand.jsonl"))}
     hs = json.load(open(os.path.join(OUT, "hand-set.json")))
     counts = json.load(open(os.path.join(OUT, "counts.json")))
-    changed = changes(h.read(LOG))
-    every = h.read(os.path.join(OUT, "deliveries.jsonl"))
     renamed = dict(r.split("=", 1) for r in args.renamed)
+    every, changed = renamed_log(h.read(LOG), renamed)
     sample = [(hand[i]["verdict"], jev[i]["verdict"]) for i in hs["agreement_sample"] if i in hand]
     flagged = [(hand[i]["verdict"], jev[i]["verdict"]) for i in hs["bar"] + hs["no_signal"] if i in hand]
     def memories(labels):
