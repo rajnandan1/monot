@@ -3,7 +3,6 @@ an excerpt is redacted before it goes to Jev or into a file. There is no monot s
 import math
 import os
 import re
-import warnings
 
 CONFIG = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "third_party", "gitleaks", "gitleaks.toml")
 
@@ -47,8 +46,7 @@ def tables(toml):
     return out
 
 
-# Not from gitleaks: its generic-api-key rule misses a password with a character such as ! or * in it. Only the value is
-# redacted, as [REDACTED:<id>].
+# Not from gitleaks: its generic-api-key rule takes only values made of [\w.=-]. Only the value is redacted.
 EXTRA = [("eval-env-secret", re.compile(r"""(?i)\b[A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_KEY)=[\\'"]*([^\s'"\\]{4,})""")),
          ("eval-url-password", re.compile(r"""[a-z][a-z0-9+.-]*://[^\s:/@'"\\]+:([^\s@/'"\\]+)@"""))]
 
@@ -56,8 +54,9 @@ POSIX = {"alnum": "0-9A-Za-z", "alpha": "A-Za-z", "digit": "0-9", "lower": "a-z"
 
 
 def go_to_python(p):
-    """src/scan.rs go_to_rust: ASCII \w \d \s, POSIX classes, a literal { that starts no repeat, \z as \Z."""
-    out, i, cls = [], 0, False
+    r"""src/scan.rs go_to_rust: ASCII \w \d \s, POSIX classes, a literal { that starts no repeat, \z as \Z, and a
+    mid-pattern (?i) scoped to the rest of its group as Go scopes it."""
+    out, i, cls, scoped = [], 0, False, [0]
     while i < len(p):
         ch = p[i]
         if ch == "\\" and i + 1 < len(p):
@@ -84,18 +83,26 @@ def go_to_python(p):
         elif ch == "]" and cls:
             cls = False
             out.append("]")
+        elif not cls and p.startswith("(?i)", i) and i > 0:
+            out.append("(?i:")
+            scoped[-1] += 1
+            i += 4
+            continue
+        elif ch == "(" and not cls:
+            scoped.append(0)
+            out.append(ch)
+        elif ch == ")" and not cls:
+            out.append(")" * scoped.pop() + ")")
         elif ch == "{" and not cls and not re.match(r"\{\d*,?\d*\}", p[i:]):
             out.append(r"\{")
         else:
             out.append(ch)
         i += 1
-    return "".join(out)
+    return "".join(out) + ")" * scoped[0]
 
 
 def compile_(p):
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")  # Go scopes a mid-pattern (?i); Python 3.9 widens it to the whole pattern
-        return re.compile(go_to_python(p), re.ASCII)
+    return re.compile(go_to_python(p), re.ASCII)
 
 
 def allow(t):

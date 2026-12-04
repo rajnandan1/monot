@@ -25,6 +25,8 @@ class Gitleaks(unittest.TestCase):
     def test_go_patterns(self):
         self.assertEqual(s.go_to_python(r"^\$(?:\d+|{\d+})$"), r"^\$(?:[0-9]+|\{[0-9]+})$")
         self.assertEqual(s.go_to_python(r"[\w.-]{0,50}[[:alnum:]]\b"), r"[0-9A-Za-z_.-]{0,50}[0-9A-Za-z]\b")
+        self.assertEqual(s.go_to_python(r"\b(ab-(?i)[a-z]{2})(?:x|$)"), r"\b(ab-(?i:[a-z]{2}))(?:x|$)")
+        self.assertEqual(s.go_to_python(r"k(?i)ey"), r"k(?i:ey)")
 
 
 class Extra(unittest.TestCase):
