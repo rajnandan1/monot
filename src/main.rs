@@ -129,7 +129,7 @@ fn handoff() -> Result<()> {
     Ok(())
 }
 
-/// Show what is due and the hot cache, in one JSON object.
+/// Show what is due, the history line and the hot cache, in one JSON object.
 fn start_session() -> Result<()> {
     let input = read_input()?;
     let sid = session_id(&input)?;
@@ -138,12 +138,18 @@ fn start_session() -> Result<()> {
         .chain(update::version_mismatch())
         .collect();
     let hot = begin(&input, &sid);
+    let in_repo = git::Repo::find(input["cwd"].as_str().unwrap_or("")).is_some();
+    let context: Vec<&str> = in_repo
+        .then_some(index::HISTORY_LINE)
+        .into_iter()
+        .chain(hot.as_ref().ok().and_then(Option::as_deref))
+        .collect();
     let mut out = json!({});
     if !due.is_empty() {
         out["systemMessage"] = json!(due.join("\n"));
     }
-    if let Ok(Some(text)) = &hot {
-        out["hookSpecificOutput"] = json!({"hookEventName": "SessionStart", "additionalContext": text});
+    if !context.is_empty() {
+        out["hookSpecificOutput"] = json!({"hookEventName": "SessionStart", "additionalContext": context.join("\n\n")});
     }
     if out != json!({}) {
         println!("{out}");

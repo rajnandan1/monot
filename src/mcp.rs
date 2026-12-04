@@ -296,7 +296,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Search and read the turns of past Claude Code sessions, for when a memory is too short to answer. With `query`: the best turns of this repository's sessions, or of one `session`, each with its session id, turn number, time, branch and a snippet. With `session` and no `query`: that session's turns from `from` to `to`, or the turns that end at the time `at`. A memory's `source` line holds the session id and the time that the memory came from. With neither: this repository's latest sessions, each with its id, start time, branch and first prompt. A read returns at most 8,000 characters and says where to read on; a hit in a long turn gives the `skip` that reaches it. A turn is the prompt and Claude's text in full, and one line of at most 200 characters per tool call; tool output is left out. Secrets are redacted. Only the transcripts that Claude Code still keeps are searched: Claude Code deletes a transcript after `cleanupPeriodDays`, 30 days by default."
+        description = "Search and read the turns of past Claude Code sessions, for when a memory is too short to answer. With `query`: the best turns of this repository's sessions, or of one `session`, each with its session id, turn number, time, branch and a snippet. With `session` and no `query`: that session's turns from `from` to `to`, or the turns that end at the time `at`. A memory's `source` line holds the session id and the time that the memory came from. With neither: this repository's latest sessions, each with its id, start time, branch and first prompt. A read returns at most 8,000 characters and says where to read on; a hit in a long turn gives the `skip` that reaches it. A turn is the prompt and Claude's text in full, and one line of at most 200 characters per tool call; tool output is left out. Secrets are redacted. Only the transcripts that Claude Code still keeps are searched: Claude Code deletes a transcript after `cleanupPeriodDays`, 30 days by default. The running session is left out unless `session` names it."
     )]
     fn history(&self, Parameters(p): Parameters<HistoryParams>) -> Result<String, String> {
         let given = |s: &Option<String>| s.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
@@ -307,15 +307,22 @@ impl Server {
         };
         let fail = |e: rusqlite::Error| e.to_string();
         let mut cache = history::Cache::open(&self.home).map_err(fail)?;
-        let mut sessions = cache
-            .scoped(&self.home, history::transcripts(&self.user_home), identity.as_deref())
-            .map_err(fail)?;
-        if let Some(id) = &session {
-            sessions.retain(|s| s.id == *id);
-            if sessions.is_empty() {
-                return Err(format!("no transcript for session {id}: Claude Code deleted it or never wrote one"));
+        let all = history::transcripts(&self.user_home);
+        let running = self.running(&all);
+        let mut sessions = cache.scoped(&self.home, all, identity.as_deref()).map_err(fail)?;
+        let not = match &session {
+            Some(id) => {
+                sessions.retain(|s| s.id == *id);
+                if sessions.is_empty() {
+                    return Err(format!("no transcript for session {id}: Claude Code deleted it or never wrote one"));
+                }
+                None
             }
-        }
+            None => {
+                sessions.retain(|s| s.id != running);
+                Some(running.as_str())
+            }
+        };
         if query.is_none() && session.is_none() {
             let found = history::list(sessions.iter(), p.k.unwrap_or(2 * DEFAULT_K).clamp(1, MAX_K));
             self.log("history", json!({"mode": "list", "sessions": found.len()}));
@@ -335,7 +342,7 @@ impl Server {
             return Ok(text);
         };
         let k = p.k.unwrap_or(DEFAULT_K).clamp(1, MAX_K);
-        let found = cache.search(&query, identity.as_deref(), session.as_deref(), k).map_err(fail)?;
+        let found = cache.search(&query, identity.as_deref(), session.as_deref(), not, k).map_err(fail)?;
         self.log(
             "history",
             json!({"mode": "search", "query_hash": crate::fnv(&query), "hits": found.len(), "sessions": sessions.len()}),
@@ -344,6 +351,19 @@ impl Server {
             true => format!("No turn matches in {} sessions.", sessions.len()),
             false => found.join("\n"),
         })
+    }
+
+    /// Claude Code writes a tool call to the transcript before it runs the call, so the running session is the newest
+    /// transcript in the server's project folder; the session ID read at start names the cleared session after `/clear`.
+    fn running(&self, all: &[history::Session]) -> String {
+        let at_slug = self.user_home.join(".claude/projects").join(index::slug(Path::new(&self.cwd)));
+        let folder = match at_slug.is_dir() {
+            true => Some(at_slug),
+            false => all.iter().find(|s| s.id == self.session).and_then(|s| s.path.parent()).map(Path::to_path_buf),
+        };
+        folder
+            .and_then(|f| all.iter().find(|s| s.path.parent() == Some(f.as_path())))
+            .map_or_else(|| self.session.clone(), |s| s.id.clone())
     }
 
     // ken: the session ID is read once, so a server that outlives `/clear` reads the older transcript; re-read it when a stale ID is measured.
