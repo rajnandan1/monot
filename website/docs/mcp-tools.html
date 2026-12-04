@@ -55,7 +55,7 @@
       <p class="eyebrow"># how it works</p>
       <h1 id="mcp-tools">MCP tools</h1>
       <p class="doc-lede">Claude can call six tools: recall, remember, forget, flag, stats and history.</p>
-<p>You ask Claude in plain words, and Claude calls the tool. The plugin sets up the tool server, <code>monot mcp</code>, for you.</p>
+<p>Each memory is a short fact from an earlier session, with an address such as <code>github.com/acme/exporter/export-format</code>. You ask Claude in plain words, and Claude calls the tool. The Monot plugin sets up the tool server, <code>monot mcp</code>, for you.</p>
 <h2 id="recall">recall</h2>
 <p>Reads a whole memory by its address, or searches by words: 5 memories, or up to 20.</p>
 <div class="code code-wrap" data-copy-root><div class="code-bar"><span>[ example ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code><span class="c"># you</span>
@@ -68,16 +68,10 @@ query: "export format"
 <p>Saves a fact now, without waiting for extraction. It refuses a fact that holds a secret.</p>
 <div class="code code-wrap" data-copy-root><div class="code-bar"><span>[ example ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code><span class="c"># you</span>
 remember that the Windows runner kills tests after 60 s
-<span class="c"># claude calls remember</span>
-type: gotcha
-scope: repo
-name: windows-runner-timeout
-description: "The Windows CI runner kills any test that runs over 60 s"
-text: "The Windows runner kills a test after 60 s. Split slow tests."
-<span class="c"># claude sees</span>
+<span class="c"># claude calls remember and sees</span>
 Stored as github.com/acme/exporter/windows-runner-timeout (/Users/you/.monot/repos/github.com/acme/exporter/windows-runner-timeout.md)</code></pre></div>
 <h2 id="forget">forget</h2>
-<p>Deletes one memory that Monot wrote, with its saved older versions. Claude Code's own memory files and handoff records are not deleted.</p>
+<p>Deletes one memory that Monot wrote, with its saved older versions, so you cannot undo it. Claude Code's own memory files and handoff records are not deleted.</p>
 <div class="code code-wrap" data-copy-root><div class="code-bar"><span>[ example ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code><span class="c"># you</span>
 forget the memory about the old staging URL
 <span class="c"># claude calls forget</span>
@@ -85,7 +79,7 @@ id: github.com/acme/exporter/staging-url
 <span class="c"># claude sees</span>
 Forgot github.com/acme/exporter/staging-url (/Users/you/.monot/repos/github.com/acme/exporter/staging-url.md)</code></pre></div>
 <h2 id="flag">flag</h2>
-<p>Marks a memory as wrong, with a note on what is true now. Monot stops showing it at once. Extraction can rewrite it from the note; otherwise the flag clears after 14 days.</p>
+<p>Marks a memory as wrong, with a note on what is true now. Monot stops showing it to Claude at once. Extraction can rewrite it from the note; otherwise the flag clears after 14 days and the memory comes back as it was.</p>
 <div class="code code-wrap" data-copy-root><div class="code-bar"><span>[ example ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code><span class="c"># you</span>
 that memory is out of date: staging moved to staging2.acme.dev
 <span class="c"># claude calls flag</span>
@@ -112,9 +106,9 @@ how did we fix the flaky upload test?
 query: "flaky upload test"
 <span class="c"># claude sees: session, turn, time, branch, snippet</span>
 8c1d2e4f-5a6b-4c7d-9e0f-1a2b3c4d5e6f turn 14 2026-11-18T10:42:07Z fix/upload-retry: the upload test fails when the mock server…</code></pre></div>
-<ul><li>Claude can also search every repo. Then text from another repo's sessions can appear in this conversation.</li><li>Monot caches turns in <code>~/.monot/history.db</code> as readable text, secrets replaced. You can delete it at any time.</li><li>Claude Code deletes transcripts after <code>cleanupPeriodDays</code>, 30 days by default. <code>history</code> cannot find them after that.</li></ul>
+<ul><li>Claude can search every repo, not only this one. Then another repo's text can appear here.</li><li><code>~/.monot/history.db</code> caches turns as readable text. Delete it any time; it rebuilds.</li><li>Claude Code deletes transcripts after <code>cleanupPeriodDays</code>, 30 days by default. After that, <code>history</code> cannot find the session.</li></ul>
 <h2 id="allow-the-tools">Allow the tools</h2>
-<p>In Claude Code's "don't ask" permission mode, allow the tools, for example in <code>~/.claude/settings.json</code>:</p>
+<p>In Claude Code's "don't ask" permission mode, Claude Code denies these tools until you allow them, for example in <code>~/.claude/settings.json</code>:</p>
 <div class="code" data-copy-root><div class="code-bar"><span>[ json ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code>{
   <span class="k">"permissions"</span>: {
     <span class="k">"allow"</span>: [
