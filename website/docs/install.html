@@ -74,7 +74,7 @@ claude plugin install monot@monot</code></pre></div>
 7. Tell me to restart Claude Code or start a new session, because the hooks load when a session starts.
 8. Tell me how to check the install: open a session in a git repo, on a branch other than main or master. Send one prompt and wait for the answer. Then run `find ~/.monot/repos -path '*/handoffs/*.md'`. It must list a handoff record for that branch.</code></pre></div>
 <h2 id="check-the-install">Check the install</h2>
-<p>In a git repo, on a branch other than <code>main</code> or <code>master</code>, send one prompt and wait for the answer. Then list the handoff records:</p>
+<p>In a git repo, on a branch other than <code>main</code> or <code>master</code>, send one prompt and wait for the answer. Monot writes the record in the background just after, so give it a moment, then list the records:</p>
 <div class="code" data-copy-root><div class="code-bar"><span>[ sh ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code>find ~/.monot/repos -path '*/handoffs/*.md'
 <span class="c"># one line must be for your branch, such as</span>
 /Users/you/.monot/repos/github.com/acme/exporter/handoffs/abc-12-empty-rows.md</code></pre></div>

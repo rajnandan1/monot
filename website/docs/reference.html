@@ -54,7 +54,7 @@
     <article>
       <p class="eyebrow"># more</p>
       <h1 id="reference">Reference</h1>
-      <p class="doc-lede">The statusline, the files, turning Monot off or removing it, and working on it.</p>
+      <p class="doc-lede">This page covers the statusline, the files, turning Monot off or removing it, and working on it.</p>
 <h2 id="statusline">Statusline</h2>
 <p>On each prompt, Monot writes one line to <code>~/.monot/status/&lt;session_id&gt;</code>, such as <code>recall 3 · 4 ms</code>: the memories and handoff records injected in this session so far, then the time Monot took on the last prompt.</p>
 <p>To show it, add these lines to your statusline script after <code>input=$(cat)</code>, then print <code>$monot</code>:</p>
@@ -72,7 +72,7 @@ monot=$(cat "${MONOT_HOME:-$HOME/.monot}/status/$sid" 2&gt;/dev/null)</code></pr
 rm ~/.local/bin/monot
 rm -rf "${MONOT_HOME:-$HOME/.monot}"      <span class="c"># every fact, handoff record and setting Monot wrote</span></code></pre></div>
 <ul><li>If the folder is a symlink, the command removes only the link. Delete the target folder too.</li><li>If you set <code>MONOT_HOME</code> only in <code>~/.claude/settings.json</code>, run <code>export MONOT_HOME=&lt;the same folder&gt;</code> first.</li><li>The command does not touch Claude Code's built-in memory. Monot never writes there.</li></ul>
-<details class="more"><summary>details</summary><p>If you resume a session with <code>MONOT=0</code> and it was already queued for extraction, a worker that another session starts can still extract it, new turns included.</p></details>
+<p>If you resume an already-queued session with <code>MONOT=0</code>, another session's extraction worker can still send it, new turns included.</p>
 <h2 id="working-on-monot">Working on Monot</h2>
 <div class="code" data-copy-root><div class="code-bar"><span>[ sh ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code>cargo test                       <span class="c"># Runs the unit tests and the hook tests of the binary.</span>
 cargo build --release            <span class="c"># Builds target/release/monot, which the harness tests run.</span>

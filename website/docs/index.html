@@ -77,12 +77,12 @@ Recalled memories from earlier sessions (Monot). They reflect what was true when
 - gotcha 2026-09-28 github.com/acme/exporter/windows-runner-timeout: The Windows CI runner kills any single test that runs longer than 60 s.</code></pre></div>
 <p>The first part is the <a href="handoff-records.html">handoff record</a> of the branch. The last line is one <a href="recall.html">recalled memory</a>. Claude starts with the PR, the failing command and a likely cause.</p>
 <h2 id="how-it-works">How it works</h2>
-<p>Monot is a Claude Code plugin and one Rust binary, <code>monot</code>. It keeps everything as plain Markdown under <code>~/.monot/</code>.</p>
+<p>Monot is a Claude Code plugin and one Rust binary, <code>monot</code>. It keeps memories and records as plain Markdown under <code>~/.monot/</code>.</p>
 <div class="table"><table><thead><tr><th>Part</th><th>What it does</th></tr></thead><tbody><tr><td><a href="handoff-records.html">Handoff records</a></td><td>One per branch: goal, identifiers, last ask, last answer.</td></tr><tr><td><a href="recall.html">Recalled memories</a></td><td>Up to 3 stored memories that match each prompt.</td></tr><tr><td><a href="mcp-tools.html">MCP tools</a></td><td>Claude reads, saves, deletes and flags memories.</td></tr><tr><td><a href="configuration.html#extraction">Extraction</a></td><td>A model writes memories after each session.</td></tr><tr><td><a href="configuration.html#picks">Picks</a></td><td>A model chooses one more memory for each prompt.</td></tr></tbody></table></div>
 <h2 id="what-leaves-your-machine">What leaves your machine</h2>
-<p>Claude's answer never waits for any of these.</p>
+<p>Three parts go online. Claude's answer never waits for any of them.</p>
 <div class="table"><table><thead><tr><th>What</th><th>Sends</th><th>To turn it off</th></tr></thead><tbody><tr><td><a href="configuration.html#extraction">Extraction</a></td><td>Each finished session and the memories most like its new facts, to Anthropic through your <code>claude</code> program.</td><td><code>extract = false</code></td></tr><tr><td><a href="configuration.html#picks">Picks</a></td><td>Your prompt, the session so far, memory descriptions and a named document, to Anthropic the same way.</td><td><code>pick = false</code></td></tr><tr><td><a href="install.html#update">Update check</a></td><td>A release build asks github.com for the latest release, at most once in 24 hours. It sends none of your text.</td><td><code>MONOT_UPDATE=0</code></td></tr></tbody></table></div>
-<p>The first two lines go in <code>~/.monot/extract.toml</code>. Nothing else leaves your machine.</p>
+<p>The first two settings go in <code>~/.monot/extract.toml</code>, and <code>MONOT_UPDATE</code> in the <code>env</code> key of <code>~/.claude/settings.json</code>. Nothing else leaves your machine.</p>
     </article>
     <nav class="pager" aria-label="previous and next"><a class="next" href="install.html"><span>next →</span>Install</a></nav>
   </main>

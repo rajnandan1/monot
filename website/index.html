@@ -190,7 +190,7 @@ Opened #48. CI passes except the Windows job, which times out in `cargo test exp
       <div class="rail-list" role="tablist" aria-label="parts of monot" aria-orientation="vertical">
         <button class="rail-tab" id="p-records-tab" role="tab" aria-selected="false" aria-controls="p-records" type="button"><span class="rail-num">01</span><span class="rail-title">Handoff records</span><span class="rail-text">Updated after each turn. The next session on the branch gets it.</span></button>
         <button class="rail-tab" id="p-recall-tab" role="tab" aria-selected="false" aria-controls="p-recall" type="button"><span class="rail-num">02</span><span class="rail-title">Recall</span><span class="rail-text">Adds up to 3 stored memories that match each prompt.</span></button>
-        <button class="rail-tab" id="p-tools-tab" role="tab" aria-selected="false" aria-controls="p-tools" type="button"><span class="rail-num">03</span><span class="rail-title">MCP tools</span><span class="rail-text">Six tools Claude can call to read, save, delete and flag memories.</span></button>
+        <button class="rail-tab" id="p-tools-tab" role="tab" aria-selected="false" aria-controls="p-tools" type="button"><span class="rail-num">03</span><span class="rail-title">MCP tools</span><span class="rail-text">Six tools Claude can call: recall, remember, forget, flag, stats and history.</span></button>
         <button class="rail-tab" id="p-extract-tab" role="tab" aria-selected="false" aria-controls="p-extract" type="button"><span class="rail-num">04</span><span class="rail-title">Extraction</span><span class="rail-text">After a session, a worker writes the facts a later session needs.</span></button>
       </div>
       <div class="rail-panels">
@@ -237,7 +237,7 @@ Opened #48. CI passes except the Windows job, which times out in `cargo test exp
       <li><b>Out-of-date memories stay out.</b><span>State facts expire after 14 days. A pointer drops when its file or symbol is gone.</span></li>
       <li><b>No repeats.</b><span>A memory comes once per context window, and never to the session that wrote it.</span></li>
     </ol>
-    <p class="more">A pick, one more memory that a model chooses, skips the gate but keeps rules 4 and 5. <a href="docs/recall.html#when-monot-injects-nothing">Every recall rule in the docs</a></p>
+    <p class="more">A pick, one more memory that a model chooses, skips the gate but follows the last two rules. <a href="docs/recall.html#when-monot-injects-nothing">Every recall rule in the docs</a></p>
   </div></section>
 
   <section class="section" id="layers"><div class="wrap">
@@ -329,7 +329,7 @@ Opened #48. CI passes except the Windows job, which times out in `cargo test exp
       </table>
     </div>
     <ul class="facts">
-      <li>A Claude plan login pays nothing extra. An Anthropic Console login is billed as API usage.</li>
+      <li>With a Claude plan login, the calls count against your plan's limits at no extra cost. With an Anthropic Console login, they are billed as API usage.</li>
             <li><code>MONOT=0 claude</code> turns Monot's hooks off for one session.</li>
       <li>Nothing else leaves your machine. <a href="docs/index.html">The full list is in the docs.</a></li>
     </ul>

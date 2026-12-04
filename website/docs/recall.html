@@ -65,20 +65,22 @@ Recalled memories from earlier sessions (Monot). They reflect what was true when
 <details class="more"><summary>details</summary><p>The text is the whole memory when it fits, else its description cut to 200 characters. An address that starts with <code>builtin/</code> is a built-in memory file: <code>forget</code> refuses it, so you edit or delete it yourself.</p></details>
 <h2 id="fact-types">Fact types</h2>
 <p>A fact is a memory that Monot writes. It has one of five types:</p>
-<div class="table"><table><thead><tr><th>Type</th><th>Records</th></tr></thead><tbody><tr><td><code>decision</code></td><td>What someone decided, and why.</td></tr><tr><td><code>preference</code></td><td>How you want the work done.</td></tr><tr><td><code>pointer</code></td><td>Where something lives: a path and a symbol.</td></tr><tr><td><code>state</code></td><td>The status or next step of a ticket, PR or branch. Expires after 14 days.</td></tr><tr><td><code>gotcha</code></td><td>Surprising behavior that someone found.</td></tr></tbody></table></div>
+<div class="table"><table><thead><tr><th>Type</th><th>What it holds</th></tr></thead><tbody><tr><td><code>decision</code></td><td>What someone decided, and why.</td></tr><tr><td><code>preference</code></td><td>How you want the work done.</td></tr><tr><td><code>pointer</code></td><td>Where something lives: a path and a symbol.</td></tr><tr><td><code>state</code></td><td>The status or next step of a ticket, PR or branch. Expires after 14 days.</td></tr><tr><td><code>gotcha</code></td><td>Surprising behavior that someone found.</td></tr></tbody></table></div>
 <h2 id="the-index">The index</h2>
-<p>Recall searches <code>~/.monot/index.db</code>, a cache of the Markdown files. You can delete it at any time.</p>
+<p>Recall searches <code>~/.monot/index.db</code>, a cache of the Markdown files. You can delete it at any time; Monot rebuilds it.</p>
 <h2 id="the-gate">The gate</h2>
 <p>The gate decides which matches Monot injects:</p>
 <ul><li>At most 3 memories, about 400 tokens in all.</li><li>A score of 1.50 or more, the threshold.</li><li>Or a lower score when the memory shares a ticket ID, PR number or path with the prompt: the identifier rule.</li><li>Nothing while the index holds fewer than 10 memories, across all repos.</li></ul>
 <details class="more"><summary>details</summary><p>Monot skips an echo: a memory whose line only points at a path that the prompt already names. Recall reads a PR URL as its number, such as 345, when it has 3 to 6 digits.</p></details>
 <h2 id="the-hot-cache">The hot cache</h2>
 <p>Experimental and off by default. When on, Monot adds up to 3 memories that Claude used in 3 or more sessions, before your first prompt.</p>
-<div class="code" data-copy-root><div class="code-bar"><span>[ toml ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code><span class="k">hot</span> = true</code></pre></div>
+<div class="code" data-copy-root><div class="code-bar"><span>[ toml ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code><span class="c"># in ~/.monot/extract.toml</span>
+<span class="k">hot</span> = true</code></pre></div>
 <details class="more"><summary>details</summary><p>It runs at session start and after <code>/clear</code> or a compaction, not on resume. The most-used memory comes first; a tie goes to the one used last. It fills at most 1,500 characters and skips what recall would skip.</p></details>
 <h2 id="demotion">Demotion</h2>
 <p>Off by default. When on, the gate drops a memory that Monot gave 5 or more times and Claude never used. The identifier rule still lets it through.</p>
-<div class="code" data-copy-root><div class="code-bar"><span>[ toml ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code><span class="k">demote</span> = true</code></pre></div>
+<div class="code" data-copy-root><div class="code-bar"><span>[ toml ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code><span class="c"># in ~/.monot/extract.toml</span>
+<span class="k">demote</span> = true</code></pre></div>
 <details class="more"><summary>details</summary><p>The counts come from <code>~/.monot/uses.jsonl</code>, which Monot copies into the index at most once a day.</p></details>
 <h2 id="the-limits">The limits</h2>
 <p>These are constants in <code>src/index.rs</code>, not settings:</p>
