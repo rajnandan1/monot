@@ -193,7 +193,8 @@ impl Cache {
     }
 
     /// A hit's `skip` is where its snippet starts in the turn, so a read can start there.
-    pub fn search(&self, query: &str, identity: Option<&str>, session: Option<&str>, k: usize) -> rusqlite::Result<Vec<String>> {
+    /// `not` is a session left out, the running one.
+    pub fn search(&self, query: &str, identity: Option<&str>, session: Option<&str>, not: Option<&str>, k: usize) -> rusqlite::Result<Vec<String>> {
         let terms = index::terms(query);
         if terms.is_empty() {
             return Ok(vec![]);
@@ -205,10 +206,10 @@ impl Cache {
                 "SELECT f.session, m.id
                  FROM (SELECT rowid AS id, bm25(turns) AS rank FROM turns WHERE turns MATCH ?1) m
                  JOIN files f ON f.id = m.id >> ?5
-                 WHERE (?2 IS NULL OR f.identity = ?2) AND (?3 IS NULL OR f.session = ?3)
+                 WHERE (?2 IS NULL OR f.identity = ?2) AND (?3 IS NULL OR f.session = ?3) AND (?6 IS NULL OR f.session != ?6)
                  ORDER BY m.rank, m.id DESC LIMIT ?4",
             )?
-            .query_map(params![matcher, identity, session, k as i64, TURN_BITS], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .query_map(params![matcher, identity, session, k as i64, TURN_BITS, not], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_, _>>()?;
         let mut out = vec![];
         for (session, id) in hits {
@@ -422,14 +423,14 @@ mod tests {
 
         let (cache, sessions) = w.cache(Some(APP));
         assert_eq!(ids(&sessions), ["A", "C"], "the queue entry names A's repo, the folder names C's");
-        let hits = cache.search("walrus export", Some(APP), None, 5).unwrap();
+        let hits = cache.search("walrus export", Some(APP), None, None, 5).unwrap();
         assert_eq!(
             hits[0],
             "A turn 0 2026-01-10T08:00:00Z feat/walrus: [user] Why does the walrus export fail? [assistant] The header is wrong. [tool] Bash cargo test"
         );
         assert_eq!(hits[1], "C turn 0 2026-01-12T08:00:00Z no-branch: [user] List the walrus fixtures. [assistant] Two fixtures.");
         assert_eq!(hits.len(), 2, "an own tool call and a task notification's text match nothing: {hits:?}");
-        assert!(cache.search("the", Some("github.com/someone/api"), None, 5).unwrap().is_empty(), "B is not indexed yet");
+        assert!(cache.search("the", Some("github.com/someone/api"), None, None, 5).unwrap().is_empty(), "B is not indexed yet");
 
         let a = sessions.iter().find(|s| s.id == "A").unwrap();
         let read = cache.read(a, None, None, None, None).unwrap();
@@ -443,10 +444,12 @@ mod tests {
 
         let (cache, sessions) = w.cache(None);
         assert_eq!(ids(&sessions), ["A", "B", "C"]);
-        assert_eq!(cache.search("walrus", None, None, 5).unwrap().len(), 3);
-        assert_eq!(cache.search("walrus", None, Some("B"), 5).unwrap(), ["B turn 0 2026-01-11T08:00:00Z main: [user] Rename the walrus table. [assistant] Renamed."]);
-        assert_eq!(cache.search("walrus", Some(APP), None, 1).unwrap().len(), 1);
-        assert!(cache.search("!?", None, None, 5).unwrap().is_empty());
+        assert_eq!(cache.search("walrus", None, None, None, 5).unwrap().len(), 3);
+        assert_eq!(cache.search("walrus", None, Some("B"), None, 5).unwrap(), ["B turn 0 2026-01-11T08:00:00Z main: [user] Rename the walrus table. [assistant] Renamed."]);
+        let others = cache.search("walrus", None, None, Some("B"), 5).unwrap();
+        assert!(others.len() == 2 && others.iter().all(|h| !h.starts_with("B ")), "{others:?}");
+        assert_eq!(cache.search("walrus", Some(APP), None, None, 1).unwrap().len(), 1);
+        assert!(cache.search("!?", None, None, None, 5).unwrap().is_empty());
         fs::remove_dir_all(w.tmp).unwrap();
     }
 
@@ -490,7 +493,7 @@ mod tests {
         assert!(read.chars().count() <= READ_CHARS && !read.contains("zebra"), "{}", read.chars().count());
         let read = cache.read(d, Some(0), None, Some(skip), None).unwrap();
         assert!(read.chars().count() <= READ_CHARS && read.contains("a zebra b"), "the next window starts where the cut was");
-        let hit = &cache.search("zebra", None, None, 5).unwrap()[0];
+        let hit = &cache.search("zebra", None, None, None, 5).unwrap()[0];
         let skip: usize = hit.split_once(" skip ").unwrap().1.split_once(':').unwrap().0.parse().unwrap();
         let read = cache.read(d, Some(0), None, Some(skip), None).unwrap();
         assert!(read.lines().nth(3).unwrap().starts_with(&format!("{} zebra b", "a".repeat(SNIPPET_CHARS / 4 - 1))), "a hit's skip starts the read at its snippet");
@@ -511,7 +514,7 @@ mod tests {
         w.transcript("-w-loose", "U", &[ask("2026-01-10T08:00:00Z", "main", "Find the heron."), say("Found.")]);
         let (cache, sessions) = w.cache(Some(APP));
         assert_eq!(ids(&sessions), ["A"]);
-        assert_eq!(cache.search("heron", Some(APP), None, 5).unwrap().len(), 1);
+        assert_eq!(cache.search("heron", Some(APP), None, None, 5).unwrap().len(), 1);
         drop(cache);
 
         lines.extend([say("The heron job ended; the osprey job is next."), ask("2026-01-10T08:02:00Z", "main", "Run the osprey job."), say("It ran.")]);
@@ -520,7 +523,7 @@ mod tests {
         let (cache, sessions) = w.cache(Some(APP));
         assert_eq!(ids(&sessions), ["A"], "a transcript with no known repo is asked again only after it changes");
         let found = |cache: &Cache, query: &str| -> Vec<String> {
-            let hits = cache.search(query, Some(APP), None, 5).unwrap();
+            let hits = cache.search(query, Some(APP), None, None, 5).unwrap();
             hits.iter().map(|h| h.split(' ').take(3).collect::<Vec<_>>().join(" ")).collect()
         };
         assert_eq!(found(&cache, "heron"), ["A turn 1"], "the turn that grew is there once");
@@ -541,7 +544,7 @@ mod tests {
         fs::remove_file(w.path("-w-app", "A")).unwrap();
         prune(&w.home, &w.user).unwrap();
         let cache = Cache::open(&w.home).unwrap();
-        assert!(cache.search("ibis", None, None, 5).unwrap().is_empty(), "a deleted transcript leaves the cache");
+        assert!(cache.search("ibis", None, None, None, 5).unwrap().is_empty(), "a deleted transcript leaves the cache");
         assert_eq!(cache.conn.query_row("SELECT count(*) FROM files", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
         drop(cache);
 

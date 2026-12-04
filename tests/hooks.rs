@@ -771,7 +771,7 @@ fn session_start_shows_a_waiting_message_once_beside_the_version_warning() {
     w.plugin = Some(w.root.join("plugin"));
     let shown = |w: &World| {
         let out = w.hook(&["handoff"], "S", json!({"source": "startup"}));
-        serde_json::from_str::<Value>(&out).ok().map(|v| v["systemMessage"].as_str().unwrap().to_string())
+        serde_json::from_str::<Value>(&out).ok().and_then(|v| v["systemMessage"].as_str().map(str::to_string))
     };
     let warning = format!(
         "Monot binary {} is older than plugin 99.0.0. Update the binary: curl -fsSL https://raw.githubusercontent.com/rajnandan1/monot/main/install.sh | sh",
@@ -1374,8 +1374,11 @@ fn history_lists_searches_and_reads_past_sessions() {
     let mut m = Mcp::start(&w);
     let (text, err) = m.tool("history", json!({}));
     assert!(!err, "{text}");
-    assert_eq!(text, "M 2026-01-10T08:00:00Z feat/x: Plan the heron import.\nS1 2026-01-09T08:00:00Z feat/x: Why is the walrus export slow?");
-    assert_eq!(m.tool("history", json!({"k": 1})).0, "M 2026-01-10T08:00:00Z feat/x: Plan the heron import.");
+    assert_eq!(text, "S1 2026-01-09T08:00:00Z feat/x: Why is the walrus export slow?", "the running session M is left out");
+    assert_eq!(m.tool("history", json!({"k": 1})).0, text);
+    assert_eq!(m.tool("history", json!({"query": "heron", "all": true})).0, "No turn matches in 1 sessions.");
+    assert!(m.tool("history", json!({"query": "heron", "session": "M"})).0.starts_with("M turn 0 2026-01-10T08:00:00Z feat/x: "), "named, it is searched");
+    assert_eq!(m.tool("history", json!({"query": "heron"})).0, "No turn matches in 1 sessions.", "M's turns are in the cache now and still left out");
 
     let (text, err) = m.tool("history", json!({"query": "walrus export"}));
     assert!(!err, "{text}");
@@ -3621,10 +3624,31 @@ fn uses(w: &World, lines: &[(&str, u64, u64, u64, Option<&str>)]) {
     fs::write(w.home.join(".monot/stats/state.json"), json!({"attempted_at": now.as_secs()}).to_string()).unwrap();
 }
 
-fn hot_of(out: &str) -> Option<String> {
+const HISTORY_LINE: &str = "Monot: past sessions of this repo are searchable with mcp__plugin_monot_monot__history. Search \
+                            them before you explore from scratch or ask the user about earlier work.";
+
+fn context_of(out: &str) -> Option<String> {
     let v: Value = serde_json::from_str(out.trim()).ok()?;
     assert_eq!(v["hookSpecificOutput"]["hookEventName"], "SessionStart", "{out}");
     Some(v["hookSpecificOutput"]["additionalContext"].as_str()?.to_string())
+}
+
+/// The hot cache, after the history line that every session start in a repo begins with.
+fn hot_of(out: &str) -> Option<String> {
+    let context = context_of(out).expect("the history line");
+    let hot = context.strip_prefix(HISTORY_LINE).unwrap_or_else(|| panic!("the history line first: {context}"));
+    Some(hot.strip_prefix("\n\n")?.to_string())
+}
+
+#[test]
+fn session_start_says_past_sessions_are_searchable_in_a_repo_only() {
+    let w = World::new("history-line");
+    for source in ["startup", "resume", "clear", "compact"] {
+        assert_eq!(context_of(&w.hook(&["handoff"], "S", json!({"source": source}))).as_deref(), Some(HISTORY_LINE), "{source}");
+    }
+    let loose = World { folder: w.root.join("loose"), ..w.clone() };
+    fs::create_dir_all(&loose.folder).unwrap();
+    assert!(context_of(&loose.hook(&["handoff"], "L", json!({"source": "startup"}))).is_none(), "no repo, no line");
 }
 
 #[test]

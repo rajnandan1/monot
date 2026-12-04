@@ -100,6 +100,7 @@ monot stats --memories 2026-11-01 2026-11-07</code></pre></div>
 <details class="more"><summary>details</summary><p>After the daily rows come the cost per used memory, the tokens Monot added, the prompt-cache share and a split by model. <code>--memories</code> adds the memories used most, and those given 5 or more times but never used.</p></details>
 <h2 id="history">history</h2>
 <p>Searches and reads your past sessions, from the transcripts that Claude Code keeps. Tool output is left out, and secrets are replaced.</p>
+<p>Each session start in a git repo tells Claude that it can search past sessions.</p>
 <div class="code code-wrap" data-copy-root><div class="code-bar"><span>[ example ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code><span class="c"># you</span>
 how did we fix the flaky upload test?
 <span class="c"># claude calls history</span>
