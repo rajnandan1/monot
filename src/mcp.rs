@@ -307,10 +307,10 @@ impl Server {
         };
         let fail = |e: rusqlite::Error| e.to_string();
         let mut cache = history::Cache::open(&self.home).map_err(fail)?;
-        let mut sessions = cache
-            .scoped(&self.home, history::transcripts(&self.user_home), identity.as_deref())
-            .map_err(fail)?;
-        let running = match &session {
+        let all = history::transcripts(&self.user_home);
+        let running = self.running(&all);
+        let mut sessions = cache.scoped(&self.home, all, identity.as_deref()).map_err(fail)?;
+        let not = match &session {
             Some(id) => {
                 sessions.retain(|s| s.id == *id);
                 if sessions.is_empty() {
@@ -319,8 +319,8 @@ impl Server {
                 None
             }
             None => {
-                sessions.retain(|s| s.id != self.session);
-                Some(self.session.as_str())
+                sessions.retain(|s| s.id != running);
+                Some(running.as_str())
             }
         };
         if query.is_none() && session.is_none() {
@@ -342,7 +342,7 @@ impl Server {
             return Ok(text);
         };
         let k = p.k.unwrap_or(DEFAULT_K).clamp(1, MAX_K);
-        let found = cache.search(&query, identity.as_deref(), session.as_deref(), running, k).map_err(fail)?;
+        let found = cache.search(&query, identity.as_deref(), session.as_deref(), not, k).map_err(fail)?;
         self.log(
             "history",
             json!({"mode": "search", "query_hash": crate::fnv(&query), "hits": found.len(), "sessions": sessions.len()}),
@@ -351,6 +351,19 @@ impl Server {
             true => format!("No turn matches in {} sessions.", sessions.len()),
             false => found.join("\n"),
         })
+    }
+
+    /// Claude Code writes a tool call to the transcript before it runs the call, so the running session is the newest
+    /// transcript in the server's project folder; the session ID read at start names the cleared session after `/clear`.
+    fn running(&self, all: &[history::Session]) -> String {
+        let at_slug = self.user_home.join(".claude/projects").join(index::slug(Path::new(&self.cwd)));
+        let folder = match at_slug.is_dir() {
+            true => Some(at_slug),
+            false => all.iter().find(|s| s.id == self.session).and_then(|s| s.path.parent()).map(Path::to_path_buf),
+        };
+        folder
+            .and_then(|f| all.iter().find(|s| s.path.parent() == Some(f.as_path())))
+            .map_or_else(|| self.session.clone(), |s| s.id.clone())
     }
 
     // ken: the session ID is read once, so a server that outlives `/clear` reads the older transcript; re-read it when a stale ID is measured.

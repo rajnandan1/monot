@@ -1414,6 +1414,28 @@ fn history_lists_searches_and_reads_past_sessions() {
 }
 
 #[test]
+fn history_leaves_out_the_newest_transcript_of_its_folder_when_the_session_id_is_stale() {
+    let w = World::new("mcp-history-clear");
+    let transcript = |sid: &str, prompt: &str, age: u64| {
+        let path = w.builtin_dir().with_file_name(format!("{sid}.jsonl"));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let ask = json!({"type": "user", "cwd": w.folder, "timestamp": "2026-01-10T08:00:00Z", "gitBranch": "feat/x", "message": {"content": prompt}});
+        let say = json!({"type": "assistant", "cwd": w.folder, "message": {"content": [{"type": "text", "text": "Planned."}]}});
+        fs::write(&path, format!("{ask}\n{say}\n")).unwrap();
+        fs::File::options().write(true).open(&path).unwrap().set_modified(SystemTime::now() - Duration::from_secs(age)).unwrap();
+    };
+    transcript("M", "Plan the heron import.", 600);
+    transcript("N", "Plan the heron export.", 0);
+
+    let mut m = Mcp::start(&w);
+    let left = "M 2026-01-10T08:00:00Z feat/x: Plan the heron import.";
+    assert_eq!(m.tool("history", json!({})).0, left, "the server's ID M went stale with /clear; the newer N is running");
+    assert_eq!(m.tool("history", json!({"query": "heron"})).0, "M turn 0 2026-01-10T08:00:00Z feat/x: [user] Plan the heron import. [assistant] Planned.");
+    assert!(m.tool("history", json!({"query": "heron", "session": "N"})).0.starts_with("N turn 0 "), "named, the running session is searched");
+    m.close();
+}
+
+#[test]
 fn history_outside_a_repo_needs_all() {
     let w = World::new("mcp-history-loose");
     let loose = World { folder: w.root.join("loose"), ..w.clone() };
