@@ -1302,7 +1302,7 @@ fn plan_reply(
         return Ok(match (schema, &reply["structured_output"]) {
             (true, Value::Null) => String::new(),
             (true, structured) => structured.to_string(),
-            (false, _) => reply["result"].as_str().unwrap_or("").into(),
+            (false, _) => unfenced(reply["result"].as_str().unwrap_or("")).into(),
         });
     }
     match reply["terminal_reason"].as_str() {
@@ -1310,6 +1310,15 @@ fn plan_reply(
         Some("structured_output_retry_exhausted") => Err(Fail::Strike("invalid json".into())),
         _ => Err(Fail::Stop(plan_stop(status, &reply))),
     }
+}
+
+/// `claude -p` without `--json-schema` can wrap a JSON reply in a ```json fence.
+fn unfenced(text: &str) -> &str {
+    let t = text.trim();
+    t.strip_prefix("```json")
+        .or_else(|| t.strip_prefix("```"))
+        .and_then(|rest| rest.strip_suffix("```"))
+        .map_or(t, str::trim)
 }
 
 /// "Not logged in" and an API timeout both exit 1 with `terminal_reason` "api_error"; only `result` tells them apart.
@@ -1544,6 +1553,8 @@ mod tests {
         .to_string();
         assert_eq!(reply(code(0), &ok, false), Ok("{\"facts\": []}".into()));
         assert_eq!(reply(code(0), &ok, true), Ok(r#"{"ids":["m2"]}"#.into()));
+        let fenced = json!({"type": "result", "is_error": false, "result": "```json\n{\"facts\": []}\n```"}).to_string();
+        assert_eq!(reply(code(0), &fenced, false), Ok("{\"facts\": []}".into()), "fence");
         let bare = r#"{"type": "result", "subtype": "success", "is_error": false}"#;
         assert_eq!(
             reply(code(0), bare, true),
