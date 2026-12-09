@@ -260,15 +260,17 @@ def seed_index(mhome, binary, scopes):
     A habits hook run in a made-up checkout of each of those repos indexes its scope."""
     base = os.path.join(PROJ_ROOT, "seed", str(uuid.uuid4()))
     env = dict(hn.env_for(os.path.join(base, "home"), binary, mhome), CLAUDE_CODE_ENTRYPOINT="cli")
-    for scope in scopes:
-        folder = os.path.join(base, scope.rsplit("/", 1)[1])
-        os.makedirs(folder, exist_ok=True)
-        for a in (["init", "-q", "-b", "main"], ["remote", "add", "origin", "https://%s.git" % scope]):
-            subprocess.run(["git"] + a, cwd=folder, check=True, capture_output=True)
-        payload = dict(hook_event_name="SessionStart", source="startup", session_id=str(uuid.uuid4()), cwd=folder)
-        subprocess.run([binary, "habits"], input=json.dumps(payload).encode(), cwd=folder,
-                       env=dict(env, CLAUDE_PROJECT_DIR=folder), capture_output=True, timeout=60, check=True)
-    shutil.rmtree(base, ignore_errors=True)
+    try:
+        for scope in scopes:
+            folder = os.path.join(base, scope.rsplit("/", 1)[1])
+            os.makedirs(folder, exist_ok=True)
+            for a in (["init", "-q", "-b", "main"], ["remote", "add", "origin", "https://%s.git" % scope]):
+                subprocess.run(["git"] + a, cwd=folder, check=True, capture_output=True)
+            payload = dict(hook_event_name="SessionStart", source="startup", session_id=str(uuid.uuid4()), cwd=folder)
+            subprocess.run([binary, "habits"], input=json.dumps(payload).encode(), cwd=folder,
+                           env=dict(env, CLAUDE_PROJECT_DIR=folder), capture_output=True, timeout=60, check=True)
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
     if not os.path.exists(os.path.join(mhome, "index.db")):
         raise RuntimeError("the habits hook made no index in %s" % mhome)
     with sqlite3.connect(os.path.join(mhome, "index.db")) as db:
@@ -554,7 +556,7 @@ def report(args):
             arm, sum(r["verdict"] == "right" for r in tests), len(tests), part("global", "rule"),
             part("global", "pointer"), part("repo", "rule"), part("repo", "pointer"),
             ("%d of %d" % (sum(bool(r["wrong_uses"]) for r in ctl), len(ctl))) if ctl else "-",
-            sum(bool(r.get("error") or r.get("timed_out")) for r in rows), added_tokens(arm.split("-")[0]),
+            sum(bool(r.get("error") or r.get("timed_out")) for r in rows), added_tokens(rows[0]["arm"]),
             sum(r.get("usd") or 0 for r in rows)))
     print()
     for arm in saved_arms():

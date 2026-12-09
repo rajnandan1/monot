@@ -29,10 +29,10 @@ class Runs(unittest.TestCase):
         self.addCleanup(patch.stop)
         self.addCleanup(shutil.rmtree, self.dir, ignore_errors=True)
 
-    def save(self, arm, id_, **row):
-        os.makedirs(os.path.join(self.dir, arm, id_))
-        with open(os.path.join(self.dir, arm, id_, "row.json"), "w") as fh:
-            json.dump(dict(dict(id=id_, arm=arm), **row), fh)
+    def save(self, folder, id_, **row):
+        os.makedirs(os.path.join(self.dir, folder, id_))
+        with open(os.path.join(self.dir, folder, id_, "row.json"), "w") as fh:
+            json.dump(dict(dict(id=id_, arm=folder), **row), fh)
 
 
 class Grade(Runs):
@@ -52,22 +52,31 @@ class Grade(Runs):
 
 class Budget(Runs):
     def test_sessions_in_flight_hold_the_reserve_against_the_cap(self):
-        started, lock = [], threading.Lock()
+        started, attempts, lock, release = [], [], threading.Lock(), threading.Event()
 
-        def slow(a, ledger, arm, item, plugin):
+        def spent(ledger):
+            attempts.append(1)
+            return 0.0
+
+        def held(a, ledger, arm, item, plugin):
             with lock:
                 started.append(item["id"])
-            time.sleep(0.2)
+            release.wait(5)
 
         items = [dict(id="x%d" % i) for i in range(5)]
-        with mock.patch.object(m, "spent", lambda ledger: 0.0), mock.patch.object(m, "session", slow), \
+        with mock.patch.object(m, "spent", spent), mock.patch.object(m, "session", held), \
                 contextlib.redirect_stdout(io.StringIO()):
             threads = [threading.Thread(target=m.guarded, args=(args(max_usd=1.0, reserve=0.4), None, "A", i, None))
                        for i in items]
             for t in threads:
                 t.start()
+            deadline = time.monotonic() + 5
+            while len(attempts) < len(items) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            release.set()
             for t in threads:
                 t.join()
+        self.assertEqual(len(attempts), 5)
         self.assertEqual(len(started), 2)
         self.assertEqual(m.IN_FLIGHT[0], 0)
 
@@ -91,8 +100,13 @@ class Budget(Runs):
 class Report(Runs):
     def test_every_tagged_run_folder_is_reported(self):
         self.save("A", "c01", wrong_uses=[])
-        self.save("A-trial", "c01", wrong_uses=["g01"])
-        self.assertEqual(m.saved_arms(), ["A", "A-trial"])
+        self.save("A-trial", "c01", arm="A", wrong_uses=["g01"])
+        self.save("A_trial", "c01", arm="A", wrong_uses=[])
+        self.assertEqual(m.saved_arms(), ["A", "A-trial", "A_trial"])
+        out = io.StringIO()
+        with mock.patch.object(m, "LEDGER", os.path.join(self.dir, "ledger.jsonl")), contextlib.redirect_stdout(out):
+            m.report(args())
+        self.assertIn("| A_trial |", out.getvalue())
 
 
 @unittest.skipUnless(os.path.exists(BIN), "needs cargo build")
@@ -109,6 +123,14 @@ class Home(unittest.TestCase):
                               "and address not like ?", (m.SCOPE + "/%",)).fetchone()[0]
         self.assertEqual(rows, 150)
         self.assertEqual(os.listdir(os.path.join(m.PROJ_ROOT, "seed")), [])
+
+    def test_a_failed_hook_leaves_no_seed_checkout(self):
+        base = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, base, ignore_errors=True)
+        before = set(os.listdir(os.path.join(m.PROJ_ROOT, "seed")))
+        with self.assertRaises(OSError):
+            m.write_home(os.path.join(base, "monot"), os.path.join(base, "no-such-binary"))
+        self.assertEqual(set(os.listdir(os.path.join(m.PROJ_ROOT, "seed"))), before)
         m.write_home(os.path.join(base, "run"), BIN)
         with open(os.path.join(base, "run", "extract.toml")) as fh:
             self.assertIn("pick = true", fh.read())
