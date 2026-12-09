@@ -8,6 +8,18 @@
             "command": "command -v monot >/dev/null 2>&1 || { printf '%s\\n' '{\"systemMessage\": \"Monot is off: no monot on PATH. Install: curl -fsSL https://raw.githubusercontent.com/rajnandan1/monot/main/install.sh | sh\"}'; exit 0; }; exec monot handoff"
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "monot",
+            "args": [
+              "habits"
+            ],
+            "timeout": 5
+          }
+        ]
       }
     ],
     "UserPromptSubmit": [

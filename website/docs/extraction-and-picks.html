@@ -56,6 +56,11 @@
       <h1 id="extraction-and-picks">Extraction and picks</h1>
       <p class="doc-lede">A short introduction to the two features that call a model.</p>
 <p>Extraction is a background worker that reads a session after it ends, or after 30 minutes without a new line in its transcript, and writes the facts that a later session would still need. A pick is one extra memory that an LLM (a large language model, such as Claude) chooses for your prompt in the background. Both are on by default for a new install. Both send text to Anthropic through your own <code>claude</code> program: extraction sends your session and some stored memories, and a pick sends your prompt, the session so far, the names and descriptions of stored memories, and sometimes a document that your prompt names. <a href="configuration.html">Configuration</a> has the keys that turn them off, and all the details.</p>
+<h2 id="global-habits">Global habits</h2>
+<p>Extraction gives each fact a scope. A preference that would hold in any repo, such as how you want commits written, goes to <code>~/.monot/global/</code>, so sessions in every repo get it. Every other fact stays with its repo.</p>
+<div class="code" data-copy-root><div class="code-bar"><span>[ example ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code><span class="c"># a session in github.com/acme/exporter ends; extraction writes</span>
+~/.monot/global/small-commits.md
+~/.monot/repos/github.com/acme/exporter/windows-runner-timeout.md</code></pre></div>
     </article>
     <nav class="pager" aria-label="previous and next"><a class="prev" href="mcp-tools.html"><span>← previous</span>MCP tools</a><a class="next" href="configuration.html"><span>next →</span>Configuration</a></nav>
   </main>

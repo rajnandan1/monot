@@ -82,7 +82,7 @@
 <h3 id="dedupe">Dedupe</h3>
 <p>A second call compares each new fact with your stored memories and chooses one action:</p>
 <div class="table"><table><thead><tr><th>Action</th><th>What it does</th></tr></thead><tbody><tr><td><code>new</code></td><td>Writes the fact as a new memory.</td></tr><tr><td><code>skip</code></td><td>Drops the fact as a repeat.</td></tr><tr><td><code>replace</code></td><td>Rewrites an old memory with merged text.</td></tr><tr><td><code>reconcile</code></td><td>Fixes the part of an older memory that the new fact makes out of date, such as a ticket that is now closed.</td></tr></tbody></table></div>
-<p>Dedupe can also rewrite <a href="mcp-tools.html#flag">flagged</a> memories from their notes. It never changes a built-in memory or a global memory. To undo a rewrite, run in a terminal:</p>
+<p>Dedupe can also rewrite <a href="mcp-tools.html#flag">flagged</a> memories from their notes. It never changes a built-in memory. A global memory can be replaced, never reconciled. To undo a rewrite, run in a terminal:</p>
 <div class="code" data-copy-root><div class="code-bar"><span>[ sh ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code><span class="c"># list the old copies, newest first</span>
 monot restore github.com/acme/exporter/export-format
 <span class="c"># put copy 2 back; the current text is kept, so you can undo this too</span>

@@ -63,6 +63,7 @@ fn run(args: &[String], started: u128) {
     }
     let result = match args.as_slice() {
         ["handoff"] => handoff(),
+        ["habits"] => habits(),
         ["recall"] => recall(started),
         ["capture"] => capture_hook(),
         ["capture", "--job"] => capture_job(),
@@ -126,6 +127,43 @@ fn handoff() -> Result<()> {
     for e in steps.into_iter().filter_map(Result::err) {
         log(json!({"event": "error", "cmd": "handoff", "error": e.to_string()}));
     }
+    Ok(())
+}
+
+/// SessionStart: the habit list, one line per preference the session may use, on startup, clear and compact. On
+/// resume and fork the context still holds the earlier list.
+// ken: no line cap; past the 10,000-char hook cap Claude Code saves the list to a file and Claude greps it. Cap when the live check shows misses.
+fn habits() -> Result<()> {
+    let input = read_input()?;
+    let sid = session_id(&input)?;
+    if !matches!(input["source"].as_str().unwrap_or("startup"), "startup" | "clear" | "compact") {
+        return Ok(());
+    }
+    let repo = git::Repo::find(input["cwd"].as_str().unwrap_or(""));
+    let (ix, scopes) = index::open_for(&home(), &user_home(), repo.as_ref())?;
+    let own = repo.as_ref().map(|r| format!("{}/", r.identity));
+    let now = now_ms() as i64;
+    let mut list: Vec<_> = ix
+        .all(&scopes)?
+        .into_iter()
+        .filter(|c| c.kind == "preference" && index::flag_note(c, now).is_none())
+        .filter(|c| c.address.starts_with("global/") || own.as_deref().is_some_and(|o| c.address.starts_with(o)))
+        .collect();
+    if list.is_empty() {
+        return Ok(());
+    }
+    list.sort_by_key(|c| (!c.address.starts_with("global/"), c.address.clone()));
+    let here = own.map_or(String::new(), |o| format!("; {o} ones apply in this repo"));
+    let lines: Vec<String> = list.iter().map(|c| format!("- {}: {}", c.address, c.description)).collect();
+    let text = format!(
+        "Monot: the user's standing habits. global/ ones apply in every repo{here}. Follow a habit when the task touches it. \
+         For a line that says to read the rule, call mcp__plugin_monot_monot__recall with its address first.\n{}",
+        lines.join("\n")
+    );
+    let global = list.iter().filter(|c| c.address.starts_with("global/")).count();
+    log(json!({"event": "habits", "session": sid, "lines": list.len(), "global": global, "repo": list.len() - global,
+               "chars": text.chars().count()}));
+    println!("{}", json!({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}}));
     Ok(())
 }
 
