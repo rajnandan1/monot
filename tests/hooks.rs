@@ -19,6 +19,7 @@ struct World {
     /// The extraction worker waits and checks again; off, it exits after one pass, so no test waits on a poll.
     poll: bool,
     path: Option<PathBuf>,
+    exe: PathBuf,
 }
 
 impl World {
@@ -41,6 +42,7 @@ impl World {
             plugin: None,
             poll: false,
             path,
+            exe: PathBuf::from(env!("CARGO_BIN_EXE_monot")),
         }
     }
 
@@ -65,7 +67,7 @@ impl World {
     }
 
     fn spawn(&self, args: &[&str]) -> Child {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_monot"));
+        let mut cmd = Command::new(&self.exe);
         cmd.args(args)
             .env_clear()
             .env("HOME", &self.home)
@@ -2394,6 +2396,36 @@ fn a_stop_starts_the_worker_and_quiet_goes_by_the_last_line_not_the_mtime() {
     assert_eq!(reqs.len(), 1, "a last line 29 minutes old is not quiet, whatever the mtime");
     assert!(reqs[0].1["messages"][1]["content"].as_str().unwrap().contains("[user] Fix the billing retries"));
     assert!(runs(&w, "B", 0).is_empty());
+}
+
+#[test]
+fn a_worker_whose_binary_was_replaced_hands_its_queue_to_a_worker_of_the_new_binary() {
+    let w = World::new("new-binary");
+    w.branch("feat/x");
+    let exe = w.root.join("bin/monot");
+    fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_monot"), &exe).unwrap();
+    let w = World { exe: exe.clone(), ..w };
+    let none = || answer(json!({"facts": [], "claude_md_rules": []}));
+    let p = Provider::start_with(vec![none(), none()], move |i| {
+        if i == 0 {
+            let fresh = exe.with_extension("new");
+            fs::copy(env!("CARGO_BIN_EXE_monot"), &fresh).unwrap();
+            fs::rename(&fresh, &exe).unwrap();
+        }
+    });
+    extraction_on(&w, &p);
+    let turn = |text: &str, mins: u64| [ago(mins, user(text)), ago(mins, said("Done.", None))];
+    queue(&w, "A", &turn("Ship the first one", 50), json!({}));
+    queue(&w, "B", &turn("Ship the second one", 45), json!({}));
+
+    w.run(&["extract", "--job"], "");
+    runs(&w, "B", 1);
+    worker_done(&w);
+    let order: Vec<String> = log_of(&w, "extract").iter()
+        .map(|e| e["session"].as_str().map_or_else(|| e["stop"].to_string(), str::to_string)).collect();
+    assert_eq!(order, ["A", "\"new binary\"", "B"], "the old worker stops after A, and a new one takes B");
+    assert_eq!(p.requests().len(), 2);
 }
 
 #[test]
