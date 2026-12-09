@@ -87,7 +87,7 @@ address: github.com/acme/exporter/staging-url
 note: "Staging is now staging2.acme.dev"
 <span class="c"># claude sees</span>
 Flagged github.com/acme/exporter/staging-url: Monot stops injecting and picking it until extraction rewrites it from the note, or for 14 days.</code></pre></div>
-<details class="more"><summary>details</summary><p>Extraction never rewrites a built-in memory or a global memory, so a flag only hides one of those for 14 days. Monot keeps flags in <code>~/.monot/flags.jsonl</code>, with secrets in the note replaced.</p></details>
+<details class="more"><summary>details</summary><p>Extraction never rewrites a built-in memory, and never rewrites a global memory from a flag, so a flag only hides one of those for 14 days. Extraction can still replace a global memory when a new fact repeats it; <code>monot restore</code> undoes that. Monot keeps flags in <code>~/.monot/flags.jsonl</code>, with secrets in the note replaced.</p></details>
 <h2 id="stats">stats</h2>
 <p>Shows how Monot did, as counts per day. Default: the last 7 days. The counts stay on your machine.</p>
 <div class="code code-wrap" data-copy-root><div class="code-bar"><span>[ example ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code><span class="c"># you</span>

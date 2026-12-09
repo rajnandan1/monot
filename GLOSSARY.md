@@ -47,7 +47,7 @@ Claude Code's own per-project memory files and their MEMORY.md index. Monot inde
 _Avoid_: native memory, Claude memory
 
 **Global memory**:
-A memory in no repo's scope. Every session may recall it.
+A memory in no repo's scope. Every session may recall it. The `remember` tool writes one on request, and extraction writes a preference global when the fact holds in other repos too.
 _Avoid_: shared memory, user memory (that is level 3)
 
 **Home**:
@@ -217,6 +217,10 @@ _Avoid_: seen-set, cache
 **Hot cache**:
 Experimental, and off unless `extract.toml` holds `hot = true`. Up to 3 memories that the session start hook adds to Claude's context on startup, clear and compact, before any prompt: the memories of the session's scopes that the used signal said yes to in 3 or more sessions, the most sessions first, then the latest yes, in a budget of 1,500 characters. It skips what recall would drop, never holds a handoff record, and puts each memory in the session ledger. Its `hot` log line is neither an injection nor a pick, so the uses file never counts it. Daily stats count it apart: `hot_delivered`, `hot_used` (the used signal over the answered turns of its context window, from the hot line to the next compaction) and the `hot` part of the added tokens._Avoid_: L0, tier, hot path (that is the prompt path), pinned memories, preload
 
+**Habit list**:
+The lines that the `habits` session start hook adds on startup, clear and compact: one line per global preference and per preference of the session's repo, as address and description. It has its own hook, so the hook cap applies to it alone.
+_Avoid_: index (that is the search cache), hot cache, rules list
+
 **Demotion**:
 The part of the gate, off unless `extract.toml` holds `demote = true`, that drops a candidate the uses file shows delivered 5 or more times and never used, unless the identifier rule passes it. The recall log line counts the drops as `demoted`.
 _Avoid_: decay, penalty, blocklist
@@ -232,7 +236,7 @@ Turning a session's new turns into facts, off the prompt path, once the session 
 _Avoid_: capture, summarization, ingestion
 
 **Dedupe**:
-The step in extraction that compares each proposed fact with the existing memories most like it, and writes the fact new, skips it as a repeat, or replaces an existing fact with a merged text. Built-in memories, global memories and handoff records are never replaced.
+The step in extraction that compares each proposed fact with the existing memories most like it, and writes the fact new, skips it as a repeat, or replaces an existing fact with a merged text. Global memories can be replaced, never reconciled. Built-in memories and handoff records are never replaced.
 _Avoid_: merge, consolidation, cleanup
 
 **Reconcile**:

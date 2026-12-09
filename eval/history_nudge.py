@@ -467,7 +467,7 @@ def base_args(model, tools):
 def arm_plugin(arm, dst):
     """plugin/ copied with CLAUDE_CODE_ENTRYPOINT=cli on its hooks; B adds LINE_B at SessionStart, C also LINE_C on
     every prompt, each as a hook that prints the line as additionalContext."""
-    clbench.plugin_copy(clbench.PLUGIN, dst)
+    clbench.plugin_copy(clbench.PLUGIN, dst, habits=False)
     path = os.path.join(dst, "hooks", "hooks.json")
     with open(path) as fh:
         config = json.load(fh)

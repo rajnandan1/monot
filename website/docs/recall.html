@@ -77,6 +77,13 @@ Recalled memories from earlier sessions (Monot). They reflect what was true when
 <div class="code" data-copy-root><div class="code-bar"><span>[ toml ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code><span class="c"># in ~/.monot/extract.toml</span>
 <span class="k">hot</span> = true</code></pre></div>
 <details class="more"><summary>details</summary><p>It runs at session start and after <code>/clear</code> or a compaction, not on resume. The most-used memory comes first; a tie goes to the one used last. It fills at most 1,500 characters and skips what recall would skip.</p></details>
+<h2 id="the-habit-list">The habit list</h2>
+<p>At session start, and after <code>/clear</code> or a compaction, Monot lists your preferences: every global one, then the repo's own. Claude follows a line when the task touches it.</p>
+<div class="code code-wrap" data-copy-root><div class="code-bar"><span>[ example ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code><span class="c"># before your first prompt, claude sees</span>
+Monot: the user's standing habits. global/ ones apply in every repo; github.com/acme/exporter/ ones apply in this repo. Follow a habit when the task touches it. For a line that says to read the rule, call mcp__plugin_monot_monot__recall with its address first.
+- global/small-commits: Keep each commit to one change
+- github.com/acme/exporter/export-dates: Name export files by date</code></pre></div>
+<details class="more"><summary>details</summary><p>The list has no length limit. Past 10,000 characters, Claude Code saves it to a file and shows Claude the path and a preview. A flagged preference is left out until the flag clears.</p></details>
 <h2 id="demotion">Demotion</h2>
 <p>Off by default. When on, the gate drops a memory that Monot gave 5 or more times and Claude never used. The identifier rule still lets it through.</p>
 <div class="code" data-copy-root><div class="code-bar"><span>[ toml ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code><span class="c"># in ~/.monot/extract.toml</span>
