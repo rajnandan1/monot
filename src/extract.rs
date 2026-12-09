@@ -198,7 +198,8 @@ pub fn mark_ended(sid: &str, ended: bool) -> crate::Result<()> {
 }
 
 /// `monot extract --job`: one worker at a time takes every due session, oldest quiet clock first, and polls while
-/// a session can still become due (issue #37). `MONOT_POLL=0` exits after one pass.
+/// a session can still become due (issue #37). `MONOT_POLL=0` exits after one pass. When an update replaces the
+/// binary, the worker hands its queue to a worker started from the new binary.
 pub fn work() -> crate::Result<()> {
     let dir = crate::home().join("extract");
     fs::create_dir_all(&dir)?;
@@ -217,7 +218,15 @@ pub fn work() -> crate::Result<()> {
     let scanner = OnceCell::new();
     let poll = std::env::var("MONOT_POLL").as_deref() != Ok("0");
     let mut tried = HashMap::new();
+    let exe = std::env::current_exe()?;
+    let ours = file_id(&exe);
     loop {
+        if file_id(&exe) != ours {
+            crate::log(json!({"event": "extract", "stop": "new binary"}));
+            drop(lock);
+            crate::detach(&["extract", "--job"], std::process::Stdio::null())?;
+            return Ok(());
+        }
         let (due, waiting) = next_due(&dir, &tried);
         let Some((path, sid, mut e, size)) = due else {
             if !(waiting && poll) {
@@ -254,6 +263,12 @@ pub fn work() -> crate::Result<()> {
         })?;
     }
     Ok(())
+}
+
+/// The update job and install.sh swap in a new binary by rename, so the file at this path gets a new inode.
+fn file_id(path: &Path) -> Option<(u64, i64)> {
+    use std::os::unix::fs::MetadataExt;
+    fs::metadata(path).ok().map(|m| (m.ino(), m.mtime()))
 }
 
 /// The due session (ended or quiet) with the oldest quiet clock, and whether one can still become due: not failed,
