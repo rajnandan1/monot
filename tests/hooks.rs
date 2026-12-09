@@ -3854,25 +3854,31 @@ fn extraction_writes_a_global_preference_to_global_and_dedupe_replaces_but_never
             {"type": "gotcha", "name": "zsh-globs", "description": "zsh stops on a glob that matches nothing", "body": "Quote the glob.", "scope": "global"},
             fact("preference", "export-dates", "Name export files by date", "Exports are named by date."),
             {"type": "preference", "name": "review-order", "description": "Review pull requests file by file, tests first",
-             "body": "The user reviews pull requests file by file, tests first.", "scope": "global"}],
+             "body": "The user reviews pull requests file by file, tests first.", "scope": "global"},
+            {"type": "gotcha", "name": "review-length", "description": "Review comments stay short in the export module",
+             "body": "Review comments stay short in the export module.", "scope": "repo"}],
             "claude_md_rules": []})),
         answer(json!({"decisions": [
             {"fact": 3, "action": "replace", "address": "global/review-style", "description": "Review pull requests file by file, tests first",
              "body": "The user reviews pull requests file by file, tests first."},
             {"fact": 3, "action": "reconcile", "address": "global/review-tone", "description": "Review comments stay short and kind",
-             "body": "Review comments stay short and kind."}]})),
+             "body": "Review comments stay short and kind."},
+            {"fact": 4, "action": "replace", "address": "global/review-tone", "description": "Review comments stay short in the export module",
+             "body": "Review comments stay short in the export module."}]})),
     ]);
     extraction_on(&w, &p);
     w.turn("S1", &[at(user("Review the export pull request"), "2026-10-26T16:20:00.000Z"),
                    at(said("Reviewed.", None), "2026-10-26T16:22:47.500Z")], "");
     let run = extracted_to_end(&w, "S1");
-    assert_eq!((run["new"].as_u64(), run["replaced"].as_u64(), run["reconciled"].as_u64()), (Some(3), Some(1), Some(0)), "{run}");
+    assert_eq!((run["new"].as_u64(), run["replaced"].as_u64(), run["reconciled"].as_u64()), (Some(4), Some(1), Some(0)), "{run}");
 
     let small = fs::read_to_string(global.join("small-commits.md")).unwrap();
     assert!(small.contains("\nscope: global\nsource: S1 ") && small.ends_with("\n\nThe user wants small commits.\n"), "{small}");
     let written: Vec<Value> = dedupe_lines(&w, "new").iter().map(|l| l["address"].clone()).collect();
-    assert_eq!(written, [json!("global/small-commits"), json!(format!("{APP}/zsh-globs")), json!(format!("{APP}/export-dates"))],
+    assert_eq!(written, [json!("global/small-commits"), json!(format!("{APP}/zsh-globs")), json!(format!("{APP}/export-dates")), json!(format!("{APP}/review-length"))],
         "a global gotcha and a preference with no scope go to the repo");
+    let length = &dedupe_lines(&w, "new")[3];
+    assert_eq!(length["why"], json!("not own"), "a repo fact never replaces a global memory: {length}");
     assert!(fs::read_to_string(repo.join("zsh-globs.md")).unwrap().contains(&format!("\nscope: {APP}\n")));
 
     let style = fs::read_to_string(global.join("review-style.md")).unwrap();

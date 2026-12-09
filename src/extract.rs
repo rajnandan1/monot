@@ -575,7 +575,13 @@ fn extract(sid: &str, e: &Entry, s: &Settings, scanner: &scan::Scanner) -> Resul
                 "skip"
             }
             Some(d) if d.action == "replace" => {
-                let why = if listed(d) { refused(d, &changed) } else { Some("not a candidate") };
+                let why = if !listed(d) {
+                    Some("not a candidate")
+                } else if d.address.starts_with("global/") && !f.global {
+                    Some("not own")
+                } else {
+                    refused(d, &changed)
+                };
                 if let Some(why) = why {
                     line["why"] = json!(why);
                     line["address"] = json!(new_fact(f, &mut line)?);

@@ -537,13 +537,17 @@ class Arm:
         return r
 
 
-def plugin_copy(src, dst, waits=None):
+def plugin_copy(src, dst, waits=None, habits=True):
     """A copy of the plugin whose hooks differ in one thing: each `monot` runs with CLAUDE_CODE_ENTRYPOINT=cli.
-    With `waits`, UserPromptSubmit also gets clbench_pick.py, which writes its wait per prompt to that file."""
+    With `waits`, UserPromptSubmit also gets clbench_pick.py, which writes its wait per prompt to that file.
+    With habits=False, the copy leaves out the `monot habits` SessionStart hook."""
     shutil.copytree(src, dst, dirs_exist_ok=True)
     path = os.path.join(dst, "hooks", "hooks.json")
     with open(os.path.join(src, "hooks", "hooks.json")) as fh:
         config = json.load(fh)
+    if not habits:
+        config["hooks"]["SessionStart"] = [g for g in config["hooks"]["SessionStart"]
+                                           if not any(h.get("args") == ["habits"] for h in g["hooks"])]
     for hook in (h for groups in config["hooks"].values() for g in groups for h in g["hooks"]):
         if "args" in hook:
             hook["command"], hook["args"] = "env", [ENTRYPOINT, hook["command"]] + hook["args"]

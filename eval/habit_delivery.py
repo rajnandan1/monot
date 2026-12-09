@@ -270,19 +270,19 @@ def claude_md(scope):
 
 
 def arm_plugin(arm, dst):
-    clbench.plugin_copy(clbench.PLUGIN, dst)
+    clbench.plugin_copy(clbench.PLUGIN, dst, habits=False)
     text = dict(B=list_text, B100=lambda: list_text(big=True), D=lambda: list_text(full=True),
                 BR=lambda: list_text(real=True)).get(arm, lambda: None)()
+    path = os.path.join(dst, "hooks", "hooks.json")
+    with open(path) as fh:
+        config = json.load(fh)
     if text:
-        path = os.path.join(dst, "hooks", "hooks.json")
-        with open(path) as fh:
-            config = json.load(fh)
         out = os.path.join(dst, "hooks", "habits.json")
         with open(out, "w") as fh:
             json.dump({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}}, fh)
         config["hooks"]["SessionStart"].append({"hooks": [{"type": "command", "command": "cat '%s'" % out}]})
-        with open(path, "w") as fh:
-            json.dump(config, fh, indent=2)
+    with open(path, "w") as fh:
+        json.dump(config, fh, indent=2)
     return dst
 
 
