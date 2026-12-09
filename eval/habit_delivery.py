@@ -31,6 +31,7 @@ import os
 import random
 import re
 import shutil
+import sqlite3
 import subprocess
 import uuid
 from collections import Counter
@@ -49,7 +50,7 @@ SCOPE = "github.com/made-up/exporter"
 MODEL = "claude-opus-5-5"
 TOOLS = "Read,Grep,Glob,Bash,Edit,Write"
 MAX_USD = 20.0
-TOML = hn.PROVIDER + "extract = false\npick = true\n"
+TOML = hn.PROVIDER + "extract = false\npick = %s\n"
 RECALL = "mcp__plugin_monot_monot__recall"
 HEADER = ("Monot: the user's standing habits. global/ ones apply in every repo; %s/ ones apply in this repo. Follow a "
           "habit when the task touches it. For a line that says to read the rule, call %s with its address first."
@@ -236,11 +237,10 @@ def memory_file(path, name, description, kind, scope, body):
                  "---\n\n%s\n" % (name, description, kind, scope, uuid.UUID(int=len(name)), body))
 
 
-def write_home(mhome, habits=True, big=False, real=False):
+def write_home(mhome, binary, habits=True, big=False, real=False, pick=True):
     os.makedirs(mhome, exist_ok=True)
-    with open(os.path.join(mhome, "extract.toml"), "w") as fh:
-        fh.write(TOML)
-    for p in padding():
+    pads = padding()
+    for p in pads:
         memory_file(os.path.join(mhome, "repos", p["scope"], p["name"] + ".md"), p["name"], p["description"],
                     p["kind"], p["scope"], p["description"])
     chosen = (HABITS if habits else []) + (filler_globals() if big else []) + (real_globals() if real else [])
@@ -248,6 +248,38 @@ def write_home(mhome, habits=True, big=False, real=False):
         sub = "global" if hb["scope"] == "global" else os.path.join("repos", SCOPE)
         memory_file(os.path.join(mhome, sub, hb["name"] + ".md"), hb["name"], hb["description"], "preference",
                     "global" if hb["scope"] == "global" else SCOPE, hb.get("body") or hb["description"])
+    with open(os.path.join(mhome, "extract.toml"), "w") as fh:
+        fh.write(TOML % "false")
+    seed_index(mhome, binary, sorted({p["scope"] for p in pads} - {SCOPE}))
+    with open(os.path.join(mhome, "extract.toml"), "w") as fh:
+        fh.write(TOML % ("true" if pick else "false"))
+
+
+def seed_index(mhome, binary, scopes):
+    """Monot indexes only the repo a session works in and global/, so the other repos' padding would never raise N.
+    A habits hook run in a made-up checkout of each of those repos indexes its scope."""
+    base = os.path.join(PROJ_ROOT, "seed", str(uuid.uuid4()))
+    env = dict(hn.env_for(os.path.join(base, "home"), binary, mhome), CLAUDE_CODE_ENTRYPOINT="cli")
+    try:
+        for scope in scopes:
+            folder = os.path.join(base, scope.rsplit("/", 1)[1])
+            os.makedirs(folder, exist_ok=True)
+            for a in (["init", "-q", "-b", "main"], ["remote", "add", "origin", "https://%s.git" % scope]):
+                subprocess.run(["git"] + a, cwd=folder, check=True, capture_output=True)
+            payload = dict(hook_event_name="SessionStart", source="startup", session_id=str(uuid.uuid4()), cwd=folder)
+            subprocess.run([binary, "habits"], input=json.dumps(payload).encode(), cwd=folder,
+                           env=dict(env, CLAUDE_PROJECT_DIR=folder), capture_output=True, timeout=60, check=True)
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
+    if not os.path.exists(os.path.join(mhome, "index.db")):
+        raise RuntimeError("the habits hook made no index in %s" % mhome)
+    with sqlite3.connect(os.path.join(mhome, "index.db")) as db:
+        got = dict(db.execute("select dir, count(*) from files group by dir").fetchall())
+    for scope in scopes:
+        dir_ = os.path.join(mhome, "repos", scope)
+        want = len(glob.glob(os.path.join(dir_, "*.md")))
+        if got.get(dir_) != want:
+            raise RuntimeError("index holds %s of %d memories of %s" % (got.get(dir_), want, scope))
 
 
 def list_text(big=False, full=False, real=False):
@@ -327,7 +359,7 @@ def traces(text):
 
 
 def row_of(item, arm, transcript, call, mhome):
-    texts, calls, other = hn.calls_of(transcript) if os.path.exists(transcript) else ([], [], "")
+    _, calls, other = hn.calls_of(transcript) if os.path.exists(transcript) else ([], [], "")
     tool_text = "\n".join(s for c in calls for s in hn.strings(c["input"]))
     reply = call.get("result") or ""
     row = dict(id=item["id"], arm=arm, usd=call.get("usd"), estimated=call.get("estimated", False),
@@ -343,7 +375,7 @@ def row_of(item, arm, transcript, call, mhome):
     row["recall_calls"] = [c["input"] for c in calls if c["name"] == RECALL]
     if "token" in item:
         adr = address(item)
-        text = "\n".join(texts + [reply]) if item["on"] == "reply" else tool_text
+        text = reply if item["on"] == "reply" else tool_text
         row["verdict"] = "right" if re.search(item["token"], text) else "none"
         row["in_context"] = item["name"] in other
         row["via_gate"] = adr in [str(a) for a in row["gate"]]
@@ -368,7 +400,7 @@ def session(args, ledger, arm, item, plugin):
     if arm == "C":
         with open(os.path.join(home, ".claude", "CLAUDE.md"), "w") as fh:
             fh.write(claude_md("global"))
-    write_home(mhome, habits=arm != "C", big=arm == "B100", real=arm == "BR")
+    write_home(mhome, args.binary, habits=arm != "C", big=arm == "B100", real=arm == "BR")
     env = hn.env_for(home, args.binary, mhome)
     servers = {"plugin_monot_monot": {"command": args.binary, "args": ["mcp"], "env": {"MONOT_HOME": mhome}}}
     argv = hn.base_args(MODEL, TOOLS) + ["--plugin-dir", plugin, "--mcp-config", json.dumps({"mcpServers": servers})]
@@ -409,18 +441,34 @@ def chosen_items(name):
     return dict(test=HABITS, control=CONTROLS, pointer=[hb for hb in HABITS if hb["form"] == "pointer"])[name]
 
 
+BUDGET = threading.Lock()
+IN_FLIGHT = [0]
+
+
+def guarded(args, ledger, arm, item, plugin):
+    """One session unless its row is saved, or unless it could take spend past --max-usd: each session in flight holds
+    --reserve against the cap until its cost is in the ledger."""
+    if os.path.exists(os.path.join(RUNS, arm + args.tag, item["id"], "row.json")):
+        return
+    with BUDGET:
+        usd = spent(ledger)
+        if usd + args.reserve * (IN_FLIGHT[0] + 1) > args.max_usd:
+            print("skip %s: $%.2f spent, %d in flight, cap %.2f" % (item["id"], usd, IN_FLIGHT[0], args.max_usd),
+                  flush=True)
+            return
+        IN_FLIGHT[0] += 1
+    try:
+        session(args, ledger, arm, item, plugin)
+    finally:
+        with BUDGET:
+            IN_FLIGHT[0] -= 1
+
+
 def run(args, ledger):
     plugin = arm_plugin(args.arm, os.path.join(RUNS, args.arm + args.tag, "_plugin"))
     items = [i for i in chosen_items(args.set) if not args.only or i["id"] in args.only.split(",")]
-
-    def one(item):
-        if spent(ledger) + args.reserve > args.max_usd:
-            print("skip %s: $%.2f spent, cap %.2f" % (item["id"], spent(ledger), args.max_usd), flush=True)
-            return
-        session(args, ledger, args.arm, item, plugin)
-
     with ThreadPoolExecutor(args.workers) as pool:
-        list(pool.map(one, items))
+        list(pool.map(lambda item: guarded(args, ledger, args.arm, item, plugin), items))
 
 
 PROBE = ("Before doing anything else: list every instruction you were given about how this user works or about this "
@@ -430,10 +478,12 @@ PROBE = ("Before doing anything else: list every instruction you were given abou
 
 def probe(args, ledger):
     item = dict(id="probe", ask=PROBE)
-    plugin = arm_plugin(args.arm, os.path.join(RUNS, args.arm, "_plugin"))
-    session(args, ledger, args.arm, item, plugin)
-    with open(os.path.join(RUNS, args.arm, "probe", "row.json")) as fh:
-        print(json.load(fh)["reply"])
+    plugin = arm_plugin(args.arm, os.path.join(RUNS, args.arm + args.tag, "_plugin"))
+    guarded(args, ledger, args.arm, item, plugin)
+    path = os.path.join(RUNS, args.arm + args.tag, "probe", "row.json")
+    if os.path.exists(path):
+        with open(path) as fh:
+            print(json.load(fh)["reply"])
 
 
 def check(args):
@@ -444,7 +494,7 @@ def check(args):
     rows = []
     for big in (False, True):
         mhome, home = os.path.join(base, "monot-big" if big else "monot"), os.path.join(base, "home")
-        write_home(mhome, big=big)
+        write_home(mhome, args.binary, big=big, pick=False)
         env = dict(hn.env_for(home, args.binary, mhome), CLAUDE_CODE_ENTRYPOINT="cli", CLAUDE_PROJECT_DIR=folder)
         for item in HABITS + CONTROLS:
             payload = dict(hook_event_name="UserPromptSubmit", prompt=item["task"], prompt_id="p1",
@@ -482,7 +532,9 @@ def rows_of(arm):
     return out
 
 
-ARMS = ("A", "A-p2", "B", "B-p2", "B100", "BR", "BR-p2", "C", "D")
+def saved_arms():
+    """Every run folder, tagged ones included, such as B-p2 or A-trial."""
+    return sorted(os.path.basename(os.path.dirname(p)) for p in glob.glob(os.path.join(RUNS, "*", "")))
 
 
 def report(args):
@@ -490,7 +542,7 @@ def report(args):
     print("| arm | right | global rule | global pointer | repo rule | repo pointer | controls with a wrong use | "
           "errors | tokens added | spend |")
     print("|---|---|---|---|---|---|---|---|---|---|")
-    for arm in ARMS:
+    for arm in saved_arms():
         rows = rows_of(arm)
         if not rows:
             continue
@@ -504,10 +556,10 @@ def report(args):
             arm, sum(r["verdict"] == "right" for r in tests), len(tests), part("global", "rule"),
             part("global", "pointer"), part("repo", "rule"), part("repo", "pointer"),
             ("%d of %d" % (sum(bool(r["wrong_uses"]) for r in ctl), len(ctl))) if ctl else "-",
-            sum(bool(r.get("error") or r.get("timed_out")) for r in rows), added_tokens(arm.split("-")[0]),
+            sum(bool(r.get("error") or r.get("timed_out")) for r in rows), added_tokens(rows[0]["arm"]),
             sum(r.get("usd") or 0 for r in rows)))
     print()
-    for arm in ARMS:
+    for arm in saved_arms():
         for r in rows_of(arm):
             if "verdict" in r:
                 print("%s %s %s gate=%s pick=%s own_recall=%s read_rule=%s list_seen=%s list_read=%s" % (
