@@ -47,7 +47,7 @@ Claude Code's own per-project memory files and their MEMORY.md index. Monot inde
 _Avoid_: native memory, Claude memory
 
 **Global memory**:
-A memory in no repo's scope. Every session may recall it. The `remember` tool writes one on request, and extraction writes a preference global when the fact holds in other repos too.
+A memory in no repo's scope. Every session may recall it. The `remember` tool writes one on request, and extraction writes a preference global when the fact holds in other repos too and the person's own words state it.
 _Avoid_: shared memory, user memory (that is level 3)
 
 **Home**:
@@ -153,6 +153,10 @@ _Avoid_: system prompt, background message
 **Real prompt**:
 A prompt the user typed that reaches the model. A task notification is not one, and neither is a built-in command such as `/model` or `/effort`, which never fires a hook.
 _Avoid_: user message, turn (a turn also follows a task notification)
+
+**Own words**:
+The parts of a real prompt that the person typed. Text pasted into the prompt is not part of them (Claude Code wraps a paste in `<pasted_content>`), and neither is a prompt that a tool typed, such as an Orca coordinator's brief, hand-over or mail notice, or a prompt whose `origin` is not the person. Extraction keeps a preference global only when its reply quotes at least three of these words in a row.
+_Avoid_: user text, typed text
 
 **Named file**:
 A local text file whose path a real prompt names, such as a handoff document the user wrote for the next session.
