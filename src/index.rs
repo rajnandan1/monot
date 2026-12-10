@@ -250,49 +250,10 @@ pub struct Index {
 
 impl Index {
     pub fn open(home: &Path) -> rusqlite::Result<Index> {
-        let _ = fs::create_dir_all(home);
-        let conn = Connection::open(home.join("index.db"))?;
-        // Under the 5 s hook timeout, so a hook that cannot get the lock still exits and logs why.
-        conn.busy_timeout(std::time::Duration::from_secs(2))?;
-        let wal = || conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
-        // SQLite fails one of two processes that switch a new index to WAL at once, without the busy wait.
-        wal().or_else(|_| wal())?;
-        let mut ix = Index { conn };
+        let mut ix = Index { conn: connect(home)? };
         let tx = ix.write()?;
-        let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version != SCHEMA {
-            tx.execute_batch("DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS ft;")?;
-        }
-        let known = |table: &str| -> rusqlite::Result<bool> {
-            tx.query_row(
-                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
-                [table],
-                |r| r.get(0),
-            )
-        };
-        let (flags_known, uses_known) = (known("flags")?, known("uses")?);
-        tx.execute_batch(
-            "CREATE TABLE IF NOT EXISTS files (id INTEGER PRIMARY KEY, path TEXT UNIQUE, dir TEXT, mtime INTEGER,
-                 size INTEGER, address TEXT, kind TEXT, date TEXT, source TEXT, updated TEXT, expires TEXT, hash TEXT);
-             CREATE INDEX IF NOT EXISTS files_dir ON files(dir);
-             CREATE TABLE IF NOT EXISTS flags (address TEXT PRIMARY KEY, at INTEGER, note TEXT);
-             CREATE TABLE IF NOT EXISTS uses (address TEXT PRIMARY KEY, delivered INTEGER, used INTEGER,
-                 sessions_used INTEGER, last_used TEXT);
-             CREATE VIRTUAL TABLE IF NOT EXISTS ft USING fts5(name, description, body, idents,
-                 tokenize = \"unicode61 remove_diacritics 0 tokenchars '_'\");",
-        )?;
-        tx.pragma_update(None, "user_version", SCHEMA)?;
-        if !flags_known {
-            let text = fs::read_to_string(home.join("flags.jsonl")).unwrap_or_default();
-            for v in text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()) {
-                if let (Some(address), Some(at), Some(note)) = (v["address"].as_str(), v["at"].as_i64(), v["note"].as_str()) {
-                    put_flag(&tx, address, at, note)?;
-                }
-            }
-        }
-        if !uses_known {
-            put_uses(&tx, &fs::read_to_string(home.join("uses.jsonl")).unwrap_or_default())?;
-        }
+        let (flags_new, uses_new) = create_tables(&tx)?;
+        import(&tx, home, flags_new, uses_new)?;
         tx.commit()?;
         Ok(ix)
     }
@@ -487,6 +448,62 @@ impl Index {
         let root = (terms.len() as f64).sqrt();
         Ok((size, sums.into_iter().map(|s| s / root).collect()))
     }
+}
+
+/// The index file's connection, in WAL mode.
+fn connect(home: &Path) -> rusqlite::Result<Connection> {
+    let _ = fs::create_dir_all(home);
+    let conn = Connection::open(home.join("index.db"))?;
+    // Under the 5 s hook timeout, so a hook that cannot get the lock still exits and logs why.
+    conn.busy_timeout(std::time::Duration::from_secs(2))?;
+    let wal = || conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
+    // SQLite fails one of two processes that switch a new index to WAL at once, without the busy wait.
+    wal().or_else(|_| wal())?;
+    Ok(conn)
+}
+
+/// Brings the tables to `SCHEMA`, and says whether the flags and uses tables are new.
+fn create_tables(db: &Connection) -> rusqlite::Result<(bool, bool)> {
+    let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version != SCHEMA {
+        db.execute_batch("DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS ft;")?;
+    }
+    let known = |table: &str| -> rusqlite::Result<bool> {
+        db.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
+            [table],
+            |r| r.get(0),
+        )
+    };
+    let (flags_known, uses_known) = (known("flags")?, known("uses")?);
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS files (id INTEGER PRIMARY KEY, path TEXT UNIQUE, dir TEXT, mtime INTEGER,
+             size INTEGER, address TEXT, kind TEXT, date TEXT, source TEXT, updated TEXT, expires TEXT, hash TEXT);
+         CREATE INDEX IF NOT EXISTS files_dir ON files(dir);
+         CREATE TABLE IF NOT EXISTS flags (address TEXT PRIMARY KEY, at INTEGER, note TEXT);
+         CREATE TABLE IF NOT EXISTS uses (address TEXT PRIMARY KEY, delivered INTEGER, used INTEGER,
+             sessions_used INTEGER, last_used TEXT);
+         CREATE VIRTUAL TABLE IF NOT EXISTS ft USING fts5(name, description, body, idents,
+             tokenize = \"unicode61 remove_diacritics 0 tokenchars '_'\");",
+    )?;
+    db.pragma_update(None, "user_version", SCHEMA)?;
+    Ok((!flags_known, !uses_known))
+}
+
+/// Fills a new flags or uses table from its file.
+fn import(db: &Connection, home: &Path, flags: bool, uses: bool) -> rusqlite::Result<()> {
+    if flags {
+        let text = fs::read_to_string(home.join("flags.jsonl")).unwrap_or_default();
+        for v in text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()) {
+            if let (Some(address), Some(at), Some(note)) = (v["address"].as_str(), v["at"].as_i64(), v["note"].as_str()) {
+                put_flag(db, address, at, note)?;
+            }
+        }
+    }
+    if uses {
+        put_uses(db, &fs::read_to_string(home.join("uses.jsonl")).unwrap_or_default())?;
+    }
+    Ok(())
 }
 
 fn put_uses(db: &Connection, text: &str) -> rusqlite::Result<()> {
