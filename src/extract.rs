@@ -101,7 +101,7 @@ Then add a reconcile decision for every other existing memory whose address does
 
 A fact marked remembered is already in the store. Decide it as new, and add its reconcile decisions as for any fact.
 
-Memories whose address starts with builtin/ are never replaced or reconciled. Memories whose address starts with global/ may be replaced, and are never reconciled. A replacement of a memory whose address starts with global/ states the rule in general words, without details that only fit this repository. If two new facts change the same memory, put both into one rewrite: one replace or reconcile decision for that memory. A fact whose only change went into that rewrite is skipped.
+Memories whose address starts with builtin/ are never replaced or reconciled. Memories whose address starts with global/ may be replaced, and are never reconciled. A replacement of a memory whose address starts with global/ states the rule in general words, without details that only fit this repository. If two new facts change the same memory, put both into one rewrite: one replace or reconcile decision for that memory. A fact whose only change went into that rewrite is skipped. Only a fact marked global may change a memory whose address starts with global/: never put a fact without that mark into such a replacement, not even through another fact's rewrite.
 
 A replacement or a rewrite follows the store's rules: identifiers verbatim (paths, symbols, ticket IDs, PR numbers, commands), never a line number, a description of at most 150 characters that states what the memory itself says (for a rewrite, its own subject, not the new fact), a body in plain sentences.
 
@@ -576,6 +576,13 @@ fn extract(sid: &str, e: &Entry, s: &Settings, scanner: &scan::Scanner) -> Resul
         let scope = if d.address.starts_with("global/") { "global" } else { e.identity.as_str() };
         replace(path, scope, kind, &Decision { description, body, ..d.clone() }, &stamp, secs)
     };
+    // A repo fact skipped onto a global memory that this run also replaces may sit inside that rewrite.
+    let folded: HashSet<&str> = decided
+        .iter()
+        .filter(|d| d.action == "skip" && d.address.starts_with("global/") && facts.get(d.fact).is_some_and(|f| !f.global))
+        .filter(|d| decided.iter().any(|r| r.action == "replace" && r.address == d.address))
+        .map(|d| d.address.as_str())
+        .collect();
     let written = facts.iter().zip(&found).enumerate().filter(|(_, (f, _))| f.remembered.is_none());
     for (i, (f, cands)) in written {
         let shown: Vec<Value> = cands
@@ -595,6 +602,11 @@ fn extract(sid: &str, e: &Entry, s: &Settings, scanner: &scan::Scanner) -> Resul
         }
         let listed = |d: &Decision| cands.iter().chain(&given).any(|c| c.address == d.address);
         let action = match decided.iter().find(|d| d.fact == i && d.action != "reconcile") {
+            Some(d) if d.action == "skip" && !f.global && folded.contains(d.address.as_str()) => {
+                line["why"] = json!("mixed scope");
+                line["address"] = json!(new_fact(f, &mut line)?);
+                "new"
+            }
             Some(d) if d.action == "skip" => {
                 line["address"] = json!(d.address);
                 if !listed(d) {
@@ -607,6 +619,8 @@ fn extract(sid: &str, e: &Entry, s: &Settings, scanner: &scan::Scanner) -> Resul
                     Some("not a candidate")
                 } else if d.address.starts_with("global/") && !f.global {
                     Some("not own")
+                } else if folded.contains(d.address.as_str()) {
+                    Some("mixed scope")
                 } else {
                     refused(d, &changed)
                 };
@@ -918,7 +932,11 @@ fn merge_input(
         .enumerate()
         .map(|(i, (f, cands))| {
             let like: Vec<&str> = cands.iter().map(|c| c.address.as_str()).collect();
-            let mark = if f.remembered.is_some() { ", remembered" } else { "" };
+            let mark = match (&f.remembered, f.global) {
+                (Some(_), _) => ", remembered",
+                (None, true) => ", global",
+                (None, false) => "",
+            };
             format!(
                 "Fact {i} [{}{mark}] {}\n{}\n{}\nLooks like: {}",
                 f.kind,
