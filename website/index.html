@@ -71,7 +71,7 @@ claude plugin marketplace add rajnandan1/monot
 claude plugin install monot@monot</code></pre></div>
         <div class="install-panel code" id="hero-claude" role="tabpanel" aria-labelledby="hero-claude-tab" tabindex="0" data-copy-root><div class="code-bar"><span>[ prompt ]</span><button class="copy" type="button" aria-label="copy the install prompt"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre class="wrap-pre"><code>Install Monot, the memory plugin for Claude Code, on this machine. Show me each command before you run it.
 
-1. Run `uname -sm`. Monot supports only macOS on Apple silicon, which prints `Darwin arm64`. If it prints anything else, stop and tell me.
+1. Run `uname -sm`. Monot supports macOS on Apple silicon, which prints `Darwin arm64`, and Linux on x86_64 or arm64, which prints `Linux x86_64` or `Linux aarch64`. If it prints anything else, stop and tell me.
 2. Run the install command: `curl -fsSL https://raw.githubusercontent.com/rajnandan1/monot/main/install.sh | sh`
 3. Check that `~/.local/bin` is on my PATH. If it is not, ask me before you edit any shell profile.
 4. Run `monot version`. It must print a version number.
@@ -80,7 +80,7 @@ claude plugin install monot@monot</code></pre></div>
 7. Tell me to restart Claude Code or start a new session, because the hooks load when a session starts.
 8. Tell me how to check the install: open a session in a git repo, on a branch other than main or master. Send one prompt and wait for the answer. Then run `find ~/.monot/repos -path '*/handoffs/*.md'`. It must list a handoff record for that branch.</code></pre></div>
       </div>
-      <p class="note">macOS on Apple silicon, with Claude Code logged in. <a href="docs/install.html">install guide</a></p>
+      <p class="note">macOS on Apple silicon or Linux, with Claude Code logged in. <a href="docs/install.html">install guide</a></p>
     
     </div>
     </div>
@@ -346,7 +346,7 @@ Opened #48. CI passes except the Windows job, which times out in `cargo test exp
       <h2 class="h2">Three commands install Monot.</h2>
       <p>Run three commands, or paste one prompt into Claude Code.</p>
       <ul class="band-list">
-        <li>You need macOS on Apple silicon. You need no Rust and no API key.</li>
+        <li>You need macOS on Apple silicon, or Linux on x86_64 or arm64. You need no Rust and no API key.</li>
         <li>The binary goes to <code>~/.local/bin</code>, which must be on your <code>PATH</code>.</li>
       </ul>
       <div class="hero-actions"><a class="btn btn-white" href="docs/install.html">read the install guide</a></div>
@@ -366,7 +366,7 @@ claude plugin marketplace add rajnandan1/monot
 claude plugin install monot@monot</code></pre></div>
         <div class="install-panel code" id="band-claude" role="tabpanel" aria-labelledby="band-claude-tab" tabindex="0" data-copy-root><div class="code-bar"><span>[ prompt ]</span><button class="copy" type="button" aria-label="copy the install prompt"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre class="wrap-pre"><code>Install Monot, the memory plugin for Claude Code, on this machine. Show me each command before you run it.
 
-1. Run `uname -sm`. Monot supports only macOS on Apple silicon, which prints `Darwin arm64`. If it prints anything else, stop and tell me.
+1. Run `uname -sm`. Monot supports macOS on Apple silicon, which prints `Darwin arm64`, and Linux on x86_64 or arm64, which prints `Linux x86_64` or `Linux aarch64`. If it prints anything else, stop and tell me.
 2. Run the install command: `curl -fsSL https://raw.githubusercontent.com/rajnandan1/monot/main/install.sh | sh`
 3. Check that `~/.local/bin` is on my PATH. If it is not, ask me before you edit any shell profile.
 4. Run `monot version`. It must print a version number.

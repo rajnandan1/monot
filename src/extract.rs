@@ -221,7 +221,7 @@ pub fn work() -> crate::Result<()> {
     let scanner = OnceCell::new();
     let poll = std::env::var("MONOT_POLL").as_deref() != Ok("0");
     let mut tried = HashMap::new();
-    let exe = std::env::current_exe()?;
+    let exe = crate::exe()?;
     let ours = file_id(&exe);
     loop {
         if file_id(&exe) != ours {

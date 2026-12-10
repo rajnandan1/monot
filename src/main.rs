@@ -664,7 +664,7 @@ fn extract_hook() -> Result<()> {
 
 /// A child in its own process group with null output, started through the binary's own path (ticket 18).
 fn detach(args: &[&str], stdin: Stdio) -> Result<std::process::Child> {
-    Ok(Command::new(std::env::current_exe()?)
+    Ok(Command::new(exe()?)
         .args(args)
         .stdin(stdin)
         .stdout(Stdio::null())
@@ -836,6 +836,13 @@ fn see(s: &mut Value, address: &str) {
         Some(ledger) => ledger.push(json!(address)),
         None => s["ledger"] = json!([address]),
     }
+}
+
+/// This binary's path. Linux names a running binary that an update replaced `<path> (deleted)`; the new one is at `<path>`.
+fn exe() -> std::io::Result<PathBuf> {
+    let path = std::env::current_exe()?;
+    let replaced = path.to_str().and_then(|p| p.strip_suffix(" (deleted)")).map(PathBuf::from);
+    Ok(replaced.unwrap_or(path))
 }
 
 fn home() -> PathBuf {

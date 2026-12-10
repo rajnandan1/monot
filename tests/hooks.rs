@@ -24,7 +24,7 @@ struct World {
 
 impl World {
     fn new(name: &str) -> World {
-        let root = std::env::temp_dir().join(format!("monot-{name}-{}", std::process::id()));
+        let root = scratch().join(format!("monot-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
         let folder = root.join("w");
         fs::create_dir_all(folder.join(".git/refs/heads")).unwrap();
@@ -95,12 +95,8 @@ impl World {
 
     fn run(&self, args: &[&str], input: &str) -> (String, i32) {
         let mut child = self.spawn(args);
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(input.as_bytes())
-            .unwrap();
+        // A skipped session exits without reading stdin, and Linux then fails the write with a broken pipe.
+        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
         let out = child.wait_with_output().unwrap();
         (
             String::from_utf8(out.stdout).unwrap(),
@@ -201,6 +197,18 @@ impl World {
                 .to_string(),
         )
     }
+}
+
+/// Monot drops a path under a `/tmp/` folder as scratch, and Linux keeps its temp folder at /tmp, so there the worlds
+/// live in the user's cache folder.
+fn scratch() -> PathBuf {
+    let tmp = std::env::temp_dir();
+    if !tmp.starts_with("/tmp") {
+        return tmp;
+    }
+    let dir = PathBuf::from(std::env::var_os("HOME").unwrap()).join(".cache/monot-tests");
+    fs::create_dir_all(&dir).unwrap();
+    dir
 }
 
 fn user(text: &str) -> Value {
