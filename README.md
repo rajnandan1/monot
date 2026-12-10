@@ -46,7 +46,7 @@ The first part is the handoff record for the branch. The last line is one recall
 
 ## Install
 
-You need macOS on Apple silicon. Monot is a Claude Code plugin and one small Rust binary, `monot`.
+You need macOS on Apple silicon, or Linux on x86_64 or arm64. Monot is a Claude Code plugin and one small Rust binary, `monot`.
 
 ```sh
 # Download the latest release of the monot binary into ~/.local/bin.

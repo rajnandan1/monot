@@ -10,7 +10,16 @@ use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
 const RELEASES: &str = "https://github.com/rajnandan1/monot/releases";
-const ASSET: &str = "monot-aarch64-apple-darwin";
+/// The release file for this platform. A platform with no release file never updates itself.
+const ASSET: &str = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+    "monot-aarch64-apple-darwin"
+} else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+    "monot-x86_64-unknown-linux-musl"
+} else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+    "monot-aarch64-unknown-linux-musl"
+} else {
+    ""
+};
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const DAY: u64 = 24 * 60 * 60;
 const FAILURES_BEFORE_MESSAGE: u32 = 3;
@@ -22,7 +31,7 @@ pub fn release() -> bool {
 
 /// A release binary with the off switch unset runs the update check.
 pub fn on() -> bool {
-    release() && std::env::var("MONOT_UPDATE").as_deref() != Ok("0")
+    release() && !ASSET.is_empty() && std::env::var("MONOT_UPDATE").as_deref() != Ok("0")
 }
 
 /// The output of `monot version`.
@@ -171,7 +180,7 @@ pub fn job() -> crate::Result<()> {
     let Some(_lock) = lock() else {
         return Ok(());
     };
-    let target = fs::canonicalize(std::env::current_exe()?)?;
+    let target = fs::canonicalize(crate::exe()?)?;
     remove_leftovers(&target);
     let mut state = load();
     let mut on_disk = VERSION.to_string();

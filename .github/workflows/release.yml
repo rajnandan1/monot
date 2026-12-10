@@ -1,22 +1,27 @@
-# A push to main that raises the version in Cargo.toml publishes the release v<version>.
+# A push to main that raises the version in Cargo.toml publishes the release v<version>, with one binary per platform.
+# A pull request runs the same tests and builds, and publishes nothing.
 name: release
 
 on:
   push:
     branches: [main]
+  pull_request:
 
 permissions:
   contents: write
 
 concurrency:
-  group: release
+  group: release-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  release:
-    runs-on: macos-latest
+  check:
+    runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
+    outputs:
+      release: ${{ steps.check.outputs.release }}
+      version: ${{ steps.check.outputs.version }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -27,6 +32,7 @@ jobs:
         run: |
           version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
           echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
           # This address answers for a published release, a pre-release included, and never for a draft.
           if error=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$version" --silent 2>&1); then
             echo "release=exists" >> "$GITHUB_OUTPUT"
@@ -38,42 +44,88 @@ jobs:
           fi
 
       - name: Fail when plugin/ changed without a new version
-        if: steps.check.outputs.release == 'exists'
+        if: github.event_name == 'push' && steps.check.outputs.release == 'exists'
         run: git diff --exit-code "v$VERSION" HEAD -- plugin/
 
+  build:
+    needs: check
+    if: github.event_name == 'pull_request' || needs.check.outputs.release == 'new'
+    strategy:
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-musl
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+    runs-on: ${{ matrix.os }}
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      ASSET: monot-${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # rusqlite builds SQLite from C, so a static musl binary needs musl-gcc.
+      - name: Install the musl C compiler
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
       - name: Test
-        if: steps.check.outputs.release == 'new'
         run: |
           rustup update --no-self-update stable
+          rustup target add ${{ matrix.target }}
           cargo test --locked
 
       - name: Build the release binary
-        if: steps.check.outputs.release == 'new'
         env:
           MONOT_RELEASE: "1"
-        run: cargo build --release --locked
+        run: cargo build --release --locked --target ${{ matrix.target }}
 
       - name: Check that the binary prints the version
-        if: steps.check.outputs.release == 'new'
-        run: test "$(target/release/monot version)" = "$VERSION"
+        run: test "$(target/${{ matrix.target }}/release/monot version)" = "$VERSION"
 
       - name: Write the hash file
-        if: steps.check.outputs.release == 'new'
         run: |
-          cp target/release/monot monot-aarch64-apple-darwin
-          shasum -a 256 monot-aarch64-apple-darwin > monot-aarch64-apple-darwin.sha256
+          cp "target/${{ matrix.target }}/release/monot" "$ASSET"
+          if [ "$RUNNER_OS" = Linux ]; then sha256sum "$ASSET"; else shasum -a 256 "$ASSET"; fi > "$ASSET.sha256"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.ASSET }}
+          path: ${{ env.ASSET }}*
+          if-no-files-found: error
+
+  publish:
+    needs: [check, build]
+    if: github.event_name == 'push' && needs.check.outputs.release == 'new'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: monot-*
+          merge-multiple: true
+          path: dist
 
       - name: Publish
-        if: steps.check.outputs.release == 'new'
         run: |
           latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name 2>/dev/null) || latest=""
           newest=$(printf '%s\n%s\n' "${latest#v}" "$VERSION" | sort -V | tail -n 1)
           [ "$newest" = "$VERSION" ] && mark=true || mark=false
-          gh release create "v$VERSION" --target "$GITHUB_SHA" --latest="$mark" --title "v$VERSION" --notes "" \
-            monot-aarch64-apple-darwin monot-aarch64-apple-darwin.sha256
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest="$mark" \
+            --title "v$VERSION" --notes "" dist/*
 
+  install:
+    needs: [check, publish]
+    strategy:
+      matrix:
+        os: [macos-latest, ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
       - name: Install with the install command
-        if: steps.check.outputs.release == 'new'
         run: |
           curl -fsSL https://raw.githubusercontent.com/rajnandan1/monot/main/install.sh | sh || true
-          test "$("$HOME/.local/bin/monot" version)" = "$VERSION"
+          test "$("$HOME/.local/bin/monot" version)" = "${{ needs.check.outputs.version }}"

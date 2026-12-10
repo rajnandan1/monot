@@ -54,7 +54,7 @@
     <article>
       <p class="eyebrow"># start</p>
       <h1 id="install">Install</h1>
-      <p class="doc-lede">Three commands, or one prompt for Claude Code. Monot needs macOS on Apple silicon.</p>
+      <p class="doc-lede">Three commands, or one prompt for Claude Code. Monot needs macOS on Apple silicon, or Linux on x86_64 or arm64.</p>
 <div class="code" data-copy-root><div class="code-bar"><span>[ sh ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code><span class="c"># download the monot binary into ~/.local/bin</span>
 curl -fsSL https://raw.githubusercontent.com/rajnandan1/monot/main/install.sh | sh
 <span class="c"># add the plugin marketplace, then install the plugin</span>
@@ -65,7 +65,7 @@ claude plugin install monot@monot</code></pre></div>
 <p>Paste this into a Claude Code session. Claude shows each command before it runs it.</p>
 <div class="code" data-copy-root><div class="code-bar"><span>[ text ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code>Install Monot, the memory plugin for Claude Code, on this machine. Show me each command before you run it.
 
-1. Run `uname -sm`. Monot supports only macOS on Apple silicon, which prints `Darwin arm64`. If it prints anything else, stop and tell me.
+1. Run `uname -sm`. Monot supports macOS on Apple silicon, which prints `Darwin arm64`, and Linux on x86_64 or arm64, which prints `Linux x86_64` or `Linux aarch64`. If it prints anything else, stop and tell me.
 2. Run the install command: `curl -fsSL https://raw.githubusercontent.com/rajnandan1/monot/main/install.sh | sh`
 3. Check that `~/.local/bin` is on my PATH. If it is not, ask me before you edit any shell profile.
 4. Run `monot version`. It must print a version number.
