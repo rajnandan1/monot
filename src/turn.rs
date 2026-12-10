@@ -11,6 +11,8 @@ pub struct Turn {
     pub ask: String,
     /// False for a task notification, which is not a prompt.
     pub real: bool,
+    /// The prompt is not the person's own words: its line's `origin` is not the person, or Orca typed it.
+    pub relayed: bool,
     pub events: Vec<Event>,
     /// The `timestamp` of the prompt line in ms since 1970, 0 when it has none.
     pub at: i64,
@@ -76,6 +78,37 @@ static AT_FILE: LazyLock<Regex> =
 
 pub fn is_notification(prompt: &str) -> bool {
     prompt.contains("<task-notification>")
+}
+
+/// The first words of the prompts that Orca types into a session: a coordinator's brief and a hand-over.
+const RELAYED: [&str; 2] = ["Please carry out this task from my Orca coordinator", "Continue work from the prior Orca session"];
+
+fn relayed(prompt: &Value, ask: &str) -> bool {
+    let first = ask.trim_start().lines().next().unwrap_or("");
+    prompt["origin"]["kind"].as_str().is_some_and(|k| k != "human")
+        || RELAYED.iter().any(|p| first.starts_with(p))
+        || first.starts_with("You have ") && first.contains(" orchestration message")
+}
+
+/// A prompt as its parts in order, each with whether it was pasted: Claude Code wraps pasted text in
+/// `<pasted_content id="…">` and `</pasted_content id="…">`. A block with no end runs to the end of the prompt.
+pub fn pasted(ask: &str) -> Vec<(bool, &str)> {
+    let mut out = vec![];
+    let mut rest = ask;
+    while let Some(start) = rest.find("<pasted_content")
+        && let Some(open) = rest[start..].find('>')
+    {
+        out.push((false, &rest[..start]));
+        let body = &rest[start + open + 1..];
+        let Some(close) = body.find("</pasted_content") else {
+            out.push((true, body));
+            return out;
+        };
+        out.push((true, &body[..close]));
+        rest = body[close..].find('>').map_or("", |i| &body[close + i + 1..]);
+    }
+    out.push((false, rest));
+    out
 }
 
 pub fn tickets(text: &str) -> Vec<String> {
@@ -253,6 +286,7 @@ impl Turn {
         let text = |v: &Value| v.as_str().unwrap_or("").to_string();
         let mut turn = Turn {
             real: !is_notification(&ask),
+            relayed: relayed(prompt, &ask),
             ask,
             events: vec![],
             at: prompt["timestamp"].as_str().and_then(ms_of).unwrap_or(0),
@@ -606,6 +640,21 @@ mod tests {
             .map(|l| l.to_string() + "\n")
             .collect::<String>()
             .into_bytes()
+    }
+
+    #[test]
+    fn pasted_blocks_and_relayed_prompts() {
+        let ask = "Read this:\n<pasted_content id=\"a1b2\">\nline one\n</pasted_content id=\"a1b2\">\nthen <pasted_content>two</pasted_content> end";
+        assert_eq!(pasted(ask), [(false, "Read this:\n"), (true, "\nline one\n"), (false, "\nthen "), (true, "two"), (false, " end")]);
+        assert_eq!(pasted("a <pasted_content id=\"x\">cut"), [(false, "a "), (true, "cut")]);
+        assert_eq!(pasted("plain"), [(false, "plain")]);
+        let origin = |kind: &str| json!({"type": "user", "origin": {"kind": kind}});
+        assert!(!relayed(&origin("human"), "Give times in IST"));
+        assert!(!relayed(&json!({"type": "user"}), "You have two options"));
+        assert!(relayed(&origin("peer"), "Give times in IST"));
+        assert!(relayed(&json!({}), "You have 1 orchestration message. Run `orca orchestration check`."));
+        assert!(relayed(&json!({}), "Please carry out this task from my Orca coordinator by following the brief I pasted below."));
+        assert!(relayed(&json!({}), "Continue work from the prior Orca session using the context below."));
     }
 
     #[test]

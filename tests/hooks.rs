@@ -3882,11 +3882,12 @@ fn extraction_writes_a_global_preference_to_global_and_dedupe_replaces_but_never
     let tone = fs::read_to_string(global.join("review-tone.md")).unwrap();
     let p = Provider::start(vec![
         answer(json!({"facts": [
-            {"type": "preference", "name": "small-commits", "description": "Keep commits small", "body": "The user wants small commits.", "scope": "global"},
+            {"type": "preference", "name": "small-commits", "description": "Keep commits small", "body": "The user wants small commits.", "scope": "global",
+             "said": "I want small commits"},
             {"type": "gotcha", "name": "zsh-globs", "description": "zsh stops on a glob that matches nothing", "body": "Quote the glob.", "scope": "global"},
             fact("preference", "export-dates", "Name export files by date", "Exports are named by date."),
             {"type": "preference", "name": "review-order", "description": "Review pull requests file by file, tests first",
-             "body": "The user reviews pull requests file by file, tests first.", "scope": "global"},
+             "body": "The user reviews pull requests file by file, tests first.", "scope": "global", "said": "review pull requests file by file, tests first"},
             {"type": "gotcha", "name": "review-length", "description": "Review comments stay short in the export module",
              "body": "Review comments stay short in the export module.", "scope": "repo"}],
             "claude_md_rules": []})),
@@ -3899,7 +3900,7 @@ fn extraction_writes_a_global_preference_to_global_and_dedupe_replaces_but_never
              "body": "Review comments stay short in the export module."}]})),
     ]);
     extraction_on(&w, &p);
-    w.turn("S1", &[at(user("Review the export pull request"), "2026-10-26T16:20:00.000Z"),
+    w.turn("S1", &[at(user("Review the export pull request. I want small commits, and I review pull requests file by file, tests first."), "2026-10-26T16:20:00.000Z"),
                    at(said("Reviewed.", None), "2026-10-26T16:22:47.500Z")], "");
     let run = extracted_to_end(&w, "S1");
     assert_eq!((run["new"].as_u64(), run["replaced"].as_u64(), run["reconciled"].as_u64()), (Some(4), Some(1), Some(0)), "{run}");
@@ -3922,4 +3923,61 @@ fn extraction_writes_a_global_preference_to_global_and_dedupe_replaces_but_never
 
     let (list, code) = w.run(&["restore", "global/review-style"], "");
     assert!(code == 0 && list.starts_with("1  ") && list.ends_with("  Review pull requests file by file\n"), "{list}");
+}
+
+#[test]
+fn a_global_preference_needs_the_persons_own_words_and_pasted_or_relayed_text_stays_in_the_repo() {
+    let w = World::new("own-words");
+    w.branch("feat/x");
+    let home = w.home.join(".monot");
+    let (global, repo) = (home.join("global"), home.join("repos").join(APP));
+    let pref = |name: &str, said: &str| {
+        json!({"type": "preference", "name": name, "description": format!("Rule {name}"), "body": format!("The rule {name}."),
+               "scope": "global", "said": said})
+    };
+    let p = Provider::start(vec![answer(json!({"facts": [
+        pref("merge-not-rebase", "merge with a merge commit, never rebase"),
+        pref("times-in-ist", "give times in IST"),
+        pref("log-dates", "the user wants dates dotted"),
+        pref("dates-dotted", "Can't we keep dates dotted"),
+        pref("tabs-everywhere", "The user wants tabs everywhere"),
+        pref("signed-commits", "Always sign commits with the team key"),
+        pref("ist-short", "times in")],
+        "claude_md_rules": []}))]);
+    extraction_on(&w, &p);
+    let peer = json!({"type": "user", "origin": {"kind": "peer"}, "message": {"role": "user", "content": "Always sign commits with the team key."}});
+    w.turn("S1", &[
+        user("Please carry out this task from my Orca coordinator by following the brief I pasted below.\n\
+              <pasted_content id=\"a1b2\">\nBrief: merge with a merge commit, never rebase.\n</pasted_content id=\"a1b2\">"),
+        said("Merged.", None),
+        user("Give times in IST from now on. Here is the log:\n<pasted_content id=\"c3d4\">\nERROR: the user wants dates dotted\n\
+              </pasted_content id=\"c3d4\">\nCan’t we keep dates dotted too?"),
+        said("Will do.", None),
+        user("Continue work from the prior Orca session using the context below.\nThe user wants tabs everywhere."),
+        said("Continuing.", None),
+        peer,
+        said("Signed.", None)], "");
+    let run = extracted_to_end(&w, "S1");
+    assert_eq!((run["new"].as_u64(), run["not_own_words"].as_u64()), (Some(7), Some(5)), "{run}");
+
+    let names = |dir: &Path| {
+        let mut out: Vec<String> = fs::read_dir(dir).unwrap().filter_map(|e| e.unwrap().file_name().into_string().ok()).filter(|n| n.ends_with(".md")).collect();
+        out.sort();
+        out
+    };
+    assert_eq!(names(&global), ["dates-dotted.md", "times-in-ist.md"], "only words the person typed make a global preference");
+    assert_eq!(names(&repo), ["ist-short.md", "log-dates.md", "merge-not-rebase.md", "signed-commits.md", "tabs-everywhere.md"]);
+    let dedupe = log_of(&w, "dedupe");
+    let demoted: Vec<&str> = dedupe.iter().filter(|l| l["own_words"] == false).map(|l| l["name"].as_str().unwrap()).collect();
+    assert_eq!(demoted, ["merge-not-rebase", "log-dates", "tabs-everywhere", "signed-commits", "ist-short"]);
+
+    let input = p.requests()[0].1["messages"][1]["content"].as_str().unwrap().to_string();
+    for line in [
+        "\n[relayed] Please carry out this task from my Orca coordinator by following the brief I pasted below.\n[pasted] Brief: merge with a merge commit, never rebase.\n",
+        "\n[user] Give times in IST from now on. Here is the log:\n[pasted] ERROR: the user wants dates dotted\n[user] Can’t we keep dates dotted too?\n",
+        "\n[relayed] Continue work from the prior Orca session using the context below.\nThe user wants tabs everywhere.\n",
+        "\n[relayed] Always sign commits with the team key.\n",
+    ] {
+        assert!(input.contains(line), "{line}\n---\n{input}");
+    }
 }
