@@ -4024,3 +4024,34 @@ fn a_repo_fact_skipped_onto_a_global_memory_keeps_that_memory_from_being_rewritt
     let input = p.requests()[1].1["messages"][1]["content"].as_str().unwrap().to_string();
     assert!(input.contains("\n\nFact 0 [preference, global] review-order\n") && input.contains("\n\nFact 1 [preference] review-summary\n"), "{input}");
 }
+
+#[test]
+fn the_habit_list_and_the_hot_cache_both_arrive_when_the_two_session_start_hooks_open_the_index_at_once() {
+    let w = World::new("index-race");
+    let home = w.home.join(".monot");
+    let repo = home.join("repos").join(APP);
+    w.memory(&home.join("global"), "small-commits", "preference", OLD, "Keep commits small", "The user wants small commits.");
+    w.memory(&repo, "queue-drains-nightly", "decision", OLD, "The export queue drains nightly", "The export queue drains nightly at 02:00.");
+    uses(&w, &[(&format!("{APP}/queue-drains-nightly"), 9, 5, 4, Some("2026-11-20"))]);
+    fs::write(home.join("extract.toml"), "provider = \"claude-code\"\nhot = true\n").unwrap();
+    let input = |sid: String| json!({"session_id": sid, "cwd": w.folder, "source": "startup"}).to_string();
+    let mut lost = vec![];
+    for round in 0..30 {
+        for i in 0..40 {
+            let text = format!("Round {round} note {i} keeps the runner warm.");
+            w.memory(&repo, &format!("note-{i}"), "project", OLD, &text, &text);
+        }
+        let mut habits = w.spawn(&["habits"]);
+        let mut handoff = w.spawn(&["handoff"]);
+        habits.stdin.take().unwrap().write_all(input(format!("H{round}")).as_bytes()).unwrap();
+        handoff.stdin.take().unwrap().write_all(input(format!("S{round}")).as_bytes()).unwrap();
+        let out = |c: Child| String::from_utf8(c.wait_with_output().unwrap().stdout).unwrap();
+        if !out(habits).contains("global/small-commits") {
+            lost.push(format!("round {round}: the habit list"));
+        }
+        if !out(handoff).contains("queue-drains-nightly") {
+            lost.push(format!("round {round}: the hot cache"));
+        }
+    }
+    assert!(lost.is_empty(), "{lost:?}\n{:?}", log_of(&w, "error"));
+}

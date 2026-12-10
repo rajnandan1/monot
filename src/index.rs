@@ -1,6 +1,6 @@
 use crate::{git, record, turn};
 use regex::Regex;
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, Transaction, TransactionBehavior, params};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -252,22 +252,27 @@ impl Index {
     pub fn open(home: &Path) -> rusqlite::Result<Index> {
         let _ = fs::create_dir_all(home);
         let conn = Connection::open(home.join("index.db"))?;
-        conn.busy_timeout(std::time::Duration::from_millis(200))?;
-        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        // Under the 5 s hook timeout, so a hook that cannot get the lock still exits and logs why.
+        conn.busy_timeout(std::time::Duration::from_secs(2))?;
+        let wal = || conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
+        // SQLite fails one of two processes that switch a new index to WAL at once, without the busy wait.
+        wal().or_else(|_| wal())?;
+        let mut ix = Index { conn };
+        let tx = ix.write()?;
+        let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version != SCHEMA {
-            conn.execute_batch("DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS ft;")?;
+            tx.execute_batch("DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS ft;")?;
         }
         let known = |table: &str| -> rusqlite::Result<bool> {
-            conn.query_row(
+            tx.query_row(
                 "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1)",
                 [table],
                 |r| r.get(0),
             )
         };
         let (flags_known, uses_known) = (known("flags")?, known("uses")?);
-        conn.execute_batch(
-            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;
-             CREATE TABLE IF NOT EXISTS files (id INTEGER PRIMARY KEY, path TEXT UNIQUE, dir TEXT, mtime INTEGER,
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS files (id INTEGER PRIMARY KEY, path TEXT UNIQUE, dir TEXT, mtime INTEGER,
                  size INTEGER, address TEXT, kind TEXT, date TEXT, source TEXT, updated TEXT, expires TEXT, hash TEXT);
              CREATE INDEX IF NOT EXISTS files_dir ON files(dir);
              CREATE TABLE IF NOT EXISTS flags (address TEXT PRIMARY KEY, at INTEGER, note TEXT);
@@ -276,46 +281,43 @@ impl Index {
              CREATE VIRTUAL TABLE IF NOT EXISTS ft USING fts5(name, description, body, idents,
                  tokenize = \"unicode61 remove_diacritics 0 tokenchars '_'\");",
         )?;
-        conn.pragma_update(None, "user_version", SCHEMA)?;
-        let mut ix = Index { conn };
+        tx.pragma_update(None, "user_version", SCHEMA)?;
         if !flags_known {
             let text = fs::read_to_string(home.join("flags.jsonl")).unwrap_or_default();
             for v in text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()) {
                 if let (Some(address), Some(at), Some(note)) = (v["address"].as_str(), v["at"].as_i64(), v["note"].as_str()) {
-                    ix.flag(address, at, note)?;
+                    put_flag(&tx, address, at, note)?;
                 }
             }
         }
         if !uses_known {
-            ix.set_uses(&fs::read_to_string(home.join("uses.jsonl")).unwrap_or_default())?;
+            put_uses(&tx, &fs::read_to_string(home.join("uses.jsonl")).unwrap_or_default())?;
         }
+        tx.commit()?;
         Ok(ix)
     }
 
     /// Replaces the uses table with the lines of a uses file, so recall and the hot cache read no file.
     pub fn set_uses(&mut self, text: &str) -> rusqlite::Result<()> {
-        let tx = self.conn.transaction()?;
-        tx.execute("DELETE FROM uses", [])?;
-        for v in text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()) {
-            let Some(address) = v["address"].as_str() else { continue };
-            tx.execute(
-                "INSERT OR REPLACE INTO uses (address, delivered, used, sessions_used, last_used) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![address, v["delivered"].as_i64(), v["used"].as_i64(), v["sessions_used"].as_i64(), v["last_used"].as_str()],
-            )?;
-        }
+        let tx = self.write()?;
+        put_uses(&tx, text)?;
         tx.commit()
+    }
+
+    /// A transaction that holds the write lock from its start. In WAL mode, a read transaction that turns into a write
+    /// after another process committed fails with `database is locked` at once, without the busy timeout's wait.
+    fn write(&mut self) -> rusqlite::Result<Transaction<'_>> {
+        self.conn.transaction_with_behavior(TransactionBehavior::Immediate)
     }
 
     /// Records a flag where recall's query sees it; `flags.jsonl` keeps it for a rebuilt index.
     pub fn flag(&self, address: &str, at: i64, note: &str) -> rusqlite::Result<()> {
-        self.conn
-            .execute("INSERT OR REPLACE INTO flags (address, at, note) VALUES (?1, ?2, ?3)", params![address, at, note])
-            .map(drop)
+        put_flag(&self.conn, address, at, note)
     }
 
     /// Ticket 10: the index is a cache. Reindex files whose mtime or size changed, drop rows for files that are gone.
     pub fn sync(&mut self, scopes: &[Scope]) -> rusqlite::Result<()> {
-        let tx = self.conn.transaction()?;
+        let tx = self.write()?;
         for scope in scopes {
             let dir = scope.dir.to_string_lossy().into_owned();
             let mut known: HashMap<String, (i64, i64, i64)> = tx
@@ -485,6 +487,23 @@ impl Index {
         let root = (terms.len() as f64).sqrt();
         Ok((size, sums.into_iter().map(|s| s / root).collect()))
     }
+}
+
+fn put_uses(db: &Connection, text: &str) -> rusqlite::Result<()> {
+    db.execute("DELETE FROM uses", [])?;
+    for v in text.lines().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()) {
+        let Some(address) = v["address"].as_str() else { continue };
+        db.execute(
+            "INSERT OR REPLACE INTO uses (address, delivered, used, sessions_used, last_used) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![address, v["delivered"].as_i64(), v["used"].as_i64(), v["sessions_used"].as_i64(), v["last_used"].as_str()],
+        )?;
+    }
+    Ok(())
+}
+
+fn put_flag(db: &Connection, address: &str, at: i64, note: &str) -> rusqlite::Result<()> {
+    db.execute("INSERT OR REPLACE INTO flags (address, at, note) VALUES (?1, ?2, ?3)", params![address, at, note])
+        .map(drop)
 }
 
 /// The folder of the `i`th scope for the queries' `f.dir IN (...)`, empty past the last scope.
