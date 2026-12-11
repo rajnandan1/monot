@@ -57,42 +57,7 @@
       <p class="doc-lede"><code>monot dashboard</code> is a live screen of how often memory reaches Claude and what Monot is doing. Run it in your own terminal (the window where you type shell commands), not through a Claude Code tool.</p>
 <h2 id="overview-tab">Overview tab</h2>
 <p>The first screen: the last 24 hours, with the health checks.</p>
-<div class="code screen"><div class="code-bar"><span>[ monot dashboard, 120x36, made-up data ]</span></div><pre tabindex="0" aria-label="the Overview tab of monot dashboard"><code> ◆ monot 0.21.0   Overview │ Live feed │ Trends                                   all repos · newest log line 2 min ago
-╭ memory reached Claude · last 24 h ───────────────────────────────────────────────────────────────────────────────────╮
-│       ⠄⠄⠅⠅⣿⣿⣶⣦⣄                                      64 of 128 prompts got a memory                                  │
-│     ⠄⠅⠅⠅⠅⠅⣿⣿⣿⣿⣿⣷⣄                                                                                                    │
-│    ⠅⠅⠅⠅⠁⠁  ⠈⠙⢿⣿⣿⣿⡆   ██▀▀▀▀  ██▀▀██  ▀▀  ██          ███████████████████████████████                                 │
-│   ⠅⠅⠅⠅⠁      ⠈⣿⣿⣿⣿   ▀▀▀▀██  ██  ██    ██            ⣿ by recall 36                                                  │
-│   ⠅⠅⠅⠅        ⠿⠿⠿⠿   ▀▀▀▀▀▀  ▀▀▀▀▀▀  ██  ▄▄          ⠭ by pick only 15                                               │
-│    ⠅⠅⠅⠅⠄    ⡠⠬⠭⠭⠭⠅                                   ⡇ handoff record 13                                             │
-│    ⠁⠅⠅⠅⠅⠅⠅⡇⡇⡇⡏⡭⠭⠉                                    ⠅ no memory 64                                                  │
-│      ⠁⠁⠅⠅⠅⡇⡇⠇⠇⠋                                        pushes 2                                                      │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-╭ prompts per hour · 24 h ───────────────────────────── ● all ● reached ╮╭ hook time · 24 h · log ──────── ● p50 ● p95 ╮
-│                                                         █             ││2000 ms│                              ⡀      │
-│            ▂  ▂                                         █        ▆    ││       │                             ⢠⢣      │
-│   ▁        █  █                                      ▅  █  ▁  ▁  █    ││       │                             ⡜⠸⡀     │
-│   █        █  █                                      █  █  █  █  █  ▄ ││       │ ⣀   ⢀⡠⢄⣀                   ⢠⠃ ⢇  ⣀⡄ │
-│▃  █  █  █  █▃ █                                   █  █▃ ██ █  █  █▃ █ ││       │⠒⠒⢄⢀⡠⠒⠉⠒⠤⠤⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⠤⠤⠤⣀⣀⣀⢀⠔⠊⠱⡀⢀⡠⠔⢢⡄│
-│█  █▂ █▂ █  ██ █▆          ▆                       █▆ ██ ██ █▂ █▂ ██ █▂││       │   ⠁                 ⠉⠉⠉⠉⠉⠉⠁   ⠈⠁   ⠑│
-│█▅ ██ ██ █▅ ██ ██    ▅     █▁                      ██ ██ ██ ██ ██ ██ ██││10 ms  │                                     │
-│██ ██ ██ ██ ██ ██    █▄    ██                      ██ ██ ██ ██ ██ ██ ██││       └─────────────────────────────────────│
-│   16    18    20    22    00    02    04    06    08    10    12    14││   15:00                03:00             now│
-╰────────────────────────────────────────────────────────────── peak 14 ╯╰─────────────────────────────────────────────╯
-╭ most used memories · 7 days ──────────────────────────────────────────╮╭ health ─────────────────────────────────────╮
-│ deploy-steps  34 ████████████████████████████████████████████████████ ││ ● errors     warning                        │
-│ fix-login     13 ███████████████████                                  ││   1 in 24 h · newest habits 22 min ago:     │
-│ test-db-port  10 ███████████████                                      ││   database is locked                        │
-│ use-pnpm       7 ██████████                                           ││ ● extraction fine                           │
-│ add-cart-api   2 ███                                                  ││   0 due · 0 failed in 24 h, 3 in all        │
-│                                                                       ││ ● updates    fine                           │
-│                                                                       ││   binary 0.21.0                             │
-│                                                                       ││                                             │
-│                                                                       ││                                             │
-│                                                                       ││                                             │
-│                                                                       ││                                             │
-╰───────────────────────────────────────────────────────────────────────╯╰─────────────────────────────────────────────╯
- q quit  tab next  r this repo  1 2 3 jump</code></pre></div>
+<a href="../assets/dashboard-overview.png"><img class="shot" src="../assets/dashboard-overview.png" width="1976" height="1208" alt="The Overview tab with made-up data: 64 of 128 prompts got a memory (50%), as a pie and by kind, above charts of prompts per hour and hook time, the most used memories and the health checks."></a>
 <p>It shows the share of prompts that got a memory, prompts per hour, hook time (how long <a href="recall.html">recall</a> took: half finished within p50, 95% within p95), the most used memories of the last 7 days and the health checks.</p>
 <h2 id="got-a-memory">Which prompts got a memory</h2>
 <p>Each prompt counts once:</p>
@@ -101,9 +66,11 @@
 <h2 id="live-feed-tab">Live feed tab</h2>
 <p>One line for each prompt that got a memory, naming what reached Claude by recall, as a handoff record or as a pick. Other lines show other things Monot did, such as an <a href="configuration.html#extraction">extraction</a> (turning a finished session into facts) or an error. Prompts with no memory fold into one line:</p>
 <div class="code"><pre><code>· 3 prompts, no memory needed</code></pre></div>
+<a href="../assets/dashboard-feed.png"><img class="shot" src="../assets/dashboard-feed.png" width="1976" height="1208" alt="The Live feed tab with made-up data: a chart of prompts per minute above one line for each event, such as a memory by recall, pick or handoff record, an extraction or an error."></a>
 <h2 id="trends-tab">Trends tab</h2>
 <p>The last 30 days:</p>
 <ul><li>Share of prompts that got a memory, per day.</li><li>Useful rate: of the injected memories that Monot judged, the share that Claude's answer used.</li><li>How many memories there are.</li><li>Facts that extraction took from sessions, per day: new, replaced, reconciled (an old memory rewritten) or skipped.</li></ul>
+<a href="../assets/dashboard-trends.png"><img class="shot" src="../assets/dashboard-trends.png" width="1976" height="1208" alt="The Trends tab with made-up data: 30 days of the share of prompts that got a memory, useful rate, memory count and facts extracted per day."></a>
 <h2 id="keys">Keys</h2>
 <div class="table"><table><thead><tr><th>Key</th><th>What it does</th></tr></thead><tbody><tr><td><code>Tab</code>, <code>1</code> <code>2</code> <code>3</code></td><td>Goes to the next tab, or to that tab.</td></tr><tr><td><code>r</code></td><td>Switches between this repo and all repos. Trends always shows all repos.</td></tr><tr><td><code>e</code></td><td>Live feed: shows or folds the prompts with no memory.</td></tr><tr><td><code>/</code></td><td>Live feed: filters the lines.</td></tr><tr><td><code>Space</code></td><td>Live feed: pauses or resumes.</td></tr><tr><td><code>↑</code> <code>↓</code>, <code>End</code></td><td>Live feed: scrolls, and goes back to following new lines.</td></tr><tr><td><code>q</code></td><td>Quits.</td></tr></tbody></table></div>
 <h2 id="health-checks">Health checks</h2>
