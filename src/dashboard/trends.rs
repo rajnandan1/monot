@@ -1,20 +1,44 @@
 use super::ui::{
-    BORDER, CYAN, DIM, GREEN, SLATE, TEAL, VIOLET, axis, bold, ends, fg, keyed, line_set, nice_max,
-    panel, span,
+    BORDER, CYAN, DIM, GREEN, SLATE, TEAL, TEXT, VIOLET, axis, bold, ends, fg, keyed, line_set,
+    nice_max, panel, span,
 };
 use super::{Dash, TREND_DAYS};
 use crate::record;
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
-use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::Color;
-use ratatui::text::Line;
+use ratatui::layout::{Constraint, Flex, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::calendar::{CalendarEventStore, Monthly};
 use ratatui::widgets::{Axis, Chart, GraphType, Paragraph, Wrap};
 use serde_json::Value;
+use time::Date;
 
 const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
+
+/// The smallest Trends area, in columns and rows, that has the calendar.
+const CALENDAR_FLOOR: (u16, u16) = (100, 30);
+
+/// Name, text colour and background of each share level of the calendar.
+const LEVELS: [(&str, Color, Color); 4] = [
+    ("<25", TEXT, Color::Rgb(19, 63, 66)),
+    ("25-49", TEXT, Color::Rgb(15, 105, 98)),
+    ("50-74", Color::Rgb(15, 17, 23), Color::Rgb(20, 170, 153)),
+    ("75%+", Color::Rgb(15, 17, 23), Color::Rgb(94, 234, 212)),
+];
+
+/// The level, 1 to 4, of a day's share of prompts that got a memory.
+pub(super) fn level((prompts, reached): (u64, u64)) -> Option<usize> {
+    let percent = (reached * 100).checked_div(prompts)?;
+    Some((percent / 25).min(3) as usize + 1)
+}
+
+/// The date of a day number, which counts days since 1970-01-01.
+pub(super) fn date(day: i64) -> Date {
+    Date::from_julian_day(day as i32 + 2_440_588).unwrap_or(Date::MIN)
+}
 
 /// A day number as `11 Nov`.
 fn day_name(day: i64) -> String {
@@ -96,7 +120,12 @@ impl Dash {
             Constraint::Fill(11),
         ])
         .areas(area);
-        self.reached_chart(frame, top, first);
+        let chart = if area.width >= CALENDAR_FLOOR.0 && area.height >= CALENDAR_FLOOR.1 {
+            self.calendar(frame, top, first)
+        } else {
+            top
+        };
+        self.reached_chart(frame, chart, first);
 
         let path = self.home.join("stats/daily.jsonl");
         let message = match &self.daily.error {
@@ -141,12 +170,16 @@ impl Dash {
     fn reached_chart(&self, frame: &mut Frame, area: Rect, first: i64) {
         let days = self.reach_days(first);
         let (prompts, reached) = days.iter().fold((0, 0), |(p, r), d| (p + d.0, r + d.1));
-        let title = match (reached * 100).checked_div(prompts) {
-            Some(percent) => format!(
-                "prompts that got a memory · {TREND_DAYS} days · {reached} of {prompts} · {percent}%"
-            ),
-            None => format!("prompts that got a memory · {TREND_DAYS} days · no prompts"),
+        let share = match (reached * 100).checked_div(prompts) {
+            Some(percent) => format!("{reached} of {prompts} · {percent}%"),
+            None => "no prompts".into(),
         };
+        let mut title = format!("prompts that got a memory · {TREND_DAYS} days · {share}");
+        // Beside the calendar the percent must not be what gets cut off.
+        let beside = area.width < frame.area().width;
+        if beside && title.chars().count() + 4 > usize::from(area.width) {
+            title = format!("prompts that got a memory · {share}");
+        }
         let runs = percent_runs(&days);
         let chart = Chart::new(runs.iter().map(|r| line_set(r, TEAL)).collect())
             .block(panel(&title))
@@ -157,6 +190,62 @@ impl Dash {
                 vec!["0".into(), "50".into(), "100%".into()],
             ));
         frame.render_widget(chart, area);
+    }
+
+    fn swatch(&self, level: usize) -> Style {
+        let (_, text, back) = LEVELS[level - 1];
+        let style = fg(text).bg(back);
+        if level == LEVELS.len() && !self.color {
+            style.add_modifier(Modifier::BOLD)
+        } else {
+            style
+        }
+    }
+
+    /// Draws last month and this month at the right of `area`, and returns the rest of it.
+    fn calendar(&self, frame: &mut Frame, area: Rect, first: i64) -> Rect {
+        let mut styles = CalendarEventStore::default();
+        for (i, day) in self.reach_days(first).into_iter().enumerate() {
+            if let Some(level) = level(day) {
+                styles.add(date(first + i as i64), self.swatch(level));
+            }
+        }
+        let today = date(self.today);
+        let style = styles.0.get(&today).copied().unwrap_or_default();
+        styles.add(
+            today,
+            style.add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+        );
+
+        let start = today.replace_day(1).unwrap_or(today);
+        let months = [start.previous_day().unwrap_or(start), today].map(|month| {
+            Monthly::new(month, &styles)
+                .default_style(fg(DIM))
+                .show_month_header(bold(TEXT))
+                .show_weekdays_header(fg(DIM))
+        });
+        let widths = months.each_ref().map(|m| Constraint::Length(m.width()));
+        let height = months.iter().map(Monthly::height).max().unwrap_or(0);
+        // The two months, one column between and after them, and the borders.
+        let width = months.iter().map(Monthly::width).sum::<u16>() + 4;
+        let [rest, side] =
+            Layout::horizontal([Constraint::Fill(1), Constraint::Length(width)]).areas(area);
+
+        let mut legend = vec![Span::raw(" ")];
+        for (i, (name, ..)) in LEVELS.iter().enumerate() {
+            legend.push(Span::styled(format!(" {name} "), self.swatch(i + 1)));
+        }
+        legend.push(Span::raw(" "));
+        let block = panel("share by day").title_bottom(Line::from(legend).centered());
+        let [inner] = Layout::vertical([Constraint::Length(height)])
+            .flex(Flex::Center)
+            .areas(block.inner(side));
+        frame.render_widget(block, side);
+        let areas: [Rect; 2] = Layout::horizontal(widths).spacing(1).areas(inner);
+        for (month, area) in months.iter().zip(areas) {
+            frame.render_widget(month, area);
+        }
+        rest
     }
 
     fn useful_rate(&self, frame: &mut Frame, area: Rect, first: i64, rows: &[(i64, &Value)]) {
