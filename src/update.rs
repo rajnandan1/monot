@@ -203,13 +203,18 @@ pub fn job() -> crate::Result<()> {
     if let Some(session) = session_plugin()
         && plugin_due(&session, &state.plugin, &on_disk)
     {
-        match plugin_step() {
-            Ok(()) => {
+        match plugin_step(&on_disk) {
+            PluginAttempt::Updated => {
                 state.plugin = on_disk.clone();
                 save(&state)?;
                 log("plugin", "updated", &session, &on_disk, "");
             }
-            Err(why) => log("plugin", "failed", &session, &on_disk, &why),
+            PluginAttempt::Current(why) => {
+                state.plugin = on_disk.clone();
+                save(&state)?;
+                log("plugin", "current", &session, &on_disk, &why);
+            }
+            PluginAttempt::Failed(why) => log("plugin", "failed", &session, &on_disk, &why),
         }
     }
     Ok(())
@@ -240,31 +245,51 @@ fn plugin_due(session: &str, done: &str, on_disk: &str) -> bool {
     parse(session).is_some_and(|s| Some(s) < disk) && parse(done) < disk
 }
 
-/// Only "updated" proves an update: two updates that collide, or one within 30 s of a refresh, report "up_to_date"
-/// and leave the plugin old.
-fn plugin_step() -> Result<(), String> {
-    let (status, out) = run_for(
+/// Runs `claude plugin update` and judges its reply with `plugin_outcome`.
+fn plugin_step(on_disk: &str) -> PluginAttempt {
+    let (status, out) = match run_for(
         Command::new("claude").args(["plugin", "update", "monot@monot", "--json"]),
         None,
         Duration::from_secs(60),
-    )?;
-    let ok = status.success();
+    ) {
+        Ok(run) => run,
+        Err(why) => return PluginAttempt::Failed(why.into()),
+    };
     let reply = out
         .lines()
         .rev()
         .find_map(|l| serde_json::from_str::<Value>(l).ok())
         .unwrap_or_default();
-    if ok
-        && reply["updateOutcome"] == "updated"
-        && reply["refreshFailed"] != true
-        && reply["failureCode"].is_null()
-    {
-        Ok(())
-    } else {
-        Err(format!(
-            "claude plugin update (exit ok: {ok}): {}",
-            out.trim()
-        ))
+    match plugin_outcome(status.success(), &reply, on_disk) {
+        PluginAttempt::Failed(why) => {
+            PluginAttempt::Failed(format!("claude plugin update ({why}): {}", out.trim()))
+        }
+        done => done,
+    }
+}
+
+/// What one `claude plugin update` reply proves about the session's plugin.
+#[derive(Debug, PartialEq)]
+enum PluginAttempt {
+    Updated,
+    Current(String),
+    Failed(String),
+}
+
+/// Only "updated" proves an update. "up_to_date" proves the plugin current only at or above on_disk: two updates that
+/// collide, or one within 30 s of a refresh, report "up_to_date" and leave the plugin old.
+fn plugin_outcome(exit_ok: bool, reply: &Value, on_disk: &str) -> PluginAttempt {
+    let outcome = reply["updateOutcome"].as_str().unwrap_or("missing");
+    let seen = reply["newVersion"].as_str().unwrap_or("missing");
+    let clean = exit_ok && reply["refreshFailed"] != true && reply["failureCode"].is_null();
+    match (outcome, parse(seen), parse(on_disk)) {
+        ("updated", _, _) if clean => PluginAttempt::Updated,
+        ("up_to_date", Some(s), Some(disk)) if clean && s >= disk => {
+            PluginAttempt::Current(reply["message"].as_str().unwrap_or_default().to_string())
+        }
+        _ => PluginAttempt::Failed(format!(
+            "exit ok: {exit_ok}, updateOutcome: {outcome}, newVersion: {seen}"
+        )),
     }
 }
 
@@ -692,6 +717,53 @@ mod tests {
             String::from(gone.unwrap_err()),
             "cannot start \"monot-no-such-program\": No such file or directory (os error 2)"
         );
+    }
+
+    #[test]
+    fn a_plugin_reply_proves_an_update_only_when_it_shows_the_plugin_current() {
+        let reply = |outcome: &str, new: Option<&str>| {
+            let mut value = json!({
+                "command": "update",
+                "outcome": "ok",
+                "plugin": "monot@monot",
+                "pluginId": "monot@monot",
+                "scope": "user",
+                "message": "monot is already at the latest version (0.19.1).",
+                "updateOutcome": outcome,
+                "oldVersion": "0.19.1",
+            });
+            if let Some(new) = new {
+                value["newVersion"] = json!(new);
+            }
+            value
+        };
+        let current =
+            PluginAttempt::Current("monot is already at the latest version (0.19.1).".into());
+
+        assert_eq!(
+            plugin_outcome(true, &reply("updated", Some("0.20.0")), "0.19.1"),
+            PluginAttempt::Updated
+        );
+        assert_eq!(
+            plugin_outcome(true, &reply("up_to_date", Some("0.19.1")), "0.19.1"),
+            current
+        );
+        assert_eq!(
+            plugin_outcome(true, &reply("up_to_date", Some("0.20.0")), "0.19.1"),
+            current
+        );
+        assert!(matches!(
+            plugin_outcome(true, &reply("up_to_date", Some("0.18.0")), "0.19.1"),
+            PluginAttempt::Failed(_)
+        ));
+        assert!(matches!(
+            plugin_outcome(true, &reply("up_to_date", None), "0.19.1"),
+            PluginAttempt::Failed(_)
+        ));
+        assert!(matches!(
+            plugin_outcome(false, &reply("updated", Some("0.20.0")), "0.19.1"),
+            PluginAttempt::Failed(_)
+        ));
     }
 
     #[test]
