@@ -365,14 +365,14 @@ const OVERVIEW_SMALL: [&str; 24] = [
     "│▅▅▆▆▆▅▅███  ▁  ▃           █████▆▆▆██▆││       └──────────────────────────────│",
     "│15:00                              now││   15:00             03:00         now│",
     "╰───────────────────────────── peak 14 ╯╰──────────────────────────────────────╯",
-    "╭ most used memories · 7 days ─────────╮╭ health ──────────────────────────────╮",
-    "│ deploy-steps  34 ███████████████████ ││ ● errors     warning                 │",
-    "│ fix-login     13 ███████             ││   1 in 24 h · newest habits 22 min … │",
-    "│ test-db-port  10 █████               ││ ● extraction fine                    │",
-    "│ use-pnpm       7 ███                 ││   0 due · 0 failed in 24 h, 3 in all │",
-    "│ add-cart-api   2 █                   ││ ● updates    fine                    │",
-    "│                                      ││   binary 0.21.0                      │",
-    "╰──────────────────────────────────────╯╰──────────────────────────────────────╯",
+    "╭ most used memories · 7 days ─╮╭ health ──────────────────────────────────────╮",
+    "│ deploy-steps  34 ███████████ ││ ● errors     warning 1 in 24 h · newest      │",
+    "│ fix-login     13 ████        ││   habits 22 min ago: database is locked      │",
+    "│ test-db-port  10 ███         ││ ● extraction fine 0 due · 0 failed in 24 h,  │",
+    "│ use-pnpm       7 ██          ││   3 in all                                   │",
+    "│ add-cart-api   2             ││ ● updates    fine binary 0.21.0              │",
+    "│                              ││                                              │",
+    "╰──────────────────────────────╯╰──────────────────────────────────────────────╯",
     " q quit  tab next  r this repo  1 2 3 jump",
 ];
 
@@ -389,14 +389,14 @@ const OVERVIEW_FLOOR: [&str; 21] = [
     "│▁▁▂▂▂▁▃▂▂    ▁          ▂▃▃▄▂▂▂▃▂││       └─────────────────────────│",
     "│15:00                         now││   15:00          03:00       now│",
     "╰────── ● all ● reached ─ peak 14 ╯╰─────────────────────────────────╯",
-    "╭ most used memories · 7 days ────╮╭ health ─────────────────────────╮",
-    "│ deploy-steps  34 ██████████████ ││ ● errors     warning            │",
-    "│ fix-login     13 █████          ││   1 in 24 h · newest habits 22… │",
-    "│ test-db-port  10 ████           ││ ● extraction fine               │",
-    "│ use-pnpm       7 ██             ││   0 due · 0 failed in 24 h, 3 … │",
-    "│ add-cart-api   2                ││ ● updates    fine               │",
-    "│                                 ││   binary 0.21.0                 │",
-    "╰─────────────────────────────────╯╰─────────────────────────────────╯",
+    "╭ most used · 7 days ──────╮╭ health ────────────────────────────────╮",
+    "│ deploy-steps  34 ███████ ││ ● errors     warning 1 in 24 h ·       │",
+    "│ fix-login     13 ██      ││   newest habits 22 min ago: database   │",
+    "│ test-db-port  10 ██      ││   is locked                            │",
+    "│ use-pnpm       7 █       ││ ● extraction fine 0 due · 0 failed in  │",
+    "│ add-cart-api   2         ││   24 h, 3 in all                       │",
+    "│                          ││ ● updates    fine binary 0.21.0        │",
+    "╰──────────────────────────╯╰────────────────────────────────────────╯",
     " q quit  tab next  r this repo  1 2 3 jump",
 ];
 
@@ -411,15 +411,15 @@ const LIVE: [&str; 36] = [
     "╭ what reached Claude · 24 h ─────────────────────────────────────────────────────────────── ● recall ● handoff ● pick ╮",
     "│ 13:00  app          memory  recall deploy-steps                                                                      │",
     "│ 13:01  app          memory  recall test-db-port                                                                      │",
-    "│ 13:02  app          memory  recall global/use-pnpm                                                                   │",
+    "│ 13:02  app          memory  recall use-pnpm                                                                          │",
     "│ 13:03  app          memory  recall deploy-steps                                                                      │",
     "│ 13:04  app          memory  pick deploy-steps                                                                        │",
     "│ 13:05  app          memory  pick deploy-steps                                                                        │",
     "│        · 6 prompts, no memory needed                                                                                 │",
     "│ 14:02  -            error   habits: database is locked                                                               │",
     "│ 14:02  app          habits  19 lines (3 global, 16 repo)                                                             │",
-    "│ 14:02  app          hot     3 memories: builtin/-home-dev-app-memory-release-process, deploy-steps, test-db-port     │",
-    "│ 14:02  app          memory  recall deploy-steps   handoff me--fix-login                                              │",
+    "│ 14:02  app          hot     3 memories: -home-dev-app-memory-release-process, deploy-steps, test-db-port             │",
+    "│ 14:02  app          memory  recall deploy-steps   handoff fix-login                                                  │",
     "│ 14:02  app          pick    dropped test-db-port: no tool call                                                       │",
     "│        · 1 prompt, no memory needed                                                                                  │",
     "│ 14:05  shop         tool    history search · 8 hits                                                                  │",
@@ -428,11 +428,11 @@ const LIVE: [&str; 36] = [
     "│ 14:09  app          secret  2 redacted (generic-api-key) in extract                                                  │",
     "│ 14:11  -            extract stopped: new binary                                                                      │",
     "│        · 1 prompt, no memory needed                                                                                  │",
-    "│ 14:13  shop         memory  handoff me--add-cart-api                                                                 │",
+    "│ 14:13  shop         memory  handoff add-cart-api                                                                     │",
     "│        · 1 prompt, no memory needed                                                                                  │",
     "│ 14:15  shop         extract 4 facts: 1 new, 2 replaced, 1 reconciled, 1 skipped · 57.8 s                             │",
     "│ 14:18  -            update  binary 0.20.0 to 0.21.0                                                                  │",
-    "│ 14:19  shop         memory  recall global/use-pnpm   handoff me--add-cart-api                                        │",
+    "│ 14:19  shop         memory  recall use-pnpm   handoff add-cart-api                                                   │",
     "│ 14:21  app          tool    recall deploy-steps                                                                      │",
     "│        · 1 prompt, no memory needed                                                                                  │",
     "╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯",
@@ -457,8 +457,8 @@ const LIVE_UNFOLDED: [&str; 36] = [
     "│ 13:11  app          recall  120 ms · nothing injected                                                                │",
     "│ 14:02  -            error   habits: database is locked                                                               │",
     "│ 14:02  app          habits  19 lines (3 global, 16 repo)                                                             │",
-    "│ 14:02  app          hot     3 memories: builtin/-home-dev-app-memory-release-process, deploy-steps, test-db-port     │",
-    "│ 14:02  app          memory  recall deploy-steps   handoff me--fix-login                                              │",
+    "│ 14:02  app          hot     3 memories: -home-dev-app-memory-release-process, deploy-steps, test-db-port             │",
+    "│ 14:02  app          memory  recall deploy-steps   handoff fix-login                                                  │",
     "│ 14:02  app          pick    dropped test-db-port: no tool call                                                       │",
     "│ 14:04  shop         recall  30 ms · nothing injected                                                                 │",
     "│ 14:05  shop         tool    history search · 8 hits                                                                  │",
@@ -467,11 +467,11 @@ const LIVE_UNFOLDED: [&str; 36] = [
     "│ 14:09  app          secret  2 redacted (generic-api-key) in extract                                                  │",
     "│ 14:11  -            extract stopped: new binary                                                                      │",
     "│ 14:12  shop         recall  22 ms · nothing injected                                                                 │",
-    "│ 14:13  shop         memory  handoff me--add-cart-api                                                                 │",
+    "│ 14:13  shop         memory  handoff add-cart-api                                                                     │",
     "│ 14:15  app          recall  31 ms · nothing injected                                                                 │",
     "│ 14:15  shop         extract 4 facts: 1 new, 2 replaced, 1 reconciled, 1 skipped · 57.8 s                             │",
     "│ 14:18  -            update  binary 0.20.0 to 0.21.0                                                                  │",
-    "│ 14:19  shop         memory  recall global/use-pnpm   handoff me--add-cart-api                                        │",
+    "│ 14:19  shop         memory  recall use-pnpm   handoff add-cart-api                                                   │",
     "│ 14:21  app          tool    recall deploy-steps                                                                      │",
     "│ 14:22  app          recall  37 ms · nothing injected                                                                 │",
     "╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯",
@@ -482,8 +482,8 @@ const LIVE_FLOOR: [&str; 9] = [
     " ◆ monot  Overview │ Live feed │ Trends",
     "╭ what reached Claude · 24 h ──────────╮",
     "│ 14:15  shop   extract 4 facts: 1 ne… │",
-    "│ 14:18  -      update  binary 0.20.0… │",
-    "│ 14:19  shop   memory  recall global… │",
+    "│ 14:18  -      update  to 0.21.0      │",
+    "│ 14:19  shop   memory  recall use-pn… │",
     "│ 14:21  app    tool    recall deploy… │",
     "│        · 1 prompt, no memory needed  │",
     "╰─────────── ● recall ● handoff ● pick ╯",
@@ -691,14 +691,14 @@ fn a_feed_line_names_the_handoff_record() {
         APP,
         pushed(A, 20, &[&app("handoffs/me--one")], &[]),
     );
-    assert!(screen(&mut d, 80, 24).contains("memory  handoff me--one "));
+    assert!(screen(&mut d, 80, 24).contains("memory  handoff one "));
     add(
         &mut d,
         "14:01:00",
         APP,
         pushed(A, 20, &[&app("handoffs/me--two"), &app("b")], &[&app("b")]),
     );
-    assert!(screen(&mut d, 80, 24).contains("memory  recall b   handoff me--two "));
+    assert!(screen(&mut d, 80, 24).contains("memory  recall b   handoff two "));
 }
 
 #[test]
@@ -708,7 +708,19 @@ fn the_percent_per_day_leaves_a_gap_on_a_day_without_prompts() {
         [vec![(0.0, 50.0)], vec![(2.0, 33.0), (3.0, 100.0)]]
     );
     let d = month();
-    assert!(!d.log.days.contains_key(&(d.today - 29 + 11)));
+    let first = d.today - 29;
+    let percents: Vec<(f64, f64)> = (0..30u64)
+        .filter(|&i| i != 11)
+        .map(|i| {
+            let prompts = 6 + (i * 7) % 9;
+            let reached = prompts.min(1 + (i * 3) % 5);
+            (i as f64, (reached * 100 / prompts) as f64)
+        })
+        .collect();
+    let runs = percent_runs(&d.reach_days(first));
+    assert_eq!(runs.concat(), percents);
+    assert_eq!(runs.iter().map(Vec::len).collect::<Vec<_>>(), [11, 18]);
+    assert!(!d.log.days.contains_key(&(first + 11)));
     assert!(d.log.lines.iter().all(|e| e.at >= now() - DAY_MS));
 }
 
@@ -802,6 +814,211 @@ fn a_day_without_a_search_is_not_a_memory_count_of_0() {
     let mut d = month();
     d.daily.rows.last_mut().unwrap().1["index_size"] = json!(0);
     assert!(screen(&mut d, 120, 36).contains(" 372 on 10 Dec "));
+}
+
+/// The braille cells inside the panel whose title holds `title`, without its y axis labels.
+fn plotted(rows: &[String], title: &str) -> usize {
+    let top = rows.iter().position(|r| r.contains(title)).unwrap();
+    let left = rows[top][..rows[top].find(title).unwrap()]
+        .chars()
+        .rev()
+        .position(|c| c == '╭')
+        .map(|back| rows[top][..rows[top].find(title).unwrap()].chars().count() - back - 1)
+        .unwrap();
+    rows[top + 1..]
+        .iter()
+        .map(|r| r.chars().skip(left).collect::<String>())
+        .take_while(|r| !r.starts_with('╰'))
+        .map(|r| {
+            r.chars()
+                .skip(1)
+                .take_while(|&c| c != '╭' && c != '╮')
+                .filter(|c| ('\u{2801}'..='\u{28ff}').contains(c))
+                .count()
+        })
+        .sum()
+}
+
+#[test]
+fn a_lone_day_between_empty_days_draws_its_point() {
+    let mut d = state();
+    d.tab = Tab::Trends;
+    let title = "prompts that got a memory";
+    assert_eq!(plotted(&rows(&mut d, 120, 36), title), 0);
+    add_at(&mut d, now() - 10 * DAY_MS, "", recall("a", 20, &["m/x"]));
+    assert_eq!(plotted(&rows(&mut d, 120, 36), title), 1);
+}
+
+#[test]
+fn hook_time_with_every_recall_in_one_hour_draws_its_point() {
+    let mut d = state();
+    add(&mut d, "14:00:00", APP, recall("a", 20, &[]));
+    add(&mut d, "14:05:00", APP, recall("c", 30, &[]));
+    add(&mut d, "14:10:00", APP, recall("b", 900, &[]));
+    let got = rows(&mut d, 120, 36);
+    assert!(!got.iter().any(|r| r.contains("no recall in the last 24 h")));
+    assert_eq!(plotted(&got, "hook time"), 2);
+}
+
+#[test]
+fn health_shows_long_texts_in_full_at_80x24() {
+    let mut d = state();
+    let error = "recall search: database disk image is malformed while reading the memory index of github.com/acme/app, retry later";
+    let reason = "curl: (6) could not resolve host release-assets.example.invalid after 3 attempts";
+    add(
+        &mut d,
+        "14:02:00",
+        "",
+        json!({"event": "error", "cmd": "habits", "error": error}),
+    );
+    add(
+        &mut d,
+        "09:00:00",
+        "",
+        json!({"event": "update", "step": "plugin", "result": "failed", "reason": reason}),
+    );
+    add(&mut d, "14:00:00", APP, recall(A, 20, &[]));
+    let got = rows(&mut d, 80, 24);
+    // The text of the health panel, without its borders and the spaces that wrapping moved.
+    let left = got
+        .iter()
+        .find_map(|r| r.find("╭ health").map(|i| r[..i].chars().count()))
+        .unwrap();
+    let text: String = got
+        .iter()
+        .flat_map(|r| r.chars().skip(left + 1))
+        .filter(|c| !"│╭╮╰╯─●· ".contains(*c))
+        .collect();
+    for (_, _, want) in d.health() {
+        let want: String = want.chars().filter(|&c| !"· ".contains(c)).collect();
+        assert!(text.contains(&want), "{want}\n{}", got.join("\n"));
+    }
+}
+
+#[test]
+fn a_warning_is_bold() {
+    let row = rows(&mut busy(), 120, 36)
+        .iter()
+        .position(|r| r.contains("errors     warning"))
+        .unwrap() as u16;
+    let terminal = draw_in(&mut busy(), 120, 36);
+    let buffer = terminal.backend().buffer();
+    let bold: String = (0..120)
+        .map(|x| &buffer[(x, row)])
+        .filter(|c| c.modifier.contains(Modifier::BOLD) && c.fg == ui::YELLOW)
+        .map(|c| c.symbol())
+        .collect();
+    assert_eq!(bold, "warning");
+}
+
+#[test]
+fn without_colour_the_four_slice_marks_differ() {
+    for (width, height) in [(120, 36), (80, 24)] {
+        let mut d = on(Tab::Overview);
+        d.color = false;
+        let got = screen(&mut d, width, height);
+        let mut marks: Vec<char> = ["by recall", "by pick only", "handoff record", "no memory"]
+            .iter()
+            .map(|name| {
+                let before = &got[..got.find(&format!(" {name} ")).unwrap()];
+                before.chars().next_back().unwrap()
+            })
+            .collect();
+        assert!(marks.iter().all(|&m| m > ' '), "{marks:?}");
+        marks.sort();
+        marks.dedup();
+        assert_eq!(marks.len(), 4);
+    }
+}
+
+#[test]
+fn the_small_legend_cuts_nothing_at_the_floor() {
+    let mut d = state();
+    let mut n = 0;
+    let mut prompt = |d: &mut Dash, injected: &[&str], candidates: &[&str], picked: bool| {
+        n += 1;
+        let sid = format!("s{n}");
+        add(d, "14:00:00", "", pushed(&sid, 20, injected, candidates));
+        if picked {
+            add(d, "14:00:01", "", deliver(&sid, "m/p"));
+        }
+    };
+    for _ in 0..400 {
+        prompt(&mut d, &["m/a"], &["m/a"], false);
+    }
+    for _ in 0..150 {
+        prompt(&mut d, &[], &[], true);
+    }
+    for _ in 0..120 {
+        prompt(&mut d, &["r/handoffs/x"], &[], false);
+    }
+    for _ in 0..650 {
+        prompt(&mut d, &[], &[], false);
+    }
+    for _ in 0..20 {
+        add(
+            &mut d,
+            "14:00:02",
+            "",
+            json!({"event": "pushed", "session": "s1"}),
+        );
+    }
+    let got = screen(&mut d, 70, 21);
+    for entry in [
+        "by recall 400",
+        "by pick only 150",
+        "handoff record 120",
+        "no memory 650",
+        "pushes 20",
+        "670 of 1320 prompts · 50%",
+    ] {
+        assert!(got.contains(entry), "{entry}\n{got}");
+    }
+}
+
+#[test]
+fn a_narrow_update_row_keeps_its_versions_whole() {
+    let mut d = state();
+    d.tab = Tab::Live;
+    add(
+        &mut d,
+        "14:00:00",
+        "",
+        json!({"event": "update", "step": "binary", "result": "updated", "from": "0.20.0", "to": "0.21.0"}),
+    );
+    for (width, want) in [
+        (80, "update  binary 0.20.0 to 0.21.0"),
+        (46, "update  0.20.0 to 0.21.0"),
+        (40, "update  to 0.21.0"),
+    ] {
+        let got = screen(&mut d, width, 9);
+        assert!(got.contains(want), "{width}\n{got}");
+    }
+    let failed = "plugin failed: wants 1.2.3 here";
+    assert_eq!(ui::cut_whole(failed, 25), "plugin failed: wants …");
+    assert_eq!(ui::cut_whole(failed, 28), "plugin failed: wants 1.2.3 …");
+}
+
+#[test]
+fn the_feed_and_most_used_name_a_memory_the_same_way() {
+    let mut d = state();
+    let record = app("handoffs/me--fix-login");
+    let line = pushed(A, 20, &[&record, "global/use-pnpm"], &["global/use-pnpm"]);
+    add(&mut d, "14:00:00", APP, line);
+    let overview = screen(&mut d, 120, 36);
+    d.tab = Tab::Live;
+    let live = screen(&mut d, 120, 36);
+    assert!(
+        live.contains("memory  recall use-pnpm   handoff fix-login "),
+        "{live}"
+    );
+    for name in ["fix-login", "use-pnpm"] {
+        assert!(overview.contains(&format!("│ {name}")), "{overview}");
+    }
+    assert!(!overview.contains("me--") && !overview.contains("global/"));
+    // The filter still finds the full address.
+    d.filter = "handoffs/me--fix".into();
+    assert!(screen(&mut d, 120, 36).contains("handoff fix-login"));
 }
 
 #[test]
@@ -902,7 +1119,7 @@ fn a_narrowed_feed_drops_a_pick_error_of_another_repo() {
     press(&mut d, KeyCode::Char('r'));
     let picks: Vec<String> = feed::items(&d.log.lines)
         .iter()
-        .map(|i| i.detail(None))
+        .map(|i| i.detail())
         .filter(|t| t.starts_with("pick: "))
         .collect();
     assert_eq!(picks.len(), 2);
@@ -1301,7 +1518,7 @@ fn every_other_feed_detail_reads_as_decided() {
     let details: Vec<String> = feed::items(&d.log.lines)
         .iter()
         .skip(before)
-        .map(|i| i.detail(None))
+        .map(|i| i.detail())
         .collect();
     assert_eq!(
         details,
@@ -1397,7 +1614,7 @@ fn space_pauses_and_resumes_and_the_arrows_scroll() {
     press(&mut d, KeyCode::Up);
     key(&mut d, 'k');
     assert!(d.paused.is_some(), "scrolling up pauses");
-    assert!(last(&mut d).contains("shop         memory  recall global/use-pnpm   handoff"));
+    assert!(last(&mut d).contains("shop         memory  recall use-pnpm   handoff add-cart-api"));
     press(&mut d, KeyCode::Down);
     key(&mut d, 'j');
     assert_eq!(last(&mut d), newest);

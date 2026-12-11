@@ -91,23 +91,62 @@ pub(super) fn fit(spans: Vec<Span<'static>>, width: usize) -> Line<'static> {
     Line::from(out)
 }
 
-/// Breaks `text` at spaces into at most `rows` lines; the last one is cut.
-pub(super) fn wrap(text: &str, width: usize, rows: usize) -> Vec<String> {
-    let mut out = vec![];
-    let mut line = String::new();
-    for word in text.split(' ') {
-        let longer = line.chars().count() + 1 + word.chars().count();
-        if line.is_empty() {
-            line = word.to_string();
-        } else if longer <= width || out.len() + 1 >= rows {
-            line = line + " " + word;
-        } else {
-            out.push(cut(&line, width));
-            line = word.to_string();
+/// Breaks `text` at spaces into lines of `width` columns, the first one of `first`. A longer word
+/// is split, so no character is dropped.
+pub(super) fn wrap(text: &str, first: usize, width: usize) -> Vec<String> {
+    let mut out = vec![String::new()];
+    for word in cut(text, usize::MAX).split(' ') {
+        let mut word: Vec<char> = word.chars().collect();
+        loop {
+            let room = if out.len() == 1 { first } else { width };
+            let line = out.last_mut().unwrap();
+            let used = line.chars().count();
+            let gap = usize::from(used > 0);
+            if used + gap + word.len() <= room {
+                line.extend((gap == 1).then_some(' ').into_iter().chain(word));
+                break;
+            }
+            if used == 0 {
+                let rest = word.split_off(room.max(1).min(word.len()));
+                line.extend(word);
+                word = rest;
+                if word.is_empty() {
+                    break;
+                }
+            }
+            out.push(String::new());
         }
     }
-    out.push(cut(&line, width));
     out
+}
+
+/// `cut`, but a version that the cut would split is dropped whole.
+pub(super) fn cut_whole(text: &str, width: usize) -> String {
+    if text.chars().count() <= width {
+        return cut(text, width);
+    }
+    let kept: String = text.chars().take(width.saturating_sub(1)).collect();
+    let start = kept.rfind(' ').map_or(0, |i| i + 1);
+    let token = text[start..].split(' ').next().unwrap_or("");
+    let version = token
+        .as_bytes()
+        .windows(3)
+        .any(|w| w[0].is_ascii_digit() && w[1] == b'.' && w[2].is_ascii_digit());
+    let end = if version && start + token.len() > kept.len() {
+        start
+    } else {
+        kept.len()
+    };
+    cut(&format!("{}…", &text[..end]), width)
+}
+
+/// The name a person knows a memory by.
+pub(super) fn short_name(address: &str) -> &str {
+    let name = address.rsplit('/').next().unwrap_or(address);
+    match name.split_once("--") {
+        Some((_, branch)) if address.contains("/handoffs/") => branch,
+        _ => name,
+    }
 }
 
 pub(super) fn age(ms: i64) -> String {

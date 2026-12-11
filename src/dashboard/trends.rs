@@ -131,10 +131,15 @@ impl Dash {
         facts(frame, bottom, first, &rows);
     }
 
-    fn reached_chart(&self, frame: &mut Frame, area: Rect, first: i64) {
-        let days: Vec<(u64, u64)> = (0..TREND_DAYS)
+    /// Prompts, and prompts that got a memory, of each day of the window.
+    pub(super) fn reach_days(&self, first: i64) -> Vec<(u64, u64)> {
+        (0..TREND_DAYS)
             .map(|i| self.log.days.get(&(first + i)).copied().unwrap_or_default())
-            .collect();
+            .collect()
+    }
+
+    fn reached_chart(&self, frame: &mut Frame, area: Rect, first: i64) {
+        let days = self.reach_days(first);
         let (prompts, reached) = days.iter().fold((0, 0), |(p, r), d| (p + d.0, r + d.1));
         let title = match (reached * 100).checked_div(prompts) {
             Some(percent) => format!(

@@ -1,6 +1,6 @@
 use super::ui::{
-    BORDER, CYAN, DIM, GREEN, RED, SLATE, TEAL, TEXT, VIOLET, YELLOW, bold, cut, fit, keyed, panel,
-    span, spread,
+    BORDER, CYAN, DIM, GREEN, RED, SLATE, TEAL, TEXT, VIOLET, YELLOW, bold, cut, cut_whole, fit,
+    keyed, panel, short_name, span, spread,
 };
 use super::{Dash, Entry, injected, last_part};
 use crate::{extract, stats};
@@ -54,42 +54,25 @@ impl Item<'_> {
         self.kind == "recall"
     }
 
-    fn list(addresses: &[&str], repo: Option<&str>) -> String {
-        let prefix = repo.map(|r| format!("{r}/")).unwrap_or_default();
-        let list: Vec<&str> = addresses
-            .iter()
-            .map(|a| {
-                a.strip_prefix(&prefix)
-                    .filter(|_| !prefix.is_empty())
-                    .unwrap_or(a)
-            })
-            .collect();
-        list.join(", ")
+    fn list(addresses: &[&str]) -> String {
+        let names: Vec<&str> = addresses.iter().map(|a| short_name(a)).collect();
+        names.join(", ")
     }
 
-    pub(super) fn detail(&self, repo: Option<&str>) -> String {
-        self.spans(repo)
-            .iter()
-            .map(|s| s.content.as_ref())
-            .collect()
+    pub(super) fn detail(&self) -> String {
+        self.spans().iter().map(|s| s.content.as_ref()).collect()
     }
 
-    fn spans(&self, repo: Option<&str>) -> Vec<Span<'static>> {
-        let names = Self::list(&self.addresses, repo);
+    fn spans(&self) -> Vec<Span<'static>> {
+        let names = Self::list(&self.addresses);
         if self.kind != "memory" {
             let text = format!("{}{names}{}", self.head, self.tail);
             return vec![span(text, self.tone.color())];
         }
-        // The label says "handoff", so the name drops the folder that says it too.
-        let handoffs = Self::list(&self.handoffs, repo)
-            .split(", ")
-            .map(|a| a.strip_prefix("handoffs/").unwrap_or(a))
-            .collect::<Vec<_>>()
-            .join(", ");
         let parts = [
             (self.head.as_str(), TEAL, names),
-            (HANDOFF, VIOLET, handoffs),
-            (PICK, CYAN, Self::list(&self.picks, repo)),
+            (HANDOFF, VIOLET, Self::list(&self.handoffs)),
+            (PICK, CYAN, Self::list(&self.picks)),
         ];
         let mut out = vec![];
         for (label, color, names) in parts {
@@ -110,14 +93,36 @@ impl Item<'_> {
             .chars()
             .take(8)
             .collect();
+        // The row shows short names; the filter also finds a full address.
+        let addresses = [&self.addresses, &self.handoffs, &self.picks]
+            .map(|a| a.join(" "))
+            .join(" ");
         let parts = [
             e.repo.as_deref().unwrap_or(""),
             e.branch.as_deref().unwrap_or(""),
             &sid,
             self.kind,
-            &self.detail(None),
+            &self.detail(),
+            &addresses,
         ];
         parts.join(" ").to_lowercase()
+    }
+
+    /// An update line that does not fit says less, so that no version is split.
+    fn update_spans(&self, room: usize) -> Vec<Span<'static>> {
+        let v = &self.first.v;
+        let text = |k: &str| v[k].as_str().unwrap_or("");
+        let full = self.detail();
+        let shown = if v["result"] == "updated" {
+            let (from, to) = (text("from"), text("to"));
+            [full, format!("{from} to {to}"), format!("to {to}")]
+                .into_iter()
+                .find(|s| s.chars().count() <= room)
+                .unwrap_or_else(|| cut_whole(to, room))
+        } else {
+            cut_whole(&full, room)
+        };
+        vec![span(shown, self.tone.color())]
     }
 
     fn row(&self, width: usize) -> Line<'static> {
@@ -143,7 +148,12 @@ impl Item<'_> {
             span(format!("{:<repo$}", cut(name, repo - 1)), SLATE),
             Span::styled(format!("{:<8}", self.kind), bold(color)),
         ];
-        let mut detail = self.spans(e.repo.as_deref());
+        let mut detail = if self.kind == "update" {
+            let before: usize = spans.iter().map(|s| s.content.chars().count()).sum();
+            self.update_spans(width.saturating_sub(before))
+        } else {
+            self.spans()
+        };
         if matches!(self.kind, "habits" | "hot") {
             detail.iter_mut().for_each(|s| s.style.fg = Some(DIM));
         }

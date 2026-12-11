@@ -1,6 +1,6 @@
 use super::ui::{
     CYAN, DIM, GREEN, SLATE, TEAL, TEXT, TRACK, VIOLET, YELLOW, axis, bold, cut, ends, fg, keyed,
-    line_set, nice_max, panel, span, spread, wrap,
+    line_set, nice_max, panel, short_name, span, spread, wrap,
 };
 use super::{DAY_MS, Dash, HOUR_MS, injected};
 use crate::stats;
@@ -201,7 +201,28 @@ impl Dash {
             flow(legend, usize::from(area.width.saturating_sub(6)))
         };
         let hero_height = if large { 10 } else { 3 + legend.len() as u16 };
-        let bottom_height = if tall { 13 } else { 8.min(area.height / 2) };
+        let columns = if area.width >= 110 {
+            [Constraint::Length(73), Constraint::Fill(1)]
+        } else {
+            [Constraint::Fill(1), Constraint::Fill(1)]
+        };
+        // Below 110 columns health gets 3 of 5 columns, and the rows its text needs.
+        let below = if area.width >= 110 {
+            columns
+        } else {
+            [Constraint::Fill(2), Constraint::Fill(3)]
+        };
+        let [_, health] = Layout::horizontal(below).areas(area);
+        // The charts above keep at least 4 rows.
+        let room = area.height.saturating_sub(hero_height + 4);
+        // The rows of the health panel: its lines, 2 borders; its text has 2 columns of padding.
+        let needed = |width: u16| self.health_lines(usize::from(width) - 4, true).len() as u16 + 2;
+        // Text too long for its column takes the whole row, in place of the most used memories.
+        let wide = needed(health.width) > room;
+        let usual = if tall { 13 } else { 8.min(area.height / 2) };
+        let bottom_height = needed(if wide { area.width } else { health.width })
+            .min(room)
+            .max(usual);
         let [hero, middle, bottom] = Layout::vertical([
             Constraint::Length(hero_height),
             Constraint::Fill(1),
@@ -209,17 +230,16 @@ impl Dash {
         ])
         .areas(area);
         self.hero(frame, hero, &prompts, legend, large);
-        let columns = if area.width >= 110 {
-            [Constraint::Length(73), Constraint::Fill(1)]
-        } else {
-            [Constraint::Fill(1), Constraint::Fill(1)]
-        };
         let [hours, time] = Layout::horizontal(columns).areas(middle);
         self.per_hour(frame, hours, &prompts);
         self.hook_time(frame, time, &prompts);
-        let [used, health] = Layout::horizontal(columns).areas(bottom);
-        self.most_used(frame, used);
-        self.health_panel(frame, health);
+        let [used, health] = Layout::horizontal(below).areas(bottom);
+        if wide {
+            self.health_panel(frame, bottom);
+        } else {
+            self.most_used(frame, used);
+            self.health_panel(frame, health);
+        }
     }
 
     /// By recall, by pick only, handoff record, no memory.
@@ -445,7 +465,12 @@ impl Dash {
         }
         let mut top: Vec<(&str, u64)> = counts.into_iter().collect();
         top.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-        let block = panel("most used memories · 7 days").padding(Padding::horizontal(1));
+        let title = if area.width >= 31 {
+            "most used memories · 7 days"
+        } else {
+            "most used · 7 days"
+        };
+        let block = panel(title).padding(Padding::horizontal(1));
         let inner = block.inner(area);
         if top.is_empty() {
             let text =
@@ -484,41 +509,58 @@ impl Dash {
         frame.render_widget(chart, area);
     }
 
+    /// The health checks as lines of `width` columns, none of them cut. The compact form starts
+    /// the text on the line of the check's name.
+    fn health_lines(&self, width: usize, compact: bool) -> Vec<Line<'static>> {
+        let mut lines = vec![];
+        for (name, warns, text) in self.health() {
+            let (color, state, style) = if warns {
+                (YELLOW, "warning", bold(YELLOW))
+            } else {
+                (GREEN, "fine", fg(GREEN))
+            };
+            let mut head = vec![
+                span("● ", color),
+                Span::styled(format!("{name:<11}"), bold(TEXT)),
+                Span::styled(state, style),
+            ];
+            let indent = width.saturating_sub(2);
+            let first = if compact {
+                // The dot, the name, the state and the space after it take 14 columns and the state.
+                width.saturating_sub(14 + state.len())
+            } else {
+                indent
+            };
+            let mut parts = wrap(&text, first, indent).into_iter();
+            if compact && let Some(part) = parts.next() {
+                head.push(span(format!(" {part}"), DIM));
+            }
+            lines.push(Line::from(head));
+            lines.extend(parts.map(|part| Line::from(span(format!("  {part}"), DIM))));
+        }
+        lines
+    }
+
     fn health_panel(&self, frame: &mut Frame, area: Rect) {
         let block = panel("health").padding(Padding::horizontal(1));
         let inner = block.inner(area);
         frame.render_widget(block, area);
-        let width = usize::from(inner.width);
-        let each = usize::from(inner.height) / 3;
-        let mut lines = vec![];
-        for (name, warns, text) in self.health() {
-            if each >= 4 && !lines.is_empty() {
-                lines.push(Line::default());
-            }
-            let (color, state) = if warns {
-                (YELLOW, "warning")
-            } else {
-                (GREEN, "fine")
-            };
-            lines.push(Line::from(vec![
-                span("● ", color),
-                Span::styled(format!("{name:<11}"), bold(TEXT)),
-                span(state, color),
-            ]));
-            let rows = each.saturating_sub(1).clamp(1, 3);
-            for part in wrap(&text, width.saturating_sub(2), rows) {
-                lines.push(Line::from(span(format!("  {part}"), DIM)));
+        let (width, height) = (usize::from(inner.width), usize::from(inner.height));
+        let mut lines = self.health_lines(width, false);
+        if lines.len() > height {
+            lines = self.health_lines(width, true);
+        } else if height >= 12 && lines.len() + 2 <= height {
+            // A blank line before the second and the third check.
+            for i in (1..lines.len()).rev() {
+                if lines[i].spans[0].content == "● " {
+                    lines.insert(i, Line::default());
+                }
             }
         }
+        if lines.len() > height && height > 0 {
+            lines.truncate(height);
+            lines[height - 1] = Line::from(span("  …", DIM));
+        }
         frame.render_widget(Paragraph::new(lines), inner);
-    }
-}
-
-/// The name a person knows a memory by.
-fn short_name(address: &str) -> &str {
-    let name = address.rsplit('/').next().unwrap_or(address);
-    match name.split_once("--") {
-        Some((_, branch)) if address.contains("/handoffs/") => branch,
-        _ => name,
     }
 }
