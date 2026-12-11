@@ -20,6 +20,15 @@
         ],
         "createdAt": "2026-12-10T16:58:56.984Z",
         "reason": "Agent: the detector checks direct children; in a browser the text sits 16px or more inside the film, rail, rules and flows boxes (390, 1000 and 1440px wide), and the video's only text is its fallback link"
+      },
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "website/docs/index.html"
+        ],
+        "createdAt": "2026-12-11T03:40:08.981Z",
+        "reason": "False alarm: the .table wrapper has no padding, but each th and td inside it is padded, so the text sits inside the border (checked in a browser at 1440 and 390 px)."
       }
     ]
   }
