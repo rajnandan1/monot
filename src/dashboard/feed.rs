@@ -1,0 +1,584 @@
+use super::ui::{
+    BORDER, CYAN, DIM, GREEN, RED, SLATE, TEAL, TEXT, VIOLET, YELLOW, bold, cut, fit, keyed, panel,
+    span, spread,
+};
+use super::{Dash, Entry, injected, last_part};
+use crate::extract;
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::Color;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Padding, Paragraph, Sparkline, Wrap};
+use serde_json::Value;
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+#[derive(Clone, Copy)]
+pub(super) enum Tone {
+    Plain,
+    Dim,
+    Red,
+    Yellow,
+}
+
+impl Tone {
+    fn color(self) -> Color {
+        match self {
+            Tone::Plain => TEXT,
+            Tone::Dim => DIM,
+            Tone::Red => RED,
+            Tone::Yellow => YELLOW,
+        }
+    }
+}
+
+pub(super) struct Item<'a> {
+    first: &'a Entry,
+    kind: &'static str,
+    head: String,
+    addresses: Vec<&'a str>,
+    /// The picks of a `memory` row.
+    picks: Vec<&'a str>,
+    tail: String,
+    tone: Tone,
+    machine: bool,
+}
+
+const PICK: &str = "pick ";
+
+impl Item<'_> {
+    /// A prompt that got no memory.
+    fn quiet(&self) -> bool {
+        self.kind == "recall"
+    }
+
+    fn list(addresses: &[&str], repo: Option<&str>) -> String {
+        let prefix = repo.map(|r| format!("{r}/")).unwrap_or_default();
+        let list: Vec<&str> = addresses
+            .iter()
+            .map(|a| {
+                a.strip_prefix(&prefix)
+                    .filter(|_| !prefix.is_empty())
+                    .unwrap_or(a)
+            })
+            .collect();
+        list.join(", ")
+    }
+
+    pub(super) fn detail(&self, repo: Option<&str>) -> String {
+        self.spans(repo)
+            .iter()
+            .map(|s| s.content.as_ref())
+            .collect()
+    }
+
+    fn spans(&self, repo: Option<&str>) -> Vec<Span<'static>> {
+        let names = Self::list(&self.addresses, repo);
+        if self.kind != "memory" {
+            let text = format!("{}{names}{}", self.head, self.tail);
+            return vec![span(text, self.tone.color())];
+        }
+        let mut out = vec![];
+        if !self.addresses.is_empty() {
+            out.push(span(self.head.clone(), TEAL));
+            out.push(span(names, TEXT));
+        }
+        if !self.picks.is_empty() {
+            let gap = if out.is_empty() { "" } else { "   " };
+            out.push(span(format!("{gap}{PICK}"), CYAN));
+            out.push(span(Self::list(&self.picks, repo), TEXT));
+        }
+        out
+    }
+
+    fn full(&self) -> String {
+        let e = self.first;
+        let sid: String = e.v["session"]
+            .as_str()
+            .unwrap_or("")
+            .chars()
+            .take(8)
+            .collect();
+        let parts = [
+            e.repo.as_deref().unwrap_or(""),
+            e.branch.as_deref().unwrap_or(""),
+            &sid,
+            self.kind,
+            &self.detail(None),
+        ];
+        parts.join(" ").to_lowercase()
+    }
+
+    fn row(&self, width: usize) -> Line<'static> {
+        let e = self.first;
+        let name = e.repo.as_deref().map_or("-", last_part);
+        let color = match self.kind {
+            "memory" => TEAL,
+            "extract" | "update" => GREEN,
+            "tool" | "pick" => CYAN,
+            "hot" => VIOLET,
+            "secret" => YELLOW,
+            "error" => RED,
+            _ => DIM,
+        };
+        let color = match self.tone {
+            Tone::Red | Tone::Yellow => self.tone.color(),
+            _ => color,
+        };
+        let mut spans = vec![
+            span(format!("{}  ", e.time.get(..5).unwrap_or(&e.time)), DIM),
+            span(format!("{:<13}", cut(name, 12)), SLATE),
+            Span::styled(format!("{:<8}", self.kind), bold(color)),
+        ];
+        let mut detail = self.spans(e.repo.as_deref());
+        if matches!(self.kind, "habits" | "hot") {
+            detail.iter_mut().for_each(|s| s.style.fg = Some(DIM));
+        }
+        spans.extend(detail);
+        // Logged text goes through `cut`, which `fit` calls on every span.
+        fit(spans, width)
+    }
+}
+
+pub(super) enum Row<'a> {
+    Item(Item<'a>),
+    /// The first line's `seq` and the count of folded prompts that got no memory.
+    Quiet(u64, usize),
+}
+
+impl Row<'_> {
+    pub(super) fn seq(&self) -> u64 {
+        match self {
+            Row::Item(i) => i.first.seq,
+            Row::Quiet(seq, _) => *seq,
+        }
+    }
+
+    fn line(&self, width: usize) -> Line<'static> {
+        match self {
+            Row::Item(i) => i.row(width),
+            Row::Quiet(_, n) => {
+                let s = if *n == 1 { "" } else { "s" };
+                fit(
+                    vec![span(
+                        format!("       · {n} prompt{s}, no memory needed"),
+                        SLATE,
+                    )],
+                    width,
+                )
+            }
+        }
+    }
+}
+
+/// The index after the row a paused view ends with.
+pub(super) fn bottom(view: &[Row], anchor: u64, rows: usize) -> usize {
+    view.partition_point(|r| r.seq() <= anchor)
+        .max(view.len().min(rows))
+}
+
+fn fold_key(v: &Value) -> Option<(&str, &str, &str)> {
+    let event = v["event"].as_str()?;
+    matches!(event, "hot" | "redacted").then(|| {
+        (
+            event,
+            v["session"].as_str().unwrap_or(""),
+            v["section"].as_str().unwrap_or(""),
+        )
+    })
+}
+
+fn counted(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
+/// One item for each line the feed shows. A pick joins the line of its prompt.
+pub(super) fn items(lines: &[Entry]) -> Vec<Item<'_>> {
+    let recalls: HashSet<u64> = lines
+        .iter()
+        .filter(|e| e.v["event"] == "recall")
+        .map(|e| e.seq)
+        .collect();
+    let joined = |e: &Entry| e.owner.filter(|owner| recalls.contains(owner));
+    let mut picked: HashMap<u64, Vec<&str>> = HashMap::new();
+    for e in lines {
+        if let (Some(owner), Some(memory)) = (joined(e), e.v["memory"].as_str()) {
+            picked.entry(owner).or_default().push(memory);
+        }
+    }
+    let none = HashMap::new();
+    let mut groups: Vec<Vec<&Entry>> = vec![];
+    for e in lines
+        .iter()
+        .filter(|e| joined(e).is_none() && item(&[e], &none).is_some())
+    {
+        let key = fold_key(&e.v);
+        match groups.last_mut() {
+            Some(group) if key.is_some() && fold_key(&group[0].v) == key => group.push(e),
+            _ => groups.push(vec![e]),
+        }
+    }
+    groups.iter().filter_map(|g| item(g, &picked)).collect()
+}
+
+fn item<'a>(group: &[&'a Entry], picked: &HashMap<u64, Vec<&'a str>>) -> Option<Item<'a>> {
+    let first = group[0];
+    let v = &first.v;
+    let text = |k: &str| v[k].as_str().unwrap_or("");
+    let n = |k: &str| v[k].as_u64().unwrap_or(0);
+    let line = |kind, head: String, tone| Item {
+        first,
+        kind,
+        head,
+        addresses: vec![],
+        picks: vec![],
+        tail: String::new(),
+        tone,
+        machine: false,
+    };
+    let about = |kind, head: &str, address: &'a str, tail: String, tone| Item {
+        addresses: vec![address],
+        tail,
+        ..line(kind, head.into(), tone)
+    };
+    Some(match text("event") {
+        "recall" => {
+            let ms = v["ended_at"].as_i64().unwrap_or(0) - v["started_at"].as_i64().unwrap_or(0);
+            let addresses: Vec<&str> = injected(v).collect();
+            let picks = picked.get(&first.seq).cloned().unwrap_or_default();
+            if addresses.is_empty() && picks.is_empty() {
+                line("recall", format!("{ms} ms · nothing injected"), Tone::Dim)
+            } else {
+                let head = if addresses.is_empty() { "" } else { "recall " };
+                Item {
+                    addresses,
+                    picks,
+                    ..line("memory", head.into(), Tone::Plain)
+                }
+            }
+        }
+        "deliver" => about(
+            "pick",
+            "delivered ",
+            text("memory"),
+            format!(" · {} chars", n("chars")),
+            Tone::Plain,
+        ),
+        "pick_drop" if v["memory"].is_string() => {
+            let why = match text("reason") {
+                "no_tool_call" => "no tool call",
+                "ledger" => "already in context",
+                other => other,
+            };
+            about(
+                "pick",
+                "dropped ",
+                text("memory"),
+                format!(": {why}"),
+                Tone::Dim,
+            )
+        }
+        "pick" if !v["error"].is_null() => {
+            line("error", format!("pick: {}", text("error")), Tone::Red)
+        }
+        "error" => Item {
+            machine: true,
+            ..line(
+                "error",
+                format!("{}: {}", text("cmd"), text("error")),
+                Tone::Red,
+            )
+        },
+        "habits" => line(
+            "habits",
+            format!(
+                "{} lines ({} global, {} repo)",
+                n("lines"),
+                n("global"),
+                n("repo")
+            ),
+            Tone::Plain,
+        ),
+        "hot" => Item {
+            addresses: group
+                .iter()
+                .map(|e| e.v["memory"].as_str().unwrap_or(""))
+                .collect(),
+            ..line(
+                "hot",
+                format!("{}: ", counted(group.len(), "memory", "memories")),
+                Tone::Plain,
+            )
+        },
+        "redacted" => {
+            let rules: BTreeSet<&str> = group.iter().filter_map(|e| e.v["rule"].as_str()).collect();
+            let rules: Vec<&str> = rules.into_iter().collect();
+            line(
+                "secret",
+                format!(
+                    "{} redacted ({}) in {}",
+                    group.len(),
+                    rules.join(", "),
+                    text("section")
+                ),
+                Tone::Plain,
+            )
+        }
+        "mcp" => {
+            let tool = text("tool");
+            let list = |k: &str| v[k].as_array().map_or(0, Vec::len);
+            match tool {
+                "remember" if v["dropped"].is_string() => line(
+                    "tool",
+                    format!("remember refused: {}", text("dropped")),
+                    Tone::Plain,
+                ),
+                "recall" | "remember" | "forget" | "flag" if v["address"].is_string() => about(
+                    "tool",
+                    &format!("{tool} "),
+                    text("address"),
+                    String::new(),
+                    Tone::Plain,
+                ),
+                "recall" => line(
+                    "tool",
+                    format!(
+                        "recall search · {}",
+                        counted(list("addresses"), "memory", "memories")
+                    ),
+                    Tone::Plain,
+                ),
+                "history" => {
+                    let what = match text("mode") {
+                        "list" => format!(
+                            "list · {}",
+                            counted(n("sessions") as usize, "session", "sessions")
+                        ),
+                        "read" => {
+                            format!("read {}", text("of").chars().take(8).collect::<String>())
+                        }
+                        _ => format!("search · {}", counted(n("hits") as usize, "hit", "hits")),
+                    };
+                    line("tool", format!("history {what}"), Tone::Plain)
+                }
+                _ => line("tool", tool.to_string(), Tone::Plain),
+            }
+        }
+        "extract" => {
+            if v["off"].is_string() {
+                Item {
+                    machine: true,
+                    ..line("extract", format!("off: {}", text("off")), Tone::Yellow)
+                }
+            } else if v["stop"].is_string() {
+                Item {
+                    machine: true,
+                    ..line(
+                        "extract",
+                        format!("stopped: {}", text("stop")),
+                        Tone::Yellow,
+                    )
+                }
+            } else if v["strike"].is_string() && v["failed"] == true {
+                line(
+                    "extract",
+                    format!("failed after {} strikes: {}", n("strikes"), text("strike")),
+                    Tone::Red,
+                )
+            } else if v["strike"].is_string() {
+                line(
+                    "extract",
+                    format!(
+                        "strike {} of {}: {}",
+                        n("strikes"),
+                        extract::STRIKES,
+                        text("strike")
+                    ),
+                    Tone::Yellow,
+                )
+            } else {
+                line("extract", run_detail(v), Tone::Plain)
+            }
+        }
+        "update" if v["result"] == "updated" => Item {
+            machine: true,
+            ..line(
+                "update",
+                format!("{} {} to {}", text("step"), text("from"), text("to")),
+                Tone::Plain,
+            )
+        },
+        "update" if v["result"] == "failed" => Item {
+            machine: true,
+            ..line(
+                "update",
+                format!("{} failed: {}", text("step"), text("reason")),
+                Tone::Red,
+            )
+        },
+        _ => return None,
+    })
+}
+
+fn run_detail(v: &Value) -> String {
+    let n = |v: &Value| v.as_u64().unwrap_or(0);
+    let dropped = v["dropped"]
+        .as_object()
+        .map_or(0, |d| d.values().map(n).sum());
+    let parts: Vec<String> = [
+        (n(&v["new"]), "new"),
+        (n(&v["replaced"]), "replaced"),
+        (n(&v["reconciled"]), "reconciled"),
+        (n(&v["skipped"]), "skipped"),
+        (dropped, "dropped"),
+    ]
+    .into_iter()
+    .filter(|(count, _)| *count > 0)
+    .map(|(count, what)| format!("{count} {what}"))
+    .collect();
+    let mut out = counted(n(&v["proposed"]) as usize, "fact", "facts");
+    if !parts.is_empty() {
+        out += &format!(": {}", parts.join(", "));
+    }
+    if let Some(ms) = v["ms"].as_f64() {
+        out += &format!(" · {:.1} s", ms / 1000.0);
+    }
+    if let Some(cost) = v["cost"].as_f64().filter(|c| *c > 0.0) {
+        out += &format!(" · {cost:.2} USD");
+    }
+    out
+}
+
+impl Dash {
+    pub(super) fn feed<'a>(&self, lines: &'a [Entry], filtered: bool) -> Vec<Row<'a>> {
+        let filter = self.filter.to_lowercase();
+        let here = |i: &Item| {
+            i.machine || i.first.repo.is_none() || !self.elsewhere(i.first.repo.as_deref())
+        };
+        let mut out = vec![];
+        for item in items(lines).into_iter().filter(here) {
+            if filtered && !filter.is_empty() && !item.full().contains(&filter) {
+                continue;
+            }
+            if !item.quiet() || self.unfolded {
+                out.push(Row::Item(item));
+            } else if let Some(Row::Quiet(_, n)) = out.last_mut() {
+                *n += 1;
+            } else {
+                out.push(Row::Quiet(item.first.seq, 1));
+            }
+        }
+        out
+    }
+
+    /// The rows of the sparkline panel.
+    fn spark_height(&self) -> u16 {
+        match self.size.1.saturating_sub(2) {
+            28.. => 6,
+            12.. => 4,
+            _ => 0,
+        }
+    }
+
+    /// The feed rows on screen.
+    pub(super) fn feed_height(&self) -> usize {
+        usize::from(self.size.1.saturating_sub(4 + self.spark_height()))
+    }
+
+    pub(super) fn live(&self, frame: &mut Frame, area: Rect) {
+        let lines = self.paused.as_ref().map_or(&self.log.lines, |p| &p.lines);
+        let now = self.paused.as_ref().map_or(self.now, |p| p.now);
+        let [spark, list] =
+            Layout::vertical([Constraint::Length(self.spark_height()), Constraint::Fill(1)])
+                .areas(area);
+        if spark.height > 0 {
+            self.per_minute(frame, spark, lines, now);
+        }
+
+        let total = self.feed(lines, false).len();
+        let view = self.feed(lines, true);
+        let mut title = "what reached Claude · 24 h".to_string();
+        if !self.filter.is_empty() {
+            title += &format!(" · /{} · {} of {total} lines", self.filter, view.len());
+        }
+        if let Some(p) = &self.paused {
+            let live = self.feed(&self.log.lines, true);
+            let new = live.iter().filter(|r| r.seq() > p.since).count();
+            title += &format!(" · PAUSED, {new} new");
+        }
+        let block = keyed(&title, &[("recall", TEAL), ("pick", CYAN)], list.width)
+            .padding(Padding::horizontal(1));
+        let inner = block.inner(list);
+        frame.render_widget(block, list);
+
+        let rows = usize::from(inner.height);
+        let end = match &self.paused {
+            Some(p) => bottom(&view, p.anchor, rows),
+            None => view.len(),
+        };
+        let shown: Vec<Line> = view[end.saturating_sub(rows)..end]
+            .iter()
+            .map(|r| r.line(usize::from(inner.width)))
+            .collect();
+        frame.render_widget(Paragraph::new(shown), inner);
+        if total == 0
+            && let Some(message) = self.quiet_message()
+        {
+            frame.render_widget(Paragraph::new(message).wrap(Wrap { trim: true }), inner);
+        }
+    }
+
+    /// Why there is no line to show, when the log or this repo has none.
+    pub(super) fn quiet_message(&self) -> Option<String> {
+        let mut kept = self.log.lines.iter();
+        let quiet = match &self.here {
+            Some(_) if self.narrow => !kept.any(|e| e.repo == self.here),
+            _ => kept.next().is_none(),
+        };
+        let path = self.home.join("log/monot.jsonl");
+        quiet.then(|| match (&self.log.error, self.log.newest_at, &self.here) {
+            (Some(e), None, _) => format!("Cannot read {}: {e}. The dashboard tries again every second.", path.display()),
+            (None, None, _) => format!(
+                "No log line yet. Monot writes {} when a Claude Code session starts with Monot, and each line shows here.",
+                path.display()
+            ),
+            (_, _, Some(here)) if self.narrow => format!("No line from {here} in the last 24 h."),
+            _ => "No log line in the last 24 h.".into(),
+        })
+    }
+
+    fn per_minute(&self, frame: &mut Frame, area: Rect, lines: &[Entry], now: i64) {
+        let mut minutes = [0u64; 60];
+        let prompts = lines
+            .iter()
+            .filter(|e| e.v["event"] == "recall" && !self.elsewhere(e.repo.as_deref()));
+        for e in prompts {
+            let back = (now - e.at).max(0) / 60_000;
+            if back < 60 {
+                minutes[59 - back as usize] += 1;
+            }
+        }
+        let sum: u64 = minutes.iter().sum();
+        let peak = minutes.iter().max().copied().unwrap_or(0);
+        let block = panel("prompts per minute · last hour")
+            .title(
+                Line::styled(
+                    format!(" {sum} prompts · peak {peak}/min "),
+                    super::ui::fg(DIM),
+                )
+                .right_aligned(),
+            )
+            .title_bottom(Line::styled(" 60 min ago ", super::ui::fg(DIM)))
+            .title_bottom(Line::styled(" now ", super::ui::fg(DIM)).right_aligned())
+            .padding(Padding::horizontal(1));
+        let inner = block.inner(area);
+        frame.render_widget(
+            Sparkline::default()
+                .block(block)
+                .data(spread(&minutes, inner.width))
+                .max(peak.max(1))
+                .absent_value_style(super::ui::fg(BORDER))
+                .style(super::ui::fg(TEAL)),
+            area,
+        );
+    }
+}
