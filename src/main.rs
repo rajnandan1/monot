@@ -1,4 +1,5 @@
 mod cli;
+mod dashboard;
 mod extract;
 mod git;
 mod history;
@@ -98,6 +99,9 @@ fn user_command(args: &[&str]) -> Option<std::result::Result<String, String>> {
         ["suggestions"] => cli::suggestions(&cwd(), &home(), None),
         ["suggestions", flag @ ("--apply" | "--drop"), n] => cli::suggestions(&cwd(), &home(), Some((flag, n))),
         ["suggestions", ..] => Err(cli::SUGGESTIONS_HELP.into()),
+        ["dashboard"] => dashboard::run(&home(), &cwd()).map(|()| String::new()),
+        ["dashboard", "--help" | "-h"] => Ok(dashboard::HELP.into()),
+        ["dashboard", ..] => Err(dashboard::HELP.into()),
         ["stats", "--help" | "-h"] => Ok(stats::HELP.into()),
         ["stats", rest @ ..] if rest != ["--job"] => stats::cli(rest),
         _ => return None,

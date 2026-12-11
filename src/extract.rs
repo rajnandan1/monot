@@ -13,11 +13,12 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::time::{Duration, SystemTime};
 
-const QUIET: Duration = Duration::from_secs(30 * 60);
+pub(crate) const QUIET: Duration = Duration::from_secs(30 * 60);
 const POLL: Duration = Duration::from_secs(60);
 // ken: 1 MB tail, whole file past it; raise when a live check finds a worker slow on a long last line
 const TAIL: u64 = 1 << 20;
-const STRIKES: u32 = 3;
+pub(crate) const STRIKES: u32 = 3;
+pub(crate) const OFF: &str = "extract = false in extract.toml";
 /// Ticket 26 took the top 5 and set the switch to 10 for when a target showed up at ranks 6 to 10: the live test's
 /// repeated built-in file ranked 8th (build step 7).
 const CANDIDATES: usize = 10;
@@ -212,7 +213,7 @@ pub fn work() -> crate::Result<()> {
     }
     let settings = || {
         Settings::load(&crate::home())
-            .and_then(|s| if s.extract { Ok(s) } else { Err("extract = false in extract.toml".into()) })
+            .and_then(|s| if s.extract { Ok(s) } else { Err(OFF.into()) })
             .inspect_err(|why| crate::log(json!({"event": "extract", "off": why})))
     };
     if settings().is_err() {
@@ -322,7 +323,7 @@ fn next_due(
 
 /// When the session's last turn ended, in ms since 1970: `turn::last_time` over the transcript's tail, then over the
 /// whole file, then the mtime, which something outside Monot touches in bulk.
-fn quiet_clock(transcript: &Path, meta: &fs::Metadata) -> i64 {
+pub(crate) fn quiet_clock(transcript: &Path, meta: &fs::Metadata) -> i64 {
     let last = |from: u64| {
         let mut f = fs::File::open(transcript).ok()?;
         f.seek(SeekFrom::Start(from)).ok()?;
