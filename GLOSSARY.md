@@ -267,6 +267,10 @@ _Avoid_: Claude Code provider (Anthropic does not permit "Claude Code" as a name
 A session whose transcript's last line with a timestamp is at least 30 minutes old. A quiet session can still resume; its later turns are extracted when it goes quiet again.
 _Avoid_: idle, finished, stale
 
+**Due**:
+A queued session that extraction should take now: it has turns past its cursor, it is not failed, and it has ended or is quiet.
+_Avoid_: pending, ready, backlog
+
 **Cursor**:
 How far extraction has read a session's transcript. Writing the default settings file moves it to the end of each queued transcript, so those turns count as read. The next run sends the whole session again, with the part before the cursor marked as context, and asks only for facts from the turns past it.
 _Avoid_: offset, checkpoint, watermark
@@ -404,6 +408,18 @@ _Avoid_: cost per hit, ROI
 **Uses file**:
 `uses.jsonl` in the home: one line per memory with `delivered` (the gate's injections and the delivered picks), `used` (the used signal's yes), `sessions_used` (the sessions with a yes) and `last_used` (the local day of the last yes, or null). The stats job rewrites it whole from the whole log on each run. A day that ended more than 72 hours ago keeps its counts in `stats/uses-days.jsonl`, so a run reads only the transcripts of the later days; the first run counts every day the log holds. A push, a hot cache line or any other kind of log line counts nothing. The stats job also copies the file into a table of the index, where the hot cache and demotion read it, so the prompt path reads no new file.
 _Avoid_: usage table, hit counts, use counts
+
+**Dashboard**:
+The live terminal screen that `monot dashboard` opens: what Monot is doing now, whether anything is stuck, and how the daily stats moved over the days.
+_Avoid_: TUI, monitor, console, stats view
+
+**Live feed**:
+The list on the dashboard's first screen with one line for each thing Monot did: a recall, a pick that reached Claude or was dropped, a session start list, a tool call, an extraction outcome, a redaction, an error or an update. Bookkeeping lines of the log, such as each dedupe decision, are left out.
+_Avoid_: log view, activity stream, event list, tail
+
+**Health check**:
+One row of the dashboard that says whether one part of Monot needs a look: fine, or a warning with the one fact behind it. The dashboard has three, for errors, extraction and updates. A warning clears by itself when its cause passes.
+_Avoid_: alert, alarm, status, monitor
 
 ### Updating
 

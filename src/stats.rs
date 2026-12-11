@@ -82,7 +82,7 @@ struct Facts {
 
 /// One local day's row (spec section 4): every field, in this order.
 #[derive(Serialize, Default)]
-struct Row {
+pub(crate) struct Row {
     day: String,
     written_at: u64,
     versions: Vec<String>,
@@ -456,7 +456,7 @@ fn bump(counts: &mut Counts, key: &Value) {
 }
 
 /// The day's numbers that come from the log alone.
-fn count(lines: &[&Value]) -> Row {
+pub(crate) fn count(lines: &[&Value]) -> Row {
     let mut r = Row::default();
     let mut sessions = HashSet::new();
     let (mut hook, mut pick_ms, mut extraction_ms) = (vec![], vec![], vec![]);
