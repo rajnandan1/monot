@@ -1,0 +1,201 @@
+use ratatui::Frame;
+use ratatui::layout::Rect;
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::symbols::Marker;
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{Axis, Block, BorderType, Dataset, GraphType, Paragraph};
+use std::borrow::Cow;
+
+pub(super) const TEAL: Color = Color::Rgb(45, 212, 191);
+pub(super) const CYAN: Color = Color::Rgb(56, 189, 248);
+pub(super) const VIOLET: Color = Color::Rgb(167, 139, 250);
+pub(super) const SLATE: Color = Color::Rgb(100, 116, 139);
+pub(super) const GREEN: Color = Color::Rgb(74, 222, 128);
+pub(super) const YELLOW: Color = Color::Rgb(250, 204, 21);
+pub(super) const RED: Color = Color::Rgb(248, 113, 113);
+pub(super) const TEXT: Color = Color::Rgb(215, 220, 229);
+pub(super) const DIM: Color = Color::Rgb(112, 121, 140);
+pub(super) const BORDER: Color = Color::Rgb(58, 66, 86);
+pub(super) const TRACK: Color = Color::Rgb(30, 41, 53);
+
+pub(super) fn fg(color: Color) -> Style {
+    Style::new().fg(color)
+}
+
+pub(super) fn bold(color: Color) -> Style {
+    fg(color).add_modifier(Modifier::BOLD)
+}
+
+pub(super) fn span<'a>(text: impl Into<Cow<'a, str>>, color: Color) -> Span<'a> {
+    Span::styled(text, fg(color))
+}
+
+pub(super) fn panel(title: &str) -> Block<'static> {
+    Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(fg(BORDER))
+        .title(Line::styled(format!(" {title} "), bold(TEXT)))
+}
+
+pub(super) fn legend(items: &[(&'static str, Color)]) -> Line<'static> {
+    let mut spans = vec![];
+    for (name, color) in items {
+        spans.push(span(" ● ", *color));
+        spans.push(span(*name, DIM));
+    }
+    spans.push(Span::raw(" "));
+    Line::from(spans).right_aligned()
+}
+
+/// A panel with its legend at the top right, or at the bottom when the title needs the top.
+pub(super) fn keyed(title: &str, items: &[(&'static str, Color)], width: u16) -> Block<'static> {
+    let legend = legend(items);
+    if title.chars().count() + legend.width() + 4 <= usize::from(width) {
+        panel(title).title(legend)
+    } else {
+        panel(title).title_bottom(legend)
+    }
+}
+
+pub(super) fn cut(text: &str, width: usize) -> String {
+    // Logged error text comes from outside, so no control character may reach the terminal.
+    let clean: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    if clean.chars().count() <= width {
+        return clean;
+    }
+    clean
+        .chars()
+        .take(width.saturating_sub(1))
+        .chain(['…'])
+        .collect()
+}
+
+/// Cuts a styled line to `width` columns.
+pub(super) fn fit(spans: Vec<Span<'static>>, width: usize) -> Line<'static> {
+    let total: usize = spans.iter().map(|s| s.content.chars().count()).sum();
+    let mut left = width;
+    let mut out = vec![];
+    for s in spans {
+        let n = s.content.chars().count();
+        if total <= width || n < left {
+            left = left.saturating_sub(n);
+            out.push(Span::styled(cut(&s.content, n), s.style));
+        } else {
+            out.push(Span::styled(cut(&format!("{}…", s.content), left), s.style));
+            break;
+        }
+    }
+    Line::from(out)
+}
+
+/// Breaks `text` at spaces into lines of `width` columns, the first one of `first`. A longer word
+/// is split, so no character is dropped.
+pub(super) fn wrap(text: &str, first: usize, width: usize) -> Vec<String> {
+    let mut out = vec![String::new()];
+    for word in cut(text, usize::MAX).split(' ') {
+        let mut word: Vec<char> = word.chars().collect();
+        loop {
+            let room = if out.len() == 1 { first } else { width };
+            let line = out.last_mut().unwrap();
+            let used = line.chars().count();
+            let gap = usize::from(used > 0);
+            if used + gap + word.len() <= room {
+                line.extend((gap == 1).then_some(' ').into_iter().chain(word));
+                break;
+            }
+            if used == 0 {
+                let rest = word.split_off(room.max(1).min(word.len()));
+                line.extend(word);
+                word = rest;
+                if word.is_empty() {
+                    break;
+                }
+            }
+            out.push(String::new());
+        }
+    }
+    out
+}
+
+/// `cut`, but a version that the cut would split is dropped whole.
+pub(super) fn cut_whole(text: &str, width: usize) -> String {
+    if text.chars().count() <= width {
+        return cut(text, width);
+    }
+    let kept: String = text.chars().take(width.saturating_sub(1)).collect();
+    let start = kept.rfind(' ').map_or(0, |i| i + 1);
+    let token = text[start..].split(' ').next().unwrap_or("");
+    let version = token
+        .as_bytes()
+        .windows(3)
+        .any(|w| w[0].is_ascii_digit() && w[1] == b'.' && w[2].is_ascii_digit());
+    let end = if version && start + token.len() > kept.len() {
+        start
+    } else {
+        kept.len()
+    };
+    cut(&format!("{}…", &text[..end]), width)
+}
+
+/// The name a person knows a memory by.
+pub(super) fn short_name(address: &str) -> &str {
+    let name = address.rsplit('/').next().unwrap_or(address);
+    match name.split_once("--") {
+        Some((_, branch)) if address.contains("/handoffs/") => branch,
+        _ => name,
+    }
+}
+
+pub(super) fn age(ms: i64) -> String {
+    match ms.max(0) / 1000 {
+        s @ ..60 => format!("{s} s"),
+        s @ ..3600 => format!("{} min", s / 60),
+        s @ ..172_800 => format!("{} h", s / 3600),
+        s => format!("{} days", s / 86400),
+    }
+}
+
+/// Spreads `values` over `width` columns. A column that stands for several values shows the highest.
+pub(super) fn spread(values: &[u64], width: u16) -> Vec<u64> {
+    let (len, width) = (values.len(), usize::from(width));
+    (0..width)
+        .map(|x| {
+            let from = x * len / width;
+            let to = ((x + 1) * len / width).max(from + 1);
+            values[from..to].iter().copied().max().unwrap_or(0)
+        })
+        .collect()
+}
+
+pub(super) fn ends(frame: &mut Frame, area: Rect, left: &str, right: &str) {
+    frame.render_widget(Paragraph::new(span(left, DIM)), area);
+    frame.render_widget(Paragraph::new(span(right, DIM)).right_aligned(), area);
+}
+
+/// The next of 1, 2, 4, 5 and 10 times a power of ten.
+pub(super) fn nice_max(value: f64) -> f64 {
+    let step = 10f64.powf(value.max(1.0).log10().floor());
+    [1.0, 2.0, 4.0, 5.0, 10.0]
+        .iter()
+        .map(|m| m * step)
+        .find(|m| *m >= value)
+        .unwrap_or(value)
+}
+
+pub(super) fn line_set(points: &[(f64, f64)], color: Color) -> Dataset<'_> {
+    Dataset::default()
+        .data(points)
+        .marker(Marker::Braille)
+        .graph_type(GraphType::Line)
+        .style(fg(color))
+}
+
+pub(super) fn axis(bounds: [f64; 2], labels: Vec<String>) -> Axis<'static> {
+    Axis::default()
+        .bounds(bounds)
+        .labels(labels.into_iter().map(|l| Line::styled(l, fg(DIM))))
+        .style(fg(BORDER))
+}

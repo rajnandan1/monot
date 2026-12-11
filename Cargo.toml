@@ -1,6 +1,6 @@
 [package]
 name = "monot"
-version = "0.20.0"
+version = "0.21.0"
 edition = "2024"
 description = "A recall layer for Claude Code: hands a session the right past context, fast"
 repository = "https://github.com/rajnandan1/monot"

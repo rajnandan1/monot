@@ -410,15 +410,19 @@ _Avoid_: cost per hit, ROI
 _Avoid_: usage table, hit counts, use counts
 
 **Dashboard**:
-The live terminal screen that `monot dashboard` opens: what Monot is doing now, whether anything is stuck, and how the daily stats moved over the days.
+The live terminal screen that `monot dashboard` opens, with three tabs: the Overview tab, the Live feed tab and the Trends tab. It shows how often memory reaches Claude, what Monot is doing now, whether anything is stuck, and how the last 30 days went.
 _Avoid_: TUI, monitor, console, stats view
 
+**Overview tab**:
+The first tab of the dashboard: the share of the prompts of the last 24 hours that got a memory, by recall, by pick only or as a handoff record, with prompts per hour, hook time, the most used memories and the health checks. A prompt counts once: by recall when the gate injected a memory, else by pick only when a `deliver` line of its session followed within 180 seconds, else as a handoff record when one was pushed to it. The count of pushes also shows on its own.
+_Avoid_: home screen, summary page, main view
+
 **Live feed**:
-The list on the dashboard's first screen with one line for each thing Monot did: a recall, a pick that reached Claude or was dropped, a session start list, a tool call, an extraction outcome, a redaction, an error or an update. Bookkeeping lines of the log, such as each dedupe decision, are left out.
+The list on the dashboard's second tab with one line for each thing Monot did: a prompt that got a memory, a pick that Monot dropped, a session start list, a tool call, an extraction outcome, a redaction, an error or an update. A run of prompts that got no memory is one line with their count. Bookkeeping lines of the log, such as each dedupe decision, are left out.
 _Avoid_: log view, activity stream, event list, tail
 
 **Health check**:
-One row of the dashboard that says whether one part of Monot needs a look: fine, or a warning with the one fact behind it. The dashboard has three, for errors, extraction and updates. A warning clears by itself when its cause passes.
+One entry on the Overview tab that says whether one part of Monot needs a look: fine, or a warning with the one fact behind it. The dashboard has three, for errors, extraction and updates. A warning clears by itself when its cause passes.
 _Avoid_: alert, alarm, status, monitor
 
 ### Updating

@@ -1,0 +1,1978 @@
+use super::overview::slices;
+use super::trends::percent_runs;
+use super::*;
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
+use serde_json::json;
+use std::f64::consts::TAU;
+use std::io::Write;
+use ui::age;
+
+const APP: &str = "github.com/acme/app";
+const SHOP: &str = "github.com/acme/shop";
+const HOME: &str = "/Users/dev/.monot";
+
+fn at(time: &str) -> i64 {
+    record::parse_iso(&format!("2026-12-11T{time}Z")).unwrap() as i64 * 1000
+}
+
+fn now() -> i64 {
+    at("14:24:40")
+}
+
+fn hms(at: i64) -> String {
+    let s = (at / 1000).rem_euclid(86_400);
+    format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+}
+
+fn state() -> Dash {
+    let mut d = Dash::new(
+        HOME.into(),
+        Some(APP.into()),
+        "0.21.0".into(),
+        now() - 60_000,
+    );
+    d.now = now();
+    d.clock = hms(now());
+    d.today = now() / DAY_MS;
+    d
+}
+
+/// Reads `v` as a log line written at `when`, with times already local.
+fn add_at(d: &mut Dash, when: i64, repo: &str, mut v: Value) {
+    v["at"] = json!(when);
+    let (started, seq) = (d.started, d.log.seq);
+    d.log
+        .push(when, v, now(), started, || hms(when), || when / DAY_MS);
+    if !repo.is_empty() {
+        let branch = if repo == APP {
+            "fix-login"
+        } else {
+            "add-cart-api"
+        };
+        for e in d.log.lines.iter_mut().filter(|e| e.seq > seq) {
+            (e.repo, e.branch) = (Some(repo.into()), Some(branch.into()));
+        }
+        for u in d.log.uses.iter_mut().filter(|u| u.seq > seq) {
+            u.repo = Some(repo.into());
+        }
+    }
+}
+
+fn add(d: &mut Dash, time: &str, repo: &str, v: Value) {
+    add_at(d, at(time), repo, v);
+}
+
+fn app(name: &str) -> String {
+    format!("{APP}/{name}")
+}
+
+/// A recall line whose gate injected `injected`.
+fn recall(sid: &str, ms: i64, injected: &[&str]) -> Value {
+    pushed(sid, ms, injected, injected)
+}
+
+/// A recall line with `injected`, of which only `candidates` passed the gate; the rest were pushed.
+fn pushed(sid: &str, ms: i64, injected: &[&str], candidates: &[&str]) -> Value {
+    let candidates: Vec<Value> = candidates.iter().map(|a| json!({"address": a})).collect();
+    json!({"event": "recall", "session": sid, "started_at": 1000, "ended_at": 1000 + ms,
+           "injected": injected, "candidates": candidates})
+}
+
+fn deliver(sid: &str, memory: &str) -> Value {
+    json!({"event": "deliver", "session": sid, "memory": memory, "chars": 798})
+}
+
+fn mcp(sid: &str, tool: &str, mut detail: Value) -> Value {
+    detail["event"] = json!("mcp");
+    detail["session"] = json!(sid);
+    detail["tool"] = json!(tool);
+    detail
+}
+
+const A: &str = "app00001-session";
+const S: &str = "shop0001-session";
+
+/// A made-up day: prompts in most of the last 24 hours, then each kind of feed line.
+fn busy() -> Dash {
+    let mut d = state();
+    let steps = app("deploy-steps");
+    let port = app("test-db-port");
+    let fix = app("handoffs/me--fix-login");
+    let cart = format!("{SHOP}/handoffs/me--add-cart-api");
+    // Hours before 14:00, then the prompts of that hour, those with a recall injection and
+    // those with a pick only. Every third of these hours ends with 3 prompts with only a handoff record.
+    let hours = [
+        (23, 6, 2, 1),
+        (22, 9, 3, 1),
+        (21, 4, 1, 0),
+        (20, 7, 2, 1),
+        (19, 11, 4, 2),
+        (18, 8, 1, 1),
+        (16, 3, 1, 0),
+        (14, 5, 2, 0),
+        (6, 4, 1, 1),
+        (5, 10, 4, 2),
+        (4, 14, 5, 2),
+        (3, 6, 1, 0),
+        (2, 9, 3, 1),
+        (1, 12, 4, 2),
+    ];
+    for (back, prompts, recalls, picks) in hours {
+        for i in 0..prompts {
+            let when = at("14:00:00") - back * HOUR_MS + i * 60_000;
+            let sid = format!("hour{back:02}-{i}");
+            let memory = [&steps, &port, "global/use-pnpm"][(i % 3) as usize % 3];
+            let injected: &[&str] = if i < recalls { &[memory] } else { &[] };
+            let ms = 20 + 9 * i + if back == 4 && i > 11 { 900 } else { back };
+            add_at(&mut d, when, APP, recall(&sid, ms, injected));
+            if (recalls..recalls + picks).contains(&i) {
+                add_at(&mut d, when + 4000, APP, deliver(&sid, &steps));
+            }
+        }
+        for i in 0..if back % 3 == 0 { 3 } else { 0 } {
+            let when = at("14:00:00") - back * HOUR_MS + (prompts + i) * 60_000;
+            let sid = format!("handoff{back:02}-{i}");
+            add_at(&mut d, when, APP, pushed(&sid, 40, &[&fix], &[]));
+        }
+    }
+    add(
+        &mut d,
+        "14:02:00",
+        "",
+        json!({"event": "error", "cmd": "habits", "error": "database is locked"}),
+    );
+    add(
+        &mut d,
+        "14:02:01",
+        APP,
+        json!({"event": "habits", "session": A, "lines": 19, "global": 3, "repo": 16}),
+    );
+    for memory in [
+        "builtin/-home-dev-app-memory-release-process",
+        &steps,
+        &port,
+    ] {
+        add(
+            &mut d,
+            "14:02:01",
+            APP,
+            json!({"event": "hot", "session": A, "memory": memory}),
+        );
+    }
+    add(
+        &mut d,
+        "14:02:03",
+        APP,
+        json!({"event": "pushed", "session": A, "address": fix, "how": "branch"}),
+    );
+    add(
+        &mut d,
+        "14:02:03",
+        APP,
+        pushed(A, 35, &[&fix, &steps], &[&steps]),
+    );
+    add(
+        &mut d,
+        "14:02:06",
+        APP,
+        json!({"event": "pick_drop", "session": A, "memory": port, "reason": "no_tool_call"}),
+    );
+    add(&mut d, "14:04:40", SHOP, recall(S, 30, &[]));
+    add(
+        &mut d,
+        "14:05:12",
+        SHOP,
+        mcp(S, "history", json!({"mode": "search", "hits": 8})),
+    );
+    add(&mut d, "14:06:00", APP, recall(A, 28, &[]));
+    add(&mut d, "14:06:30", APP, deliver(A, &steps));
+    add(
+        &mut d,
+        "14:08:20",
+        APP,
+        json!({"event": "extract", "session": A, "to": 9, "proposed": 7, "new": 3,
+               "replaced": 1, "skipped": 3, "ms": 68_800, "cost": 0.0}),
+    );
+    for _ in 0..2 {
+        add(
+            &mut d,
+            "14:09:02",
+            APP,
+            json!({"event": "redacted", "session": A, "rule": "generic-api-key", "section": "extract"}),
+        );
+    }
+    add(
+        &mut d,
+        "14:11:58",
+        "",
+        json!({"event": "extract", "stop": "new binary"}),
+    );
+    add(&mut d, "14:12:10", SHOP, recall(S, 22, &[]));
+    add(&mut d, "14:13:40", SHOP, pushed(S, 25, &[&cart], &[]));
+    add(&mut d, "14:15:00", APP, recall(A, 31, &[]));
+    add(
+        &mut d,
+        "14:15:31",
+        SHOP,
+        json!({"event": "extract", "session": S, "to": 9, "proposed": 4, "new": 1,
+               "replaced": 2, "reconciled": 1, "skipped": 1, "ms": 57_800}),
+    );
+    add(
+        &mut d,
+        "14:18:09",
+        "",
+        json!({"event": "update", "step": "binary", "result": "updated",
+               "from": "0.20.0", "to": "0.21.0"}),
+    );
+    add(
+        &mut d,
+        "14:19:44",
+        SHOP,
+        json!({"event": "pushed", "session": S, "address": cart, "how": "branch"}),
+    );
+    add(
+        &mut d,
+        "14:19:44",
+        SHOP,
+        pushed(S, 41, &[&cart, "global/use-pnpm"], &["global/use-pnpm"]),
+    );
+    add(
+        &mut d,
+        "14:21:10",
+        APP,
+        mcp(A, "recall", json!({"address": steps})),
+    );
+    add(&mut d, "14:22:30", APP, recall(A, 37, &[]));
+    d.failed = 3;
+    d
+}
+
+fn draw_in(d: &mut Dash, width: u16, height: u16) -> Terminal<TestBackend> {
+    d.size = (width, height);
+    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    terminal.draw(|f| draw(f, d)).unwrap();
+    terminal
+}
+
+fn rows(d: &mut Dash, width: u16, height: u16) -> Vec<String> {
+    let terminal = draw_in(d, width, height);
+    let buffer = terminal.backend().buffer();
+    (0..height)
+        .map(|y| {
+            (0..width)
+                .map(|x| buffer[(x, y)].symbol())
+                .collect::<String>()
+                .trim_end()
+                .to_string()
+        })
+        .collect()
+}
+
+fn screen(d: &mut Dash, width: u16, height: u16) -> String {
+    rows(d, width, height).join("\n")
+}
+
+fn press(d: &mut Dash, code: KeyCode) -> bool {
+    d.key(KeyEvent::new(code, KeyModifiers::NONE))
+}
+
+fn on(tab: Tab) -> Dash {
+    let mut d = busy();
+    d.tab = tab;
+    d
+}
+
+/// A made-up month: prompts in the log with one day without any, and a daily stats row per day.
+fn month() -> Dash {
+    let mut d = state();
+    d.tab = Tab::Trends;
+    let mut daily = String::new();
+    for i in 0..30u64 {
+        let when = now() - (29 - i as i64) * DAY_MS;
+        let prompts = if i == 11 { 0 } else { 6 + (i * 7) % 9 };
+        for p in 0..prompts {
+            let injected: &[&str] = if p < 1 + (i * 3) % 5 { &["m/a"] } else { &[] };
+            let sid = format!("day{i:02}-{p}");
+            add_at(
+                &mut d,
+                when + p as i64 * 1000,
+                "",
+                recall(&sid, 20, injected),
+            );
+        }
+        let row = json!({"day": &record::iso((when / 1000) as u64)[..10], "index_size": 120 + i * 9,
+            "used_signal": {"yes": 2 + i % 4, "judged": 6},
+            "facts": {"new": 3 + i % 6, "replaced": 1 + i % 3, "reconciled": i % 2, "skipped": (i * 5) % 4}});
+        daily += &format!("{row}\n");
+    }
+    d.daily = Daily::parse(daily.as_bytes());
+    d
+}
+
+const OVERVIEW: [&str; 36] = [
+    " ◆ monot 0.21.0   Overview │ Live feed │ Trends                                   all repos · newest log line 2 min ago",
+    "╭ memory reached Claude · last 24 h ───────────────────────────────────────────────────────────────────────────────────╮",
+    "│       ⠄⠄⠅⠅⣿⣿⣶⣦⣄                                      64 of 128 prompts got a memory                                  │",
+    "│     ⠄⠅⠅⠅⠅⠅⣿⣿⣿⣿⣿⣷⣄                                                                                                    │",
+    "│    ⠅⠅⠅⠅⠁⠁  ⠈⠙⢿⣿⣿⣿⡆   ██▀▀▀▀  ██▀▀██  ▀▀  ██          ███████████████████████████████                                 │",
+    "│   ⠅⠅⠅⠅⠁      ⠈⣿⣿⣿⣿   ▀▀▀▀██  ██  ██    ██            ⣿ by recall 36                                                  │",
+    "│   ⠅⠅⠅⠅        ⠿⠿⠿⠿   ▀▀▀▀▀▀  ▀▀▀▀▀▀  ██  ▄▄          ⠭ by pick only 15                                               │",
+    "│    ⠅⠅⠅⠅⠄    ⡠⠬⠭⠭⠭⠅                                   ⡇ handoff record 13                                             │",
+    "│    ⠁⠅⠅⠅⠅⠅⠅⡇⡇⡇⡏⡭⠭⠉                                    ⠅ no memory 64                                                  │",
+    "│      ⠁⠁⠅⠅⠅⡇⡇⠇⠇⠋                                        pushes 2                                                      │",
+    "╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯",
+    "╭ prompts per hour · 24 h ───────────────────────────── ● all ● reached ╮╭ hook time · 24 h · log ──────── ● p50 ● p95 ╮",
+    "│                                                         █             ││2000 ms│                              ⡀      │",
+    "│            ▂  ▂                                         █        ▆    ││       │                             ⢠⢣      │",
+    "│   ▁        █  █                                      ▅  █  ▁  ▁  █    ││       │                             ⡜⠸⡀     │",
+    "│   █        █  █                                      █  █  █  █  █  ▄ ││       │ ⣀   ⢀⡠⢄⣀                   ⢠⠃ ⢇  ⣀⡄ │",
+    "│▃  █  █  █  █▃ █                                   █  █▃ ██ █  █  █▃ █ ││       │⠒⠒⢄⢀⡠⠒⠉⠒⠤⠤⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⠤⠤⠤⣀⣀⣀⢀⠔⠊⠱⡀⢀⡠⠔⢢⡄│",
+    "│█  █▂ █▂ █  ██ █▆          ▆                       █▆ ██ ██ █▂ █▂ ██ █▂││       │   ⠁                 ⠉⠉⠉⠉⠉⠉⠁   ⠈⠁   ⠑│",
+    "│█▅ ██ ██ █▅ ██ ██    ▅     █▁                      ██ ██ ██ ██ ██ ██ ██││10 ms  │                                     │",
+    "│██ ██ ██ ██ ██ ██    █▄    ██                      ██ ██ ██ ██ ██ ██ ██││       └─────────────────────────────────────│",
+    "│   16    18    20    22    00    02    04    06    08    10    12    14││   15:00                03:00             now│",
+    "╰────────────────────────────────────────────────────────────── peak 14 ╯╰─────────────────────────────────────────────╯",
+    "╭ most used memories · 7 days ──────────────────────────────────────────╮╭ health ─────────────────────────────────────╮",
+    "│ deploy-steps  34 ████████████████████████████████████████████████████ ││ ● errors     warning                        │",
+    "│ fix-login     13 ███████████████████                                  ││   1 in 24 h · newest habits 22 min ago:     │",
+    "│ test-db-port  10 ███████████████                                      ││   database is locked                        │",
+    "│ use-pnpm       7 ██████████                                           ││ ● extraction fine                           │",
+    "│ add-cart-api   2 ███                                                  ││   0 due · 0 failed in 24 h, 3 in all        │",
+    "│                                                                       ││ ● updates    fine                           │",
+    "│                                                                       ││   binary 0.21.0                             │",
+    "│                                                                       ││                                             │",
+    "│                                                                       ││                                             │",
+    "│                                                                       ││                                             │",
+    "│                                                                       ││                                             │",
+    "╰───────────────────────────────────────────────────────────────────────╯╰─────────────────────────────────────────────╯",
+    " q quit  tab next  r this repo  1 2 3 jump",
+];
+
+const OVERVIEW_SMALL: [&str; 24] = [
+    " ◆ monot 0.21.0   Overview │ Live feed │ Trends    all repos · newest 2 min ago",
+    "╭ memory reached Claude · last 24 h ───────────────────────────────────────────╮",
+    "│  █████████████████████████64 of 128 prompts · 50%                            │",
+    "│  ⣿ by recall 36  ⠭ by pick only 15  ⡇ handoff record 13  ⠅ no memory 64      │",
+    "│    pushes 2                                                                  │",
+    "╰──────────────────────────────────────────────────────────────────────────────╯",
+    "╭ per hour · 24 h ──── ● all ● reached ╮╭ hook time · 24 h · log ─ ● p50 ● p95 ╮",
+    "│       ▂▂▂                   ▁▁█   ▄▄ ││2000 ms│                        ⢠     │",
+    "│▂▂▇▇▄▄▄███                 ▄▄███▇▇▇██▅││       │                       ⢀⠏⡆    │",
+    "│██████████  ▅  █           ███████████││       │⣀⠤⡀⢀⣀⡀⣀⡀               ⡜⣀⢣⢀⣀⢄ │",
+    "│                                      ││       │⠉⠉⠢⠒⠉⠈⠑⠒⠤⠤⠔⠒⠒⠒⠒⠒⠒⠤⠤⠤⠤⠤⠔⠉ ⠣⠔⠒⠑⢄│",
+    "│       ▂                     ▂▂▄   ▂▂ ││10 ms  │                              │",
+    "│▅▅▆▆▆▅▅███  ▁  ▃           █████▆▆▆██▆││       └──────────────────────────────│",
+    "│15:00                              now││   15:00             03:00         now│",
+    "╰───────────────────────────── peak 14 ╯╰──────────────────────────────────────╯",
+    "╭ most used memories · 7 days ─╮╭ health ──────────────────────────────────────╮",
+    "│ deploy-steps  34 ███████████ ││ ● errors     warning 1 in 24 h · newest      │",
+    "│ fix-login     13 ████        ││   habits 22 min ago: database is locked      │",
+    "│ test-db-port  10 ███         ││ ● extraction fine 0 due · 0 failed in 24 h,  │",
+    "│ use-pnpm       7 ██          ││   3 in all                                   │",
+    "│ add-cart-api   2             ││ ● updates    fine binary 0.21.0              │",
+    "│                              ││                                              │",
+    "╰──────────────────────────────╯╰──────────────────────────────────────────────╯",
+    " q quit  tab next  r this repo  1 2 3 jump",
+];
+
+const OVERVIEW_FLOOR: [&str; 21] = [
+    " ◆ monot 0.21.0   Overview │ Live feed │ Trends             all repos",
+    "╭ memory reached Claude · last 24 h ─────────────────────────────────╮",
+    "│  ████████████████████64 of 128 prompts · 50%                       │",
+    "│  ⣿ by recall 36  ⠭ by pick only 15  ⡇ handoff record 13            │",
+    "│  ⠅ no memory 64    pushes 2                                        │",
+    "╰────────────────────────────────────────────────────────────────────╯",
+    "╭ per hour · 24 h ────────────────╮╭ hook ms · log ───── ● p50 ● p95 ╮",
+    "│  ▂   ▄▄▄                ▃▃█▂▂▂▅▁││2000 ms│                   ⢠⠢⡀   │",
+    "│▆▆███████ ▃  ▅          █████████││10 ms  │⠉⠉⠒⠉⠉⠑⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠉⠉⠒⠒⠊⠢│",
+    "│▁▁▂▂▂▁▃▂▂    ▁          ▂▃▃▄▂▂▂▃▂││       └─────────────────────────│",
+    "│15:00                         now││   15:00          03:00       now│",
+    "╰────── ● all ● reached ─ peak 14 ╯╰─────────────────────────────────╯",
+    "╭ most used · 7 days ──────╮╭ health ────────────────────────────────╮",
+    "│ deploy-steps  34 ███████ ││ ● errors     warning 1 in 24 h ·       │",
+    "│ fix-login     13 ██      ││   newest habits 22 min ago: database   │",
+    "│ test-db-port  10 ██      ││   is locked                            │",
+    "│ use-pnpm       7 █       ││ ● extraction fine 0 due · 0 failed in  │",
+    "│ add-cart-api   2         ││   24 h, 3 in all                       │",
+    "│                          ││ ● updates    fine binary 0.21.0        │",
+    "╰──────────────────────────╯╰────────────────────────────────────────╯",
+    " q quit  tab next  r this repo  1 2 3 jump",
+];
+
+const LIVE: [&str; 36] = [
+    " ◆ monot 0.21.0   Overview │ Live feed │ Trends                                   all repos · newest log line 2 min ago",
+    "╭ prompts per minute · last hour ────────────────────────────────────────────────────────────── 8 prompts · peak 1/min ╮",
+    "│                                                                         ██  ██  ██         ████  ██        ██  ██    │",
+    "│                                                                         ██  ██  ██         ████  ██        ██  ██    │",
+    "│                                                                         ██  ██  ██         ████  ██        ██  ██    │",
+    "│                                                                         ██  ██  ██         ████  ██        ██  ██    │",
+    "╰ 60 min ago ───────────────────────────────────────────────────────────────────────────────────────────────────── now ╯",
+    "╭ what reached Claude · 24 h ─────────────────────────────────────────────────────────────── ● recall ● handoff ● pick ╮",
+    "│ 13:00  app          memory  recall deploy-steps                                                                      │",
+    "│ 13:01  app          memory  recall test-db-port                                                                      │",
+    "│ 13:02  app          memory  recall use-pnpm                                                                          │",
+    "│ 13:03  app          memory  recall deploy-steps                                                                      │",
+    "│ 13:04  app          memory  pick deploy-steps                                                                        │",
+    "│ 13:05  app          memory  pick deploy-steps                                                                        │",
+    "│        · 6 prompts, no memory needed                                                                                 │",
+    "│ 14:02  -            error   habits: database is locked                                                               │",
+    "│ 14:02  app          habits  19 lines (3 global, 16 repo)                                                             │",
+    "│ 14:02  app          hot     3 memories: -home-dev-app-memory-release-process, deploy-steps, test-db-port             │",
+    "│ 14:02  app          memory  recall deploy-steps   handoff fix-login                                                  │",
+    "│ 14:02  app          pick    dropped test-db-port: no tool call                                                       │",
+    "│        · 1 prompt, no memory needed                                                                                  │",
+    "│ 14:05  shop         tool    history search · 8 hits                                                                  │",
+    "│ 14:06  app          memory  pick deploy-steps                                                                        │",
+    "│ 14:08  app          extract 7 facts: 3 new, 1 replaced, 3 skipped · 68.8 s                                           │",
+    "│ 14:09  app          secret  2 redacted (generic-api-key) in extract                                                  │",
+    "│ 14:11  -            extract stopped: new binary                                                                      │",
+    "│        · 1 prompt, no memory needed                                                                                  │",
+    "│ 14:13  shop         memory  handoff add-cart-api                                                                     │",
+    "│        · 1 prompt, no memory needed                                                                                  │",
+    "│ 14:15  shop         extract 4 facts: 1 new, 2 replaced, 1 reconciled, 1 skipped · 57.8 s                             │",
+    "│ 14:18  -            update  binary 0.20.0 to 0.21.0                                                                  │",
+    "│ 14:19  shop         memory  recall use-pnpm   handoff add-cart-api                                                   │",
+    "│ 14:21  app          tool    recall deploy-steps                                                                      │",
+    "│        · 1 prompt, no memory needed                                                                                  │",
+    "╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯",
+    " q quit  tab next  e quiet  r this repo  / filter  space pause  ↑↓ scroll  end follow  1 2 3 jump",
+];
+
+const LIVE_UNFOLDED: [&str; 36] = [
+    " ◆ monot 0.21.0   Overview │ Live feed │ Trends                                   all repos · newest log line 2 min ago",
+    "╭ prompts per minute · last hour ────────────────────────────────────────────────────────────── 8 prompts · peak 1/min ╮",
+    "│                                                                         ██  ██  ██         ████  ██        ██  ██    │",
+    "│                                                                         ██  ██  ██         ████  ██        ██  ██    │",
+    "│                                                                         ██  ██  ██         ████  ██        ██  ██    │",
+    "│                                                                         ██  ██  ██         ████  ██        ██  ██    │",
+    "╰ 60 min ago ───────────────────────────────────────────────────────────────────────────────────────────────────── now ╯",
+    "╭ what reached Claude · 24 h ─────────────────────────────────────────────────────────────── ● recall ● handoff ● pick ╮",
+    "│ 13:05  app          memory  pick deploy-steps                                                                        │",
+    "│ 13:06  app          recall  75 ms · nothing injected                                                                 │",
+    "│ 13:07  app          recall  84 ms · nothing injected                                                                 │",
+    "│ 13:08  app          recall  93 ms · nothing injected                                                                 │",
+    "│ 13:09  app          recall  102 ms · nothing injected                                                                │",
+    "│ 13:10  app          recall  111 ms · nothing injected                                                                │",
+    "│ 13:11  app          recall  120 ms · nothing injected                                                                │",
+    "│ 14:02  -            error   habits: database is locked                                                               │",
+    "│ 14:02  app          habits  19 lines (3 global, 16 repo)                                                             │",
+    "│ 14:02  app          hot     3 memories: -home-dev-app-memory-release-process, deploy-steps, test-db-port             │",
+    "│ 14:02  app          memory  recall deploy-steps   handoff fix-login                                                  │",
+    "│ 14:02  app          pick    dropped test-db-port: no tool call                                                       │",
+    "│ 14:04  shop         recall  30 ms · nothing injected                                                                 │",
+    "│ 14:05  shop         tool    history search · 8 hits                                                                  │",
+    "│ 14:06  app          memory  pick deploy-steps                                                                        │",
+    "│ 14:08  app          extract 7 facts: 3 new, 1 replaced, 3 skipped · 68.8 s                                           │",
+    "│ 14:09  app          secret  2 redacted (generic-api-key) in extract                                                  │",
+    "│ 14:11  -            extract stopped: new binary                                                                      │",
+    "│ 14:12  shop         recall  22 ms · nothing injected                                                                 │",
+    "│ 14:13  shop         memory  handoff add-cart-api                                                                     │",
+    "│ 14:15  app          recall  31 ms · nothing injected                                                                 │",
+    "│ 14:15  shop         extract 4 facts: 1 new, 2 replaced, 1 reconciled, 1 skipped · 57.8 s                             │",
+    "│ 14:18  -            update  binary 0.20.0 to 0.21.0                                                                  │",
+    "│ 14:19  shop         memory  recall use-pnpm   handoff add-cart-api                                                   │",
+    "│ 14:21  app          tool    recall deploy-steps                                                                      │",
+    "│ 14:22  app          recall  37 ms · nothing injected                                                                 │",
+    "╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯",
+    " q quit  tab next  e fold  r this repo  / filter  space pause  ↑↓ scroll  end follow  1 2 3 jump",
+];
+
+const LIVE_FLOOR: [&str; 9] = [
+    " ◆ monot  Overview │ Live feed │ Trends",
+    "╭ what reached Claude · 24 h ──────────╮",
+    "│ 14:15  shop   extract 4 facts: 1 ne… │",
+    "│ 14:18  -      update  to 0.21.0      │",
+    "│ 14:19  shop   memory  recall use-pn… │",
+    "│ 14:21  app    tool    recall deploy… │",
+    "│        · 1 prompt, no memory needed  │",
+    "╰─────────── ● recall ● handoff ● pick ╯",
+    " q quit tab next e quiet r this repo …",
+];
+
+const TRENDS: [&str; 36] = [
+    " ◆ monot 0.21.0   Overview │ Live feed │ Trends                                     all repos · newest log line 0 s ago",
+    "╭ prompts that got a memory · 30 days · 86 of 289 · 29% ───────────────────────────────────────────────────────────────╮",
+    "│100% │                                                                                                                │",
+    "│     │                                                                    ⢀⢆                                          │",
+    "│     │                                                 ⢠⢢                 ⡎⠈⢆                                         │",
+    "│     │           ⡠⢄⡀                ⡰⠑⠢⢄⡀             ⢠⠃ ⢣               ⡸  ⠘⡄                                        │",
+    "│50   │         ⢀⠔⠁ ⠈⠑⠢⡀            ⡔⠁   ⠈⢆           ⢠⠃   ⢣        ⢀⡀   ⢰⠁   ⠸⡀       ⡔⠤⣀                ⡰⠑⠢⢄    ⣀⡀   │",
+    "│     │   ⣀⠤⣀  ⡠⠊      ⠑⡄    ⡠⠒⠤⣀ ⢀⠎      ⠈⢢         ⢠⠃     ⢣      ⡰⠁⠈⠑⠢⢤⠃     ⠱⡀    ⢀⠎   ⠑⠢⠤⠒⠒⠉⠑⠒⠤⣀    ⢀⠜    ⠉⠒⠉⠉ ⠈⠑⠢⢄│",
+    "│     │⠤⠒⠉   ⠉⠒⠁        ⠘⢄ ⡠⠊    ⠉⠊         ⠱⡀       ⠁       ⠑⠢⡀ ⢠⠊             ⠉⠒⠤⣀⢠⠊              ⠉⠢⣀⢠⠊              │",
+    "│0    │                  ⠈⠊                  ⠑                 ⠈⠑⠁                  ⠁                  ⠁               │",
+    "│     └────────────────────────────────────────────────────────────────────────────────────────────────────────────────│",
+    "│12 Nov                                                     26 Nov                                               11 Dec│",
+    "╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯",
+    "╭ useful rate ──────────────────────────────── 57% overall ╮╭ memory count ───────────────────────────── 381 on 11 Dec ╮",
+    "│100% │                                                    ││400  │                                               ⢀⣀⣀⣀⣤│",
+    "│     │    ⢀⢴     ⢀⢴      ⡴⡀     ⡴⡀     ⡴⡀     ⡠⡆     ⡠⡆   ││     │                                      ⢀⣀⣀⣀⣤⣤⣶⣾⣿⣿⣿⣿⣿⣿│",
+    "│     │   ⡔⠁ ⡇   ⡔⠁ ⡇   ⡠⠊ ⢣   ⡠⠊ ⢣   ⡠⠊ ⢣   ⢠⠊ ⢸   ⢠⠊ ⢸   ││     │                             ⢀⣀⣀⣀⣤⣤⣶⣶⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿│",
+    "│50   │ ⢀⠜   ⢸ ⢀⠜   ⢸ ⢀⠔⠁  ⠘⡄⢀⠔⠁  ⠘⡄⢀⠔⠁  ⠘⡄ ⡠⠃   ⡇ ⡠⠃   ⡇ ⡠││250  │                     ⣀⣀⣀⣠⣤⣶⣶⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿│",
+    "│     │⠔⠁     ⠗⠁     ⠗⠁     ⠱⠊     ⠱⠊     ⠱⠊     ⠸⠊     ⠸⠊ ││     │             ⢀⣀⣠⣤⣴⣶⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿│",
+    "│     │                                                    ││     │     ⣀⣠⣤⣴⣶⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿│",
+    "│0    │                                                    ││100  │⣶⣾⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿│",
+    "│     └────────────────────────────────────────────────────││     └────────────────────────────────────────────────────│",
+    "│12 Nov                       26 Nov                 11 Dec││12 Nov                       26 Nov                 11 Dec│",
+    "╰──────────────────────────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯",
+    "╭ facts extracted per day ──────────────────────────────────────────────────── ● new ● replaced ● reconciled ● skipped ╮",
+    "│   20                                                                                                                 │",
+    "│                                                                                                                      │",
+    "│                        ▄▄                     ██                    ▄▄                    ██                     ▄▄  │",
+    "│                 ▄▄     ▀▀                 ▄▄  ▀▀             ▄▄     ▀▀                 ▄▄ ▀▀             ▄▄      ▀▀  │",
+    "│         ▄▄  ▀▀  ▀▀ ██  ▀▀      ██ ▄▄  ▀▀  ██  ▀▀     ▄▄  ▀▀  ▀▀ ██  ▀▀     ██  ▄▄  ▀▀  ██ ▀▀      ▄▄  ▀▀ ▀▀  ██  ▀▀  │",
+    "│         ▀▀  ██  ▀▀ ██  ██  ▄▄  ▀▀ ██  ▀▀  ██  ██     ▀▀  ██  ▀▀ ██  ██  ▄▄ ▀▀  ██  ▀▀  ██ ██      ▀▀  ██ ▀▀  ██  ██  │",
+    "│      ▀▀ ██  ██  ██ ██  ██  ▀▀  ██ ██  ██  ██  ██ ▀▀  ██  ██  ██ ██  ██  ▀▀ ██  ██  ██  ██ ██  ▀▀  ██  ██ ██  ██  ██  │",
+    "│    0 ██ ██  ██  ██ ██  ██  ██  ██ ██  ██  ██  ██ ██  ██  ██  ██ ██  ██  ██ ██  ██  ██  ██ ██  ██  ██  ██ ██  ██  ██  │",
+    "│      12 Nov                                                                                                    11 Dec│",
+    "╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯",
+    " q quit  tab next  1 2 3 jump",
+];
+
+const TRENDS_FLOOR: [&str; 18] = [
+    " ◆ monot 0.21.0   Overview │ Live feed │ Trends   all repos",
+    "╭ prompts that got a memory · 30 days · 86 of 289 · 29% ───╮",
+    "│100% │     ⢀⡀       ⣀⡀      ⢀⢄       ⡠⢢                   │",
+    "│50   │⠤⠔⠒⠤⠒⠁⠈⠑⠢⡠⠔⠒⠤⠊ ⠈⠑⠢⡀  ⠐⠁ ⠑⠤⠤⠔⠊⠑⠊  ⠑⠒⠤⠔⠊⠑⠒⠒⠒⠒⠒⠤⠒⠉⠑⠒⠉⠉⠒│",
+    "│     └────────────────────────────────────────────────────│",
+    "│12 Nov                       26 Nov                 11 Dec│",
+    "╰──────────────────────────────────────────────────────────╯",
+    "╭ useful rate ── 57% overall ╮╭ memory count 381 on 11 Dec ╮",
+    "│100% │⠤⠔⠒⠤⠔⠒⠤⠔⠒⠤⠔⠒⠤⠔⠒⠤⠔⠒⠤⠔⠒⠤││400  │⣀⣀⣀⣤⣤⣤⣤⣤⣤⣤⣤⣶⣶⣶⣶⣶⣶⣶⣶⣾⣿⣿│",
+    "│     └──────────────────────││     └──────────────────────│",
+    "│12 Nov        26 Nov  11 Dec││12 Nov        26 Nov  11 Dec│",
+    "╰────────────────────────────╯╰────────────────────────────╯",
+    "╭ facts extracted per day ─────────────────────────────────╮",
+    "│   20      ▄  ▄        ▄ ▄      ▄  ▄        ▄▄      ▄   ▄ │",
+    "│    0 ▄▀ ▀ ██ █ ▀ ▀▀ █ █ █▄ ▀ ▀ ██ █ ▀▀ ▀ █ ██ ▄ ▀ ▀█ █ █ │",
+    "│      12 Nov                                        11 Dec│",
+    "╰───────────────── ● new ● replaced ● reconciled ● skipped ╯",
+    " q quit  tab next  1 2 3 jump",
+];
+
+#[test]
+fn the_overview_at_120x36() {
+    assert_eq!(rows(&mut on(Tab::Overview), 120, 36), OVERVIEW);
+}
+
+#[test]
+fn the_overview_at_80x24_has_the_gauge_and_no_pie() {
+    assert_eq!(rows(&mut on(Tab::Overview), 80, 24), OVERVIEW_SMALL);
+}
+
+#[test]
+fn the_live_feed_at_120x36_folds_prompts_without_a_memory() {
+    let mut d = on(Tab::Live);
+    assert_eq!(
+        rows(&mut d, 80, 24)[23],
+        " q quit tab next e quiet r this repo / filter space pause ↑↓ scroll end follow …"
+    );
+    assert_eq!(rows(&mut d, 120, 36), LIVE);
+    assert!(!press(&mut d, KeyCode::Char('e')));
+    assert_eq!(rows(&mut d, 120, 36), LIVE_UNFOLDED);
+    press(&mut d, KeyCode::Char('e'));
+    assert_eq!(rows(&mut d, 120, 36), LIVE);
+}
+
+#[test]
+fn trends_at_120x36() {
+    assert_eq!(rows(&mut month(), 120, 36), TRENDS);
+}
+
+#[test]
+fn each_tab_draws_at_its_smallest_size() {
+    assert_eq!(rows(&mut on(Tab::Overview), 70, 21), OVERVIEW_FLOOR);
+    assert_eq!(rows(&mut on(Tab::Live), 40, 9), LIVE_FLOOR);
+    assert_eq!(rows(&mut month(), 60, 18), TRENDS_FLOOR);
+}
+
+#[test]
+fn each_tab_says_its_smallest_size_below_it() {
+    for (tab, width, height) in [
+        (Tab::Overview, 69, 21),
+        (Tab::Overview, 70, 20),
+        (Tab::Live, 39, 9),
+        (Tab::Live, 40, 8),
+        (Tab::Trends, 59, 18),
+        (Tab::Trends, 60, 17),
+    ] {
+        let (min_width, min_height) = tab.floor();
+        let got = rows(&mut on(tab), width, height);
+        let want = format!(
+            "Make the terminal at least {min_width} by {min_height} to see the {}; it is {width} by {height} now. Tab goes to the next tab, q quits.",
+            tab.name().to_lowercase()
+        );
+        let text: Vec<&str> = got.iter().flat_map(|r| r.split_whitespace()).collect();
+        assert_eq!(text.join(" "), want);
+    }
+}
+
+/// Prompts and prompts that got a memory on 2026-12-11, then the Overview's counts by recall, by
+/// pick only, as a handoff record and with no memory.
+fn reached(lines: &[(i64, Value)]) -> ((u64, u64), [u64; 4]) {
+    let mut d = state();
+    let start = at("12:00:00");
+    for (after, v) in lines {
+        add_at(&mut d, start + after, "", v.clone());
+    }
+    (d.log.days[&(start / DAY_MS)], Dash::counts(&d.prompts()))
+}
+
+#[test]
+fn reached_by_injection_alone() {
+    let lines = [(0, recall("a", 20, &["m/x"])), (1000, recall("b", 20, &[]))];
+    assert_eq!(reached(&lines), ((2, 1), [1, 0, 0, 1]));
+}
+
+#[test]
+fn a_pick_within_180_s_reaches_the_newest_recall_of_its_session() {
+    let lines = [
+        (0, recall("a", 20, &[])),
+        (200_000, recall("a", 20, &[])),
+        (380_000, deliver("a", "m/y")),
+        (381_000, deliver("a", "m/z")),
+    ];
+    assert_eq!(reached(&lines), ((2, 1), [0, 1, 0, 1]));
+    // The first recall is also within 180 s, but the second one is newer.
+    let lines = [
+        (0, recall("a", 20, &["m/x"])),
+        (1000, recall("a", 20, &[])),
+        (2000, deliver("a", "m/y")),
+    ];
+    assert_eq!(reached(&lines), ((2, 2), [1, 1, 0, 0]));
+}
+
+#[test]
+fn a_pick_older_than_180_s_is_not_counted() {
+    let lines = [(0, recall("a", 20, &[])), (180_001, deliver("a", "m/y"))];
+    assert_eq!(reached(&lines), ((1, 0), [0, 0, 0, 1]));
+}
+
+#[test]
+fn a_pick_of_another_session_is_not_counted() {
+    let lines = [(0, recall("a", 20, &[])), (1000, deliver("b", "m/y"))];
+    assert_eq!(reached(&lines), ((1, 0), [0, 0, 0, 1]));
+}
+
+#[test]
+fn recall_and_pick_count_once_as_by_recall() {
+    let lines = [(0, recall("a", 20, &["m/x"])), (1000, deliver("a", "m/y"))];
+    assert_eq!(reached(&lines), ((1, 1), [1, 0, 0, 0]));
+}
+
+#[test]
+fn a_prompt_with_only_a_pushed_record_counts_as_handoff_record() {
+    let lines = [(0, pushed("a", 20, &["r/handoffs/x"], &[]))];
+    assert_eq!(reached(&lines), ((1, 1), [0, 0, 1, 0]));
+}
+
+#[test]
+fn a_pushed_record_and_a_gate_injection_count_by_recall() {
+    let lines = [(0, pushed("a", 20, &["r/handoffs/x", "m/y"], &["m/y"]))];
+    assert_eq!(reached(&lines), ((1, 1), [1, 0, 0, 0]));
+}
+
+#[test]
+fn a_pushed_record_and_a_pick_count_by_pick_only() {
+    let lines = [
+        (0, pushed("a", 20, &["r/handoffs/x"], &[])),
+        (1000, deliver("a", "m/y")),
+    ];
+    assert_eq!(reached(&lines), ((1, 1), [0, 1, 0, 0]));
+}
+
+#[test]
+fn a_feed_line_names_the_handoff_record() {
+    let mut d = state();
+    d.tab = Tab::Live;
+    add(
+        &mut d,
+        "14:00:00",
+        APP,
+        pushed(A, 20, &[&app("handoffs/me--one")], &[]),
+    );
+    assert!(screen(&mut d, 80, 24).contains("memory  handoff one "));
+    add(
+        &mut d,
+        "14:01:00",
+        APP,
+        pushed(A, 20, &[&app("handoffs/me--two"), &app("b")], &[&app("b")]),
+    );
+    assert!(screen(&mut d, 80, 24).contains("memory  recall b   handoff two "));
+}
+
+#[test]
+fn the_percent_per_day_leaves_a_gap_on_a_day_without_prompts() {
+    assert_eq!(
+        percent_runs(&[(4, 2), (0, 0), (3, 1), (2, 2)]),
+        [vec![(0.0, 50.0)], vec![(2.0, 33.0), (3.0, 100.0)]]
+    );
+    let d = month();
+    let first = d.today - 29;
+    let percents: Vec<(f64, f64)> = (0..30u64)
+        .filter(|&i| i != 11)
+        .map(|i| {
+            let prompts = 6 + (i * 7) % 9;
+            let reached = prompts.min(1 + (i * 3) % 5);
+            (i as f64, (reached * 100 / prompts) as f64)
+        })
+        .collect();
+    let runs = percent_runs(&d.reach_days(first));
+    assert_eq!(runs.concat(), percents);
+    assert_eq!(runs.iter().map(Vec::len).collect::<Vec<_>>(), [11, 18]);
+    assert!(!d.log.days.contains_key(&(first + 11)));
+    assert!(d.log.lines.iter().all(|e| e.at >= now() - DAY_MS));
+}
+
+#[test]
+fn the_pie_slices_fill_the_circle() {
+    let angles = slices([36, 15, 4, 65]).unwrap();
+    assert!((angles.iter().sum::<f64>() - TAU).abs() < 1e-9);
+    assert_eq!(slices([0, 0, 0, 1]).unwrap(), [0.0, 0.0, 0.0, TAU]);
+    assert_eq!(slices([0, 0, 0, 0]), None);
+}
+
+#[test]
+fn no_prompt_in_24_hours_shows_a_line_in_place_of_the_pie() {
+    let mut d = state();
+    d.log.newest_at = Some(now() - HOUR_MS);
+    let got = rows(&mut d, 120, 36);
+    assert!(
+        got[2].starts_with("│  No prompts in the last 24 h."),
+        "{}",
+        got[2]
+    );
+    assert!(!got.iter().any(|r| r.contains("got a memory")));
+}
+
+#[test]
+fn without_colour_no_cell_has_one() {
+    for (mut d, colour) in [
+        (on(Tab::Overview), false),
+        (on(Tab::Live), false),
+        (month(), false),
+        (month(), true),
+    ] {
+        d.color = colour;
+        let terminal = draw_in(&mut d, 120, 36);
+        let cells = terminal.backend().buffer().content();
+        let coloured = cells
+            .iter()
+            .any(|c| c.fg != Color::Reset || c.bg != Color::Reset);
+        assert_eq!(coloured, colour);
+    }
+}
+
+#[test]
+fn the_current_tab_is_reversed() {
+    for (tab, x) in [(Tab::Overview, 20), (Tab::Live, 32), (Tab::Trends, 44)] {
+        let terminal = draw_in(&mut on(tab), 120, 36);
+        let reversed: Vec<u16> = (0..120)
+            .filter(|&x| {
+                terminal.backend().buffer()[(x, 0)]
+                    .modifier
+                    .contains(Modifier::REVERSED)
+            })
+            .collect();
+        assert!(reversed.contains(&x), "{tab:?} {reversed:?}");
+        assert!(reversed.len() <= 11);
+    }
+}
+
+#[test]
+fn a_narrow_chart_keeps_the_newest_value() {
+    let mut minutes = [0u64; 60];
+    minutes[59] = 1;
+    assert_eq!(ui::spread(&minutes, 36).last(), Some(&1));
+    assert_eq!(ui::spread(&[1, 2], 4), [1, 1, 2, 2]);
+}
+
+#[test]
+fn the_hour_charts_hold_all_of_the_last_24_hours() {
+    let mut d = state();
+    add_at(&mut d, now() - DAY_MS + 60_000, "", recall("a", 20, &[]));
+    let got = screen(&mut d, 120, 36);
+    assert!(
+        got.contains("peak 1") && !got.contains("no recall in the last 24 h"),
+        "{got}"
+    );
+}
+
+#[test]
+fn a_feed_paused_before_the_first_line_keeps_its_message() {
+    let mut d = state();
+    d.tab = Tab::Live;
+    press(&mut d, KeyCode::Char(' '));
+    let before = rows(&mut d, 80, 24);
+    d.log.newest_at = Some(now());
+    add(&mut d, "14:24:00", APP, recall(A, 20, &[]));
+    assert_eq!(rows(&mut d, 80, 24)[6..22], before[6..22]);
+}
+
+#[test]
+fn a_day_without_a_search_is_not_a_memory_count_of_0() {
+    let mut d = month();
+    d.daily.rows.last_mut().unwrap().1["index_size"] = json!(0);
+    assert!(screen(&mut d, 120, 36).contains(" 372 on 10 Dec "));
+}
+
+/// The braille cells inside the panel whose title holds `title`, without its y axis labels.
+fn plotted(rows: &[String], title: &str) -> usize {
+    let top = rows.iter().position(|r| r.contains(title)).unwrap();
+    let left = rows[top][..rows[top].find(title).unwrap()]
+        .chars()
+        .rev()
+        .position(|c| c == '╭')
+        .map(|back| rows[top][..rows[top].find(title).unwrap()].chars().count() - back - 1)
+        .unwrap();
+    rows[top + 1..]
+        .iter()
+        .map(|r| r.chars().skip(left).collect::<String>())
+        .take_while(|r| !r.starts_with('╰'))
+        .map(|r| {
+            r.chars()
+                .skip(1)
+                .take_while(|&c| c != '╭' && c != '╮')
+                .filter(|c| ('\u{2801}'..='\u{28ff}').contains(c))
+                .count()
+        })
+        .sum()
+}
+
+#[test]
+fn a_lone_day_between_empty_days_draws_its_point() {
+    let mut d = state();
+    d.tab = Tab::Trends;
+    let title = "prompts that got a memory";
+    assert_eq!(plotted(&rows(&mut d, 120, 36), title), 0);
+    add_at(&mut d, now() - 10 * DAY_MS, "", recall("a", 20, &["m/x"]));
+    assert_eq!(plotted(&rows(&mut d, 120, 36), title), 1);
+}
+
+#[test]
+fn hook_time_with_every_recall_in_one_hour_draws_its_point() {
+    let mut d = state();
+    add(&mut d, "14:00:00", APP, recall("a", 20, &[]));
+    add(&mut d, "14:05:00", APP, recall("c", 30, &[]));
+    add(&mut d, "14:10:00", APP, recall("b", 900, &[]));
+    let got = rows(&mut d, 120, 36);
+    assert!(!got.iter().any(|r| r.contains("no recall in the last 24 h")));
+    assert_eq!(plotted(&got, "hook time"), 2);
+}
+
+#[test]
+fn health_shows_long_texts_in_full_at_80x24() {
+    let mut d = state();
+    let error = "recall search: database disk image is malformed while reading the memory index of github.com/acme/app, retry later";
+    let reason = "curl: (6) could not resolve host release-assets.example.invalid after 3 attempts";
+    add(
+        &mut d,
+        "14:02:00",
+        "",
+        json!({"event": "error", "cmd": "habits", "error": error}),
+    );
+    add(
+        &mut d,
+        "09:00:00",
+        "",
+        json!({"event": "update", "step": "plugin", "result": "failed", "reason": reason}),
+    );
+    add(&mut d, "14:00:00", APP, recall(A, 20, &[]));
+    let got = rows(&mut d, 80, 24);
+    // The text of the health panel, without its borders and the spaces that wrapping moved.
+    let left = got
+        .iter()
+        .find_map(|r| r.find("╭ health").map(|i| r[..i].chars().count()))
+        .unwrap();
+    let text: String = got
+        .iter()
+        .flat_map(|r| r.chars().skip(left + 1))
+        .filter(|c| !"│╭╮╰╯─●· ".contains(*c))
+        .collect();
+    for (_, _, want) in d.health() {
+        let want: String = want.chars().filter(|&c| !"· ".contains(c)).collect();
+        assert!(text.contains(&want), "{want}\n{}", got.join("\n"));
+    }
+}
+
+#[test]
+fn a_warning_is_bold() {
+    let row = rows(&mut busy(), 120, 36)
+        .iter()
+        .position(|r| r.contains("errors     warning"))
+        .unwrap() as u16;
+    let terminal = draw_in(&mut busy(), 120, 36);
+    let buffer = terminal.backend().buffer();
+    let bold: String = (0..120)
+        .map(|x| &buffer[(x, row)])
+        .filter(|c| c.modifier.contains(Modifier::BOLD) && c.fg == ui::YELLOW)
+        .map(|c| c.symbol())
+        .collect();
+    assert_eq!(bold, "warning");
+}
+
+#[test]
+fn without_colour_the_four_slice_marks_differ() {
+    for (width, height) in [(120, 36), (80, 24)] {
+        let mut d = on(Tab::Overview);
+        d.color = false;
+        let got = screen(&mut d, width, height);
+        let mut marks: Vec<char> = ["by recall", "by pick only", "handoff record", "no memory"]
+            .iter()
+            .map(|name| {
+                let before = &got[..got.find(&format!(" {name} ")).unwrap()];
+                before.chars().next_back().unwrap()
+            })
+            .collect();
+        assert!(marks.iter().all(|&m| m > ' '), "{marks:?}");
+        marks.sort();
+        marks.dedup();
+        assert_eq!(marks.len(), 4);
+    }
+}
+
+#[test]
+fn the_small_legend_cuts_nothing_at_the_floor() {
+    let mut d = state();
+    let mut n = 0;
+    let mut prompt = |d: &mut Dash, injected: &[&str], candidates: &[&str], picked: bool| {
+        n += 1;
+        let sid = format!("s{n}");
+        add(d, "14:00:00", "", pushed(&sid, 20, injected, candidates));
+        if picked {
+            add(d, "14:00:01", "", deliver(&sid, "m/p"));
+        }
+    };
+    for _ in 0..400 {
+        prompt(&mut d, &["m/a"], &["m/a"], false);
+    }
+    for _ in 0..150 {
+        prompt(&mut d, &[], &[], true);
+    }
+    for _ in 0..120 {
+        prompt(&mut d, &["r/handoffs/x"], &[], false);
+    }
+    for _ in 0..650 {
+        prompt(&mut d, &[], &[], false);
+    }
+    for _ in 0..20 {
+        add(
+            &mut d,
+            "14:00:02",
+            "",
+            json!({"event": "pushed", "session": "s1"}),
+        );
+    }
+    let got = screen(&mut d, 70, 21);
+    for entry in [
+        "by recall 400",
+        "by pick only 150",
+        "handoff record 120",
+        "no memory 650",
+        "pushes 20",
+        "670 of 1320 prompts · 50%",
+    ] {
+        assert!(got.contains(entry), "{entry}\n{got}");
+    }
+}
+
+#[test]
+fn a_narrow_update_row_keeps_its_versions_whole() {
+    let mut d = state();
+    d.tab = Tab::Live;
+    add(
+        &mut d,
+        "14:00:00",
+        "",
+        json!({"event": "update", "step": "binary", "result": "updated", "from": "0.20.0", "to": "0.21.0"}),
+    );
+    for (width, want) in [
+        (80, "update  binary 0.20.0 to 0.21.0"),
+        (46, "update  0.20.0 to 0.21.0"),
+        (40, "update  to 0.21.0"),
+    ] {
+        let got = screen(&mut d, width, 9);
+        assert!(got.contains(want), "{width}\n{got}");
+    }
+    let failed = "plugin failed: wants 1.2.3 here";
+    assert_eq!(ui::cut_whole(failed, 25), "plugin failed: wants …");
+    assert_eq!(ui::cut_whole(failed, 28), "plugin failed: wants 1.2.3 …");
+}
+
+#[test]
+fn the_feed_and_most_used_name_a_memory_the_same_way() {
+    let mut d = state();
+    let record = app("handoffs/me--fix-login");
+    let line = pushed(A, 20, &[&record, "global/use-pnpm"], &["global/use-pnpm"]);
+    add(&mut d, "14:00:00", APP, line);
+    let overview = screen(&mut d, 120, 36);
+    d.tab = Tab::Live;
+    let live = screen(&mut d, 120, 36);
+    assert!(
+        live.contains("memory  recall use-pnpm   handoff fix-login "),
+        "{live}"
+    );
+    for name in ["fix-login", "use-pnpm"] {
+        assert!(overview.contains(&format!("│ {name}")), "{overview}");
+    }
+    assert!(!overview.contains("me--") && !overview.contains("global/"));
+    // The filter still finds the full address.
+    d.filter = "handoffs/me--fix".into();
+    assert!(screen(&mut d, 120, 36).contains("handoff fix-login"));
+}
+
+#[test]
+fn a_version_is_whole_or_absent() {
+    let mut d = on(Tab::Live);
+    d.version = "10.100.1000".into();
+    assert!(rows(&mut d, 80, 24)[0].starts_with(" ◆ monot 10.100.1000  "));
+    assert!(rows(&mut d, 40, 9)[0].starts_with(" ◆ monot  Overview "));
+}
+
+#[test]
+fn a_pick_joins_the_line_of_its_prompt_when_it_arrives() {
+    let mut d = state();
+    d.tab = Tab::Live;
+    add(&mut d, "14:00:00", APP, recall(A, 20, &[]));
+    let feed = |d: &mut Dash| rows(d, 80, 24)[6..9].join("\n");
+    assert!(feed(&mut d).contains("· 1 prompt, no memory needed"));
+    add(&mut d, "14:00:05", APP, deliver(A, &app("a")));
+    assert!(feed(&mut d).contains("│ 14:00  app          memory  pick a "));
+    assert!(!feed(&mut d).contains("no memory"));
+    add(&mut d, "14:01:00", APP, recall(A, 20, &[&app("b")]));
+    add(&mut d, "14:01:05", APP, deliver(A, &app("c")));
+    assert!(feed(&mut d).contains("memory  recall b   pick c "));
+    // Too late for a prompt, the pick keeps its own line.
+    add(&mut d, "14:10:00", APP, deliver(A, &app("d")));
+    assert!(feed(&mut d).contains("pick    delivered d · 798 chars"));
+}
+
+#[test]
+fn a_paused_feed_does_not_change_and_its_folds_do_not_grow() {
+    let mut d = on(Tab::Live);
+    press(&mut d, KeyCode::Char(' '));
+    let before = rows(&mut d, 120, 36);
+    assert!(before[7].contains("· PAUSED, 0 new"), "{}", before[7]);
+
+    // This one would grow the fold at the bottom of the feed.
+    add(&mut d, "14:23:59", APP, recall(A, 20, &[]));
+    add(&mut d, "14:24:00", APP, recall(A, 20, &[]));
+    add(&mut d, "14:24:01", APP, deliver(A, &app("late-pick")));
+    add(&mut d, "14:24:02", APP, recall(A, 20, &[]));
+    for _ in 0..3 {
+        add(&mut d, "14:24:03", APP, mcp(A, "stats", json!({})));
+    }
+    d.now += 5 * 60_000;
+    d.log.lines.drain(..100);
+    let after = rows(&mut d, 120, 36);
+    assert!(after[7].contains("· PAUSED, 5 new"), "{}", after[7]);
+    assert_eq!(after[..7], before[..7]);
+    assert_eq!(after[8..], before[8..]);
+
+    press(&mut d, KeyCode::Char(' '));
+    let live = screen(&mut d, 120, 36);
+    assert!(live.contains("late-pick") && live.contains("· 2 prompts, no memory needed"));
+}
+
+#[test]
+fn r_narrows_the_overview_and_the_live_feed() {
+    let mut d = on(Tab::Overview);
+    assert!(!press(&mut d, KeyCode::Char('r')));
+    let got = screen(&mut d, 120, 36);
+    assert!(got.contains("repo app · newest"));
+    assert!(got.contains("62 of 124 prompts got a memory"), "{got}");
+    assert!(got.contains("pushes 1"));
+    assert!(!got.contains("add-cart-api"));
+    d.tab = Tab::Live;
+    let got = screen(&mut d, 120, 36);
+    assert!(!got.contains(" shop "), "{got}");
+    assert!(got.contains("-            error"));
+    assert!(got.contains("r all repos"));
+    d.tab = Tab::Trends;
+    assert!(rows(&mut d, 120, 36)[0].contains("all repos"));
+}
+
+#[test]
+fn a_filter_and_its_count() {
+    let mut d = on(Tab::Live);
+    press(&mut d, KeyCode::Char('/'));
+    for c in "History".chars() {
+        press(&mut d, KeyCode::Char(c));
+    }
+    let got = rows(&mut d, 120, 36);
+    assert!(got[7].contains("· /History · 1 of "), "{}", got[7]);
+    assert!(
+        got[8].contains("tool    history search · 8 hits"),
+        "{}",
+        got[8]
+    );
+    assert!(got[9].trim_matches(['│', ' ']).is_empty(), "{}", got[9]);
+    assert!(got[35].starts_with("/History") && got[35].ends_with("enter keep  esc clear"));
+}
+
+#[test]
+fn a_narrowed_feed_drops_a_pick_error_of_another_repo() {
+    let mut d = busy();
+    let pick = |sid: &str, why: &str| json!({"event": "pick", "session": sid, "skip": "unpublished", "error": why});
+    add(&mut d, "14:23:00", SHOP, pick(S, "late in shop"));
+    add(&mut d, "14:23:01", APP, pick(A, "late in app"));
+    press(&mut d, KeyCode::Char('r'));
+    let picks: Vec<String> = feed::items(&d.log.lines)
+        .iter()
+        .map(|i| i.detail())
+        .filter(|t| t.starts_with("pick: "))
+        .collect();
+    assert_eq!(picks.len(), 2);
+    d.tab = Tab::Live;
+    let got = screen(&mut d, 120, 36);
+    assert!(got.contains("pick: late in app") && !got.contains("late in shop"));
+}
+
+#[test]
+fn hidden_lines_alone_leave_the_feed_empty_without_the_quiet_message() {
+    let mut d = state();
+    d.tab = Tab::Live;
+    add(
+        &mut d,
+        "14:00:00",
+        SHOP,
+        json!({"event": "pushed", "session": S}),
+    );
+    add(
+        &mut d,
+        "14:00:00",
+        SHOP,
+        json!({"event": "dedupe", "session": S}),
+    );
+    assert!(!screen(&mut d, 80, 24).contains("No line"));
+    d.narrow = true;
+    assert!(screen(&mut d, 80, 24).contains("No line from github.com/acme/app in the last 24 h."));
+    add(
+        &mut d,
+        "14:01:00",
+        APP,
+        json!({"event": "dedupe", "session": A}),
+    );
+    assert!(!screen(&mut d, 80, 24).contains("No line"));
+}
+
+#[test]
+fn the_errors_warning() {
+    let mut d = state();
+    assert_eq!(d.health()[0], ("errors", false, "none in 24 h".to_string()));
+    add(
+        &mut d,
+        "14:02:00",
+        "",
+        json!({"event": "error", "cmd": "habits", "error": "database is locked"}),
+    );
+    assert_eq!(
+        d.health()[0],
+        (
+            "errors",
+            true,
+            "1 in 24 h · newest habits 22 min ago: database is locked".to_string()
+        )
+    );
+    add(
+        &mut d,
+        "14:23:00",
+        APP,
+        json!({"event": "pick", "skip": "error", "error": "no\u{1b}[2J answer"}),
+    );
+    let got = screen(&mut d, 120, 36);
+    assert!(
+        got.contains("newest pick 1 min ago") && !got.contains('\u{1b}'),
+        "{got}"
+    );
+}
+
+#[test]
+fn the_extraction_warning() {
+    let mut d = state();
+    d.due = vec![now() - 3 * HOUR_MS, now() - HOUR_MS / 2];
+    d.failed = 10;
+    add(
+        &mut d,
+        "12:24:00",
+        "",
+        json!({"event": "extract", "stop": "rate limited"}),
+    );
+    assert_eq!(
+        d.health()[1],
+        ("extraction", true, "2 due, oldest quiet for 3 h · 0 failed in 24 h, 10 in all · stopped 2 h ago: rate limited".to_string())
+    );
+    d.due = vec![];
+    add(
+        &mut d,
+        "14:24:00",
+        APP,
+        json!({"event": "extract", "strike": "invalid json", "strikes": 3, "failed": true}),
+    );
+    assert_eq!(
+        d.health()[1],
+        (
+            "extraction",
+            true,
+            "0 due · 1 failed in 24 h, 10 in all".to_string()
+        )
+    );
+}
+
+#[test]
+fn the_updates_warning() {
+    let mut d = state();
+    add(
+        &mut d,
+        "09:00:00",
+        "",
+        json!({"event": "update", "step": "plugin", "result": "failed", "reason": "exit status 1"}),
+    );
+    assert_eq!(
+        d.health()[2],
+        (
+            "updates",
+            true,
+            "binary 0.21.0 · plugin update failed 5 h ago: exit status 1".to_string()
+        )
+    );
+    let got = screen(&mut d, 80, 24);
+    assert!(got.contains("● updates    warning"), "{got}");
+}
+
+#[test]
+fn extraction_turned_off_does_not_warn_on_waiting_sessions() {
+    let mut d = state();
+    d.due = vec![now() - 3 * HOUR_MS];
+    add(
+        &mut d,
+        "12:24:00",
+        "",
+        json!({"event": "extract", "off": extract::OFF}),
+    );
+    let (_, warns, text) = d.health()[1].clone();
+    assert!(!warns);
+    assert_eq!(
+        text,
+        "1 due, oldest quiet for 3 h · 0 failed in 24 h, 0 in all · off 2 h ago: extract = false in extract.toml"
+    );
+    add(
+        &mut d,
+        "14:24:00",
+        "",
+        json!({"event": "extract", "off": "unknown provider x in extract.toml"}),
+    );
+    assert!(d.health()[1].1);
+}
+
+fn db() -> Connection {
+    Connection::open_in_memory().unwrap()
+}
+
+fn folder(name: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("monot-dashboard-{}-{name}", std::process::id()));
+    let _ = fs::remove_dir_all(&path);
+    path
+}
+
+/// The text inside the panels, as one run of words.
+fn words(d: &mut Dash, tab: Tab) -> String {
+    d.tab = tab;
+    screen(d, 80, 24)
+        .replace(['│', '╭', '╮', '╰', '╯', '─'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn assert_new_install(mut d: Dash) {
+    d.tick(&db(), now());
+    d.home = HOME.into();
+    let message = "No log line yet. Monot writes /Users/dev/.monot/log/monot.jsonl when a Claude Code session \
+                   starts with Monot, and each line shows here.";
+    for tab in [Tab::Overview, Tab::Live] {
+        let got = words(&mut d, tab);
+        assert!(got.contains("no log line yet"), "{got}");
+        assert!(got.contains(message), "{got}");
+    }
+}
+
+#[test]
+fn a_missing_home() {
+    let mut d = state();
+    d.home = folder("frame-missing");
+    assert_new_install(d);
+}
+
+#[test]
+fn an_empty_home() {
+    let mut d = state();
+    d.home = folder("frame-empty");
+    fs::create_dir_all(&d.home).unwrap();
+    let home = d.home.clone();
+    assert_new_install(d);
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn a_quiet_home() {
+    let mut d = state();
+    d.log.newest_at = Some(now() - 3 * DAY_MS);
+    assert!(words(&mut d, Tab::Overview).contains("No prompts in the last 24 h."));
+    let got = words(&mut d, Tab::Live);
+    assert!(got.contains("newest 3 days ago"), "{got}");
+    assert!(screen(&mut d, 120, 36).contains("newest log line 3 days ago"));
+    assert!(got.contains("No log line in the last 24 h."));
+    d.narrow = true;
+    assert!(
+        words(&mut d, Tab::Live).contains("No line from github.com/acme/app in the last 24 h.")
+    );
+}
+
+#[test]
+fn an_unreadable_log() {
+    let mut d = state();
+    d.log.error = Some("permission denied".into());
+    let message = "Cannot read /Users/dev/.monot/log/monot.jsonl: permission denied. The dashboard tries again every second.";
+    for tab in [Tab::Overview, Tab::Live] {
+        let got = words(&mut d, tab);
+        assert!(got.contains(message), "{got}");
+        let header = &rows(&mut d, 120, 36)[0];
+        assert!(
+            header.ends_with("all repos · cannot read the log: permission denied"),
+            "{header}"
+        );
+    }
+}
+
+#[test]
+fn no_daily_stats() {
+    let mut d = state();
+    let got = words(&mut d, Tab::Trends);
+    assert!(
+        got.contains(
+            "No daily stats yet. The stats job writes /Users/dev/.monot/stats/daily.jsonl at the start of a Claude \
+             Code session, at most once a day. The last 24 h are on the Overview tab."
+        ),
+        "{got}"
+    );
+    assert!(got.contains("30 days · no prompts"), "{got}");
+    d.daily.error = Some("permission denied".into());
+    assert!(
+        words(&mut d, Tab::Trends)
+            .contains("Cannot read /Users/dev/.monot/stats/daily.jsonl: permission denied.")
+    );
+}
+
+#[test]
+fn ages_round_down_and_change_unit() {
+    let (min, hour) = (60_000, HOUR_MS);
+    let cases = [
+        (59_999, "59 s"),
+        (min, "1 min"),
+        (59 * min, "59 min"),
+        (60 * min, "1 h"),
+        (47 * hour, "47 h"),
+        (48 * hour, "2 days"),
+        (-5, "0 s"),
+    ];
+    for (ms, want) in cases {
+        assert_eq!(age(ms), want);
+    }
+}
+
+#[test]
+fn a_repo_name_of_13_characters_is_cut() {
+    let mut d = state();
+    d.tab = Tab::Live;
+    for (time, name) in [("14:00:00", "twelve-chars"), ("14:00:01", "thirteen-char")] {
+        add(
+            &mut d,
+            time,
+            &format!("github.com/acme/{name}"),
+            json!({"event": "mcp", "tool": "stats"}),
+        );
+    }
+    let got = screen(&mut d, 80, 24);
+    assert!(got.contains("14:00  twelve-chars tool    stats"), "{got}");
+    assert!(got.contains("14:00  thirteen-ch… tool    stats"), "{got}");
+}
+#[test]
+fn every_other_feed_detail_reads_as_decided() {
+    let mut d = state();
+    d.tab = Tab::Live;
+    let a = app("a");
+    let cases = [
+        (
+            mcp("s", "recall", json!({"addresses": [a, a, a]})),
+            "tool    recall search · 3 memories",
+        ),
+        (
+            mcp("s", "remember", json!({"address": a})),
+            "tool    remember a",
+        ),
+        (
+            mcp("s", "remember", json!({"dropped": "aws-access-token"})),
+            "tool    remember refused: aws-access-token",
+        ),
+        (
+            mcp("s", "forget", json!({"address": a})),
+            "tool    forget a",
+        ),
+        (mcp("s", "stats", json!({})), "tool    stats"),
+        (
+            mcp("s", "history", json!({"mode": "list", "sessions": 12})),
+            "tool    history list · 12 sessions",
+        ),
+        (
+            mcp(
+                "s",
+                "history",
+                json!({"mode": "read", "of": "3f2a9c1d-0000"}),
+            ),
+            "tool    history read 3f2a9c1d",
+        ),
+        (
+            json!({"event": "pick_drop", "memory": a, "reason": "ledger"}),
+            "pick    dropped a: already in context",
+        ),
+        (
+            json!({"event": "extract", "strike": "invalid json", "strikes": 1, "failed": false}),
+            "extract strike 1 of 3: invalid json",
+        ),
+        (
+            json!({"event": "extract", "strike": "invalid json", "strikes": 3, "failed": true}),
+            "extract failed after 3 strikes: invalid json",
+        ),
+        (
+            json!({"event": "extract", "off": "no extract.toml"}),
+            "extract off: no extract.toml",
+        ),
+        (
+            json!({"event": "extract", "to": 1, "proposed": 1, "new": 1, "dropped": {"empty": 2}, "cost": 0.42}),
+            "extract 1 fact: 1 new, 2 dropped · 0.42 USD",
+        ),
+        (
+            json!({"event": "update", "step": "plugin", "result": "failed", "reason": "exit status 1"}),
+            "update  plugin failed: exit status 1",
+        ),
+    ];
+    for (v, want) in cases {
+        add(&mut d, "14:00:00", APP, v);
+        let row = rows(&mut d, 120, 36)
+            .into_iter()
+            .rfind(|r| r.starts_with("│ 14:00"))
+            .unwrap();
+        assert_eq!(
+            row.trim_end_matches('│').trim_end(),
+            format!("│ 14:00  app          {want}")
+        );
+    }
+    let before = feed::items(&d.log.lines).len();
+    for event in [
+        "dedupe",
+        "pushed",
+        "skipped",
+        "settled",
+        "hop",
+        "trunk",
+        "ledger_cleared",
+        "retired",
+        "restore",
+    ] {
+        add(&mut d, "14:00:00", APP, json!({"event": event}));
+    }
+    add(
+        &mut d,
+        "14:00:00",
+        APP,
+        json!({"event": "pick", "skip": "cap"}),
+    );
+    add(
+        &mut d,
+        "14:00:00",
+        APP,
+        json!({"event": "pick_drop", "memory": null, "reason": "late"}),
+    );
+    add(
+        &mut d,
+        "14:00:00",
+        APP,
+        json!({"event": "update", "step": "binary", "result": "current"}),
+    );
+    assert_eq!(feed::items(&d.log.lines).len(), before);
+    for rule in ["b", "a", "b"] {
+        add(
+            &mut d,
+            "14:00:01",
+            APP,
+            json!({"event": "redacted", "session": "s", "rule": rule, "section": "flag"}),
+        );
+    }
+    add(
+        &mut d,
+        "14:00:01",
+        APP,
+        json!({"event": "redacted", "session": "s", "rule": "a", "section": "command"}),
+    );
+    let details: Vec<String> = feed::items(&d.log.lines)
+        .iter()
+        .skip(before)
+        .map(|i| i.detail())
+        .collect();
+    assert_eq!(
+        details,
+        ["3 redacted (a, b) in flag", "1 redacted (a) in command"]
+    );
+}
+
+fn key(d: &mut Dash, c: char) {
+    press(d, KeyCode::Char(c));
+}
+
+#[test]
+fn q_and_control_c_quit_and_tabs_switch() {
+    let ctrl_c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL);
+    let mut d = busy();
+    assert_eq!(d.tab, Tab::Overview);
+    assert!(press(&mut d, KeyCode::Char('q')));
+    assert!(d.key(ctrl_c));
+    assert!(!press(&mut d, KeyCode::Char('c')));
+    for want in [Tab::Live, Tab::Trends, Tab::Overview] {
+        press(&mut d, KeyCode::Tab);
+        assert_eq!(d.tab, want);
+    }
+    for (c, want) in [('3', Tab::Trends), ('2', Tab::Live), ('1', Tab::Overview)] {
+        key(&mut d, c);
+        assert_eq!(d.tab, want);
+    }
+    for tab in [Tab::Overview, Tab::Trends] {
+        d.tab = tab;
+        for code in [
+            KeyCode::Char('e'),
+            KeyCode::Char('/'),
+            KeyCode::Char(' '),
+            KeyCode::Up,
+        ] {
+            press(&mut d, code);
+        }
+        assert!(!d.unfolded && !d.typing && d.paused.is_none());
+    }
+    key(&mut d, 'r');
+    assert!(!d.narrow, "Trends stays all repos");
+    d.tab = Tab::Live;
+    key(&mut d, '/');
+    key(&mut d, '3');
+    assert_eq!((d.tab, d.filter.as_str()), (Tab::Live, "3"));
+    assert!(d.key(ctrl_c));
+}
+
+#[test]
+fn r_narrows_only_inside_a_repo() {
+    let mut d = busy();
+    key(&mut d, 'r');
+    assert!(d.narrow);
+    key(&mut d, 'r');
+    assert!(!d.narrow);
+    d.here = None;
+    key(&mut d, 'r');
+    assert!(!d.narrow);
+    assert!(!screen(&mut d, 80, 24).contains("this repo"));
+}
+
+#[test]
+fn slash_types_a_filter_that_enter_keeps_and_esc_clears() {
+    let mut d = on(Tab::Live);
+    for code in [
+        KeyCode::Char('/'),
+        KeyCode::Char('q'),
+        KeyCode::Char('x'),
+        KeyCode::Backspace,
+        KeyCode::Enter,
+    ] {
+        assert!(!press(&mut d, code));
+    }
+    assert_eq!((d.filter.as_str(), d.typing), ("q", false));
+    key(&mut d, '/');
+    assert_eq!((d.filter.as_str(), d.typing), ("q", true));
+    press(&mut d, KeyCode::Esc);
+    assert_eq!((d.filter.as_str(), d.typing), ("", false));
+}
+
+#[test]
+fn space_pauses_and_resumes_and_the_arrows_scroll() {
+    let mut d = on(Tab::Live);
+    let last = |d: &mut Dash| rows(d, 80, 24)[21].clone();
+    let newest = last(&mut d);
+    assert!(newest.contains("1 prompt, no memory needed"), "{newest}");
+    key(&mut d, ' ');
+    assert!(d.paused.is_some());
+    key(&mut d, ' ');
+    assert!(d.paused.is_none());
+    press(&mut d, KeyCode::Down);
+    assert!(d.paused.is_none(), "down while following does nothing");
+    press(&mut d, KeyCode::Up);
+    key(&mut d, 'k');
+    assert!(d.paused.is_some(), "scrolling up pauses");
+    assert!(last(&mut d).contains("shop         memory  recall use-pnpm   handoff add-cart-api"));
+    press(&mut d, KeyCode::Down);
+    key(&mut d, 'j');
+    assert_eq!(last(&mut d), newest);
+    assert!(d.paused.is_some());
+    press(&mut d, KeyCode::PageUp);
+    assert_ne!(last(&mut d), newest);
+    press(&mut d, KeyCode::PageDown);
+    assert_eq!(last(&mut d), newest);
+    for (home, end) in [
+        (KeyCode::Home, KeyCode::End),
+        (KeyCode::Char('g'), KeyCode::Char('G')),
+    ] {
+        press(&mut d, home);
+        let first = rows(&mut d, 80, 24)[6].clone();
+        assert!(first.contains("memory  recall"), "{first}");
+        press(&mut d, end);
+        assert!(d.paused.is_none());
+        assert_eq!(last(&mut d), newest);
+    }
+}
+
+struct Reader {
+    dash: Dash,
+    db: Connection,
+    now: i64,
+}
+
+impl Reader {
+    fn new(name: &str) -> Reader {
+        let now = now_ms();
+        let home = folder(name);
+        fs::create_dir_all(home.join("log")).unwrap();
+        Reader {
+            dash: Dash::new(home, None, "0.20.0".into(), now - HOUR_MS),
+            db: db(),
+            now,
+        }
+    }
+
+    fn path(&self, rel: &str) -> PathBuf {
+        self.dash.home.join(rel)
+    }
+
+    fn put(&self, rel: &str, text: &str) {
+        fs::create_dir_all(self.path(rel).parent().unwrap()).unwrap();
+        fs::write(self.path(rel), text).unwrap();
+    }
+
+    fn append(&self, text: &str) {
+        let mut f = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.path("log/monot.jsonl"))
+            .unwrap();
+        f.write_all(text.as_bytes()).unwrap();
+    }
+
+    fn line(&self, ago: i64, mut v: Value) -> String {
+        v["at"] = json!(self.now - ago);
+        format!("{v}\n")
+    }
+
+    fn tick(&mut self, later: i64) {
+        self.dash.tick(&self.db, self.now + later);
+    }
+
+    fn names(&self) -> Vec<String> {
+        self.dash
+            .log
+            .lines
+            .iter()
+            .map(|e| e.v["n"].as_str().unwrap_or("").to_string())
+            .collect()
+    }
+}
+
+impl Drop for Reader {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dash.home);
+    }
+}
+
+fn named(n: &str) -> Value {
+    json!({"event": "habits", "n": n})
+}
+
+#[test]
+fn reader_01_a_line_without_a_newline_waits_for_the_rest() {
+    let mut r = Reader::new("partial");
+    let two = r.line(5, named("two"));
+    r.append(&r.line(10, named("one")));
+    r.append(&two[..10]);
+    r.tick(0);
+    assert_eq!(r.names(), ["one"]);
+    r.append(&two[10..]);
+    r.tick(1000);
+    assert_eq!(r.names(), ["one", "two"]);
+}
+
+#[test]
+fn reader_02_a_line_that_is_not_json_is_skipped() {
+    let mut r = Reader::new("not-json");
+    r.append(&format!(
+        "not json\n\u{0}\u{0}\n{}",
+        r.line(5, named("one"))
+    ));
+    r.tick(0);
+    assert_eq!(r.names(), ["one"]);
+    assert_eq!(r.dash.log.error, None);
+}
+
+#[test]
+fn reader_03_a_line_without_at_is_skipped() {
+    let mut r = Reader::new("no-at");
+    r.append(&format!("{}\n{}", named("zero"), r.line(5, named("one"))));
+    r.tick(0);
+    assert_eq!(r.names(), ["one"]);
+}
+
+#[test]
+fn reader_04_a_shrunk_log_is_read_again() {
+    let mut r = Reader::new("shrink");
+    r.append(&(r.line(10, named("one")) + &r.line(9, named("two"))));
+    r.tick(0);
+    r.put("log/monot.jsonl", &r.line(8, named("six")));
+    r.tick(1000);
+    assert_eq!(r.names(), ["six"]);
+}
+
+#[test]
+fn reader_05_a_replaced_log_is_read_again() {
+    let mut r = Reader::new("replaced");
+    r.append(&r.line(10, named("one")));
+    r.tick(0);
+    r.put(
+        "log/new",
+        &(r.line(9, named("new")) + &r.line(8, named("newer"))),
+    );
+    fs::rename(r.path("log/new"), r.path("log/monot.jsonl")).unwrap();
+    r.tick(1000);
+    assert_eq!(r.names(), ["new", "newer"]);
+}
+
+#[test]
+fn reader_06_a_deleted_log_counts_as_empty() {
+    let mut r = Reader::new("deleted");
+    r.append(&r.line(10, named("one")));
+    r.tick(0);
+    fs::remove_file(r.path("log/monot.jsonl")).unwrap();
+    r.tick(1000);
+    assert!(r.names().is_empty() && r.dash.log.newest_at.is_none() && r.dash.log.error.is_none());
+    r.append(&r.line(1, named("back")));
+    r.tick(2000);
+    assert_eq!(r.names(), ["back"]);
+}
+
+#[test]
+fn reader_07_lines_age_past_24_hours_and_memory_uses_past_7_days() {
+    let mut r = Reader::new("age");
+    let used = |n: &str| json!({"event": "deliver", "n": n, "memory": format!("m/{n}")});
+    r.append(
+        &(r.line(7 * DAY_MS + 1000, used("old"))
+            + &r.line(DAY_MS + 1000, used("out"))
+            + &r.line(DAY_MS - 1000, used("edge"))
+            + &r.line(10, used("fresh"))),
+    );
+    r.tick(0);
+    assert_eq!(r.names(), ["edge", "fresh"]);
+    let uses = |r: &Reader| r.dash.log.uses.len();
+    assert_eq!(uses(&r), 3);
+    r.tick(2000);
+    assert_eq!((r.names(), uses(&r)), (vec!["fresh".to_string()], 3));
+}
+
+#[test]
+fn reader_08_an_old_update_line_stays_while_it_is_the_newest_of_its_step() {
+    let mut r = Reader::new("old-update");
+    let update = |step: &str, result: &str| json!({"event": "update", "step": step, "result": result, "reason": "no network"});
+    r.append(
+        &(r.line(5 * DAY_MS, update("binary", "failed"))
+            + &r.line(4 * DAY_MS, update("plugin", "failed"))),
+    );
+    r.append(&r.line(3 * DAY_MS, update("plugin", "current")));
+    r.tick(0);
+    assert!(r.names().is_empty());
+    let (_, warns, text) = r.dash.health()[2].clone();
+    assert!(warns);
+    assert_eq!(
+        text,
+        "binary 0.20.0 · binary update failed 5 days ago: no network"
+    );
+    r.append(&r.line(
+        1000,
+        json!({"event": "update", "step": "binary", "result": "updated", "to": "0.20.1"}),
+    ));
+    r.append(&r.line(500, update("binary", "current")));
+    r.tick(1000);
+    assert_eq!(
+        r.dash.health()[2].clone(),
+        (
+            "updates",
+            false,
+            "binary 0.20.0 · 0.20.1 installed, restart the dashboard".to_string()
+        )
+    );
+}
+
+#[test]
+fn reader_09_a_quiet_log_keeps_its_newest_time() {
+    let mut r = Reader::new("quiet");
+    r.append(&(r.line(5 * DAY_MS, named("one")) + &r.line(3 * DAY_MS, named("two"))));
+    r.tick(0);
+    r.tick(1000);
+    assert!(r.names().is_empty());
+    assert_eq!(r.dash.log.newest_at, Some(r.now - 3 * DAY_MS));
+}
+
+#[test]
+fn reader_10_a_line_keeps_the_branch_it_was_read_with() {
+    let mut r = Reader::new("branch");
+    let line = |ago| r.line(ago, json!({"event": "habits", "session": "s1"}));
+    let (first, second) = (line(10), line(5));
+    r.put(
+        "sessions/s1.json",
+        r#"{"repo": "github.com/acme/app", "branch": "one"}"#,
+    );
+    r.append(&first);
+    r.tick(0);
+    r.put(
+        "sessions/s1.json",
+        r#"{"repo": "github.com/acme/app", "branch": "two"}"#,
+    );
+    r.append(&second);
+    r.tick(1000);
+    let branches: Vec<_> = r
+        .dash
+        .log
+        .lines
+        .iter()
+        .map(|e| e.branch.as_deref())
+        .collect();
+    assert_eq!(branches, [Some("one"), Some("two")]);
+    assert_eq!(r.dash.log.lines[0].repo.as_deref(), Some(APP));
+}
+
+#[test]
+fn reader_11_an_unreadable_log_clears_when_a_read_works() {
+    let mut r = Reader::new("unreadable");
+    fs::create_dir_all(r.path("log/monot.jsonl/inside")).unwrap();
+    r.tick(0);
+    assert!(r.dash.log.error.is_some());
+    fs::remove_dir_all(r.path("log/monot.jsonl")).unwrap();
+    r.append(&r.line(10, named("one")));
+    r.tick(1000);
+    assert_eq!(
+        (r.dash.log.error.as_deref(), r.names()),
+        (None, vec!["one".to_string()])
+    );
+}
+
+#[test]
+fn reader_12_an_extract_line_starts_a_queue_scan() {
+    let mut r = Reader::new("extract-scan");
+    r.append(&r.line(10, named("one")));
+    r.tick(0);
+    r.put("transcript.jsonl", "made-up turns\n");
+    let entry = json!({"transcript": r.path("transcript.jsonl"), "cursor": 0, "ended": true, "failed": false});
+    r.put("extract/s1.json", &entry.to_string());
+    r.put(
+        "extract/s2.json",
+        &json!({"transcript": r.path("gone.jsonl"), "ended": true}).to_string(),
+    );
+    r.put(
+        "extract/s3.json",
+        &json!({"transcript": r.path("gone.jsonl"), "failed": true}).to_string(),
+    );
+    r.tick(1000);
+    assert_eq!((r.dash.due.len(), r.dash.failed), (0, 0));
+    r.append(&r.line(1, json!({"event": "extract", "session": "s9", "to": 3})));
+    r.tick(2000);
+    assert_eq!((r.dash.due.len(), r.dash.failed), (1, 1));
+    assert!(r.path("extract/s2.json").exists());
+}
+
+fn tree(path: &Path, out: &mut Vec<(PathBuf, Vec<u8>)>) {
+    for item in fs::read_dir(path).unwrap().flatten() {
+        let path = item.path();
+        if path.is_dir() {
+            out.push((path.clone(), vec![]));
+            tree(&path, out);
+        } else {
+            out.push((path.clone(), fs::read(&path).unwrap()));
+        }
+    }
+    out.sort();
+}
+
+#[test]
+fn the_dashboard_changes_nothing_under_the_home() {
+    let mut r = Reader::new("read-only");
+    r.append(&r.line(
+        10,
+        json!({"event": "recall", "session": "s1", "injected": ["m/a"]}),
+    ));
+    r.append("half a line");
+    r.put(
+        "sessions/s1.json",
+        r#"{"repo": "github.com/acme/app", "branch": "one"}"#,
+    );
+    r.put("transcript.jsonl", "made-up turns\n");
+    r.put("extract/lock", "");
+    r.put(
+        "extract/s1.json",
+        &json!({"transcript": r.path("transcript.jsonl"), "ended": true}).to_string(),
+    );
+    r.put(
+        "extract/s2.json",
+        &json!({"transcript": r.path("gone.jsonl"), "ended": true}).to_string(),
+    );
+    r.put(
+        "stats/daily.jsonl",
+        "{\"day\": \"2026-12-01\", \"written_at\": 1796200000000}\n",
+    );
+    let mut before = vec![];
+    tree(&r.dash.home, &mut before);
+    for later in [0, 1000, 2000, SCAN_MS as i64 + 1000] {
+        r.tick(later);
+    }
+    assert_eq!((r.dash.due.len(), r.dash.daily.rows.len()), (1, 1));
+    for tab in Tab::ALL {
+        r.dash.tab = tab;
+        rows(&mut r.dash, 80, 24);
+    }
+    let mut after = vec![];
+    tree(&r.dash.home, &mut after);
+    assert_eq!(before, after);
+}
+
+#[test]
+fn start_checks_stop_before_the_screen() {
+    let home = Path::new(HOME);
+    let check = |term, tty, listed| start_check(term, tty, home, listed);
+    assert_eq!(
+        check("dumb", false, Ok(())).unwrap_err(),
+        "dashboard needs a terminal that can move the cursor, and TERM is dumb"
+    );
+    assert_eq!(
+        check("xterm", false, Ok(())).unwrap_err(),
+        "dashboard needs a terminal; run monot dashboard in your own terminal, not through a pipe or a Claude Code tool"
+    );
+    let denied = io::Error::from_raw_os_error(13);
+    assert_eq!(
+        check("xterm", true, Err(denied)).unwrap_err(),
+        "cannot read /Users/dev/.monot: Permission denied (os error 13)"
+    );
+    assert_eq!(
+        check("xterm", true, Err(io::ErrorKind::NotFound.into())),
+        Ok(())
+    );
+    assert_eq!(check("", true, Ok(())), Ok(()));
+}
