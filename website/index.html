@@ -192,6 +192,7 @@ Opened #48. CI passes except the Windows job, which times out in `cargo test exp
         <button class="rail-tab" id="p-recall-tab" role="tab" aria-selected="false" aria-controls="p-recall" type="button"><span class="rail-num">02</span><span class="rail-title">Recall</span><span class="rail-text">Adds up to 3 stored memories that match each prompt.</span></button>
         <button class="rail-tab" id="p-tools-tab" role="tab" aria-selected="false" aria-controls="p-tools" type="button"><span class="rail-num">03</span><span class="rail-title">MCP tools</span><span class="rail-text">Six tools Claude can call: recall, remember, forget, flag, stats and history.</span></button>
         <button class="rail-tab" id="p-extract-tab" role="tab" aria-selected="false" aria-controls="p-extract" type="button"><span class="rail-num">04</span><span class="rail-title">Extraction</span><span class="rail-text">After a session, a worker writes the facts a later session needs.</span></button>
+        <button class="rail-tab" id="p-habits-tab" role="tab" aria-selected="false" aria-controls="p-habits" type="button"><span class="rail-num">05</span><span class="rail-title">Habit list</span><span class="rail-text">Your preferences, listed when a session starts, in every repo.</span></button>
       </div>
       <div class="rail-panels">
         <div class="rail-panel fig" id="p-records" role="tabpanel" aria-labelledby="p-records-tab" tabindex="0"><div class="fig-bar" aria-hidden="true"><span class="fig-ico">&gt;_</span><span class="fig-rule"></span><span class="fig-title">[ fig. 3 · ~/.monot ]</span><span class="fig-rule"></span><span class="fig-ico">⌗</span></div><div class="fig-body"><ul class="tree fig-tree">
@@ -222,6 +223,10 @@ Opened #48. CI passes except the Windows job, which times out in `cargo test exp
 <span class="k">pointer</span>      where something lives: a path and a symbol name
 <span class="k">state</span>        the status or the next step of a ticket, PR or branch
 <span class="k">gotcha</span>       surprising behavior that someone found</pre><p class="say">Each fact has one of these types. A state fact expires after 14 days. <a href="docs/configuration.html#extraction">Extraction in the docs</a></p></div></div>
+        <div class="rail-panel fig" id="p-habits" role="tabpanel" aria-labelledby="p-habits-tab" tabindex="0"><div class="fig-bar" aria-hidden="true"><span class="fig-ico">&gt;_</span><span class="fig-rule"></span><span class="fig-title">[ fig. 7 · habit list ]</span><span class="fig-rule"></span><span class="fig-ico">⌗</span></div><div class="fig-body"><pre><span class="c"># a new session in exporter starts with (made up)</span>
+- <span class="k">global/small-commits</span>: Keep each commit to one change
+- <span class="k">global/dates-in-iso</span>: Write dates as YYYY-MM-DD
+- <span class="k">github.com/acme/exporter/export-tests-first</span>: Run cargo test export before the full suite</pre><p class="say">A preference goes global only when you typed it yourself. Text you paste stays with its repo. <a href="docs/recall.html#the-habit-list">The habit list in the docs</a></p></div></div>
       </div>
     </div>
   </div></section>
@@ -245,14 +250,18 @@ Opened #48. CI passes except the Windows job, which times out in `cargo test exp
     <h2 class="h2">Each session has a scope.</h2>
     <p class="lede">A handoff record belongs to one branch, a fact to its repo, and a global memory to every repo.</p>
     <figure class="fig layers-fig">
-      <div class="fig-bar" aria-hidden="true"><span class="fig-ico">&gt;_</span><span class="fig-rule"></span><span class="fig-title">[ fig. 7 · memory layers ]</span><span class="fig-rule"></span><span class="fig-ico">⌗</span></div>
+      <div class="fig-bar" aria-hidden="true"><span class="fig-ico">&gt;_</span><span class="fig-rule"></span><span class="fig-title">[ fig. 8 · memory layers ]</span><span class="fig-rule"></span><span class="fig-ico">⌗</span></div>
       <div class="mem">
         <div class="mem-tree">
           <p class="mem-head">~/.monot/ and the built-in memory (made-up names)</p>
           <ul class="tree">
             <li><span class="node">~/.monot/</span>
               <ul>
-                <li><span class="node">global/</span><span class="what">global memories</span></li>
+                <li><span class="node">global/</span><span class="what">global memories</span>
+                  <ul>
+                    <li><span class="node">small-commits.md</span><span class="what">a preference you typed</span></li>
+                  </ul>
+                </li>
                 <li><span class="node">repos/github.com/acme/</span><span class="what">one owner, two repos</span>
                   <ul>
                     <li><span class="node">exporter/</span><span class="what">the repo's facts, one file per fact</span>
@@ -285,6 +294,7 @@ Opened #48. CI passes except the Windows job, which times out in `cargo test exp
           <p class="mem-head">a session on branch abc-12-empty-rows</p>
           <p class="mem-note">Incoming routes add text to Claude's context. The session follows its worktree's branch.</p>
           <ul class="edges">
+            <li><span class="edge">habit list, session start</span><span>Your global preferences, then the repo's.</span></li>
             <li><span class="edge">handoff</span><span>Its branch's record, once per context window.</span></li>
             <li><span class="edge">recall, each prompt</span><span>Up to 3 memories, chosen by the gate.</span></li>
             <li><span class="edge">picks</span><span>One more memory, chosen by a model in the background.</span></li>
@@ -293,7 +303,7 @@ Opened #48. CI passes except the Windows job, which times out in `cargo test exp
           </ul>
         </div>
       </div>
-      <figcaption class="layers-cap">Figure 7. Monot's folders, and how each part reaches one session.</figcaption>
+      <figcaption class="layers-cap">Figure 8. Monot's folders, and how each part reaches one session.</figcaption>
     </figure>
     <p class="more">In the docs: <a href="docs/handoff-records.html#when-monot-injects-a-record">when a record reaches a session</a>, and <a href="docs/handoff-records.html#branches-and-worktrees">branches and worktrees</a>.</p>
   </div></section>
