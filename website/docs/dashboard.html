@@ -4,20 +4,20 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Dashboard · Monot docs</title>
-<meta name="description" content="monot dashboard shows what Monot does as it happens, whether anything is stuck, and the daily stats by week. It only reads.">
+<meta name="description" content="monot dashboard shows how often memory reaches Claude, what Monot is doing now, whether anything is stuck, and the last 30 days. It only reads.">
 <link rel="canonical" href="https://monot.dev/docs/dashboard.html">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Monot">
 <meta property="og:title" content="Dashboard · Monot docs">
-<meta property="og:description" content="monot dashboard shows what Monot does as it happens, whether anything is stuck, and the daily stats by week. It only reads.">
+<meta property="og:description" content="monot dashboard shows how often memory reaches Claude, what Monot is doing now, whether anything is stuck, and the last 30 days. It only reads.">
 <meta property="og:url" content="https://monot.dev/docs/dashboard.html">
 <meta property="og:image" content="https://monot.dev/assets/og/docs-dashboard.png">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="The Monot docs page Dashboard: Watch recall, picks and extraction live in your terminal.">
+<meta property="og:image:alt" content="The Monot docs page Dashboard: See how often memory reaches Claude, live in your terminal.">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Dashboard · Monot docs">
-<meta name="twitter:description" content="monot dashboard shows what Monot does as it happens, whether anything is stuck, and the daily stats by week. It only reads.">
+<meta name="twitter:description" content="monot dashboard shows how often memory reaches Claude, what Monot is doing now, whether anything is stuck, and the last 30 days. It only reads.">
 <meta name="twitter:image" content="https://monot.dev/assets/og/docs-dashboard.png">
 <meta name="theme-color" content="#1f1e1c">
 <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
@@ -54,49 +54,67 @@
     <article>
       <p class="eyebrow"># start</p>
       <h1 id="dashboard">Dashboard</h1>
-      <p class="doc-lede"><code>monot dashboard</code> is a live screen of what Monot does. Run it in your own terminal (the window where you type shell commands), not through a Claude Code tool.</p>
-<h2 id="the-screen">The screen</h2>
-<p>Today's counts, the health checks, then one line for each thing Monot did. The last row lists the keys.</p>
-<div class="code screen"><div class="code-bar"><span>[ monot dashboard, 80x24, made-up data ]</span></div><pre tabindex="0" aria-label="the first screen of monot dashboard"><code> monot  Live feed  Trends   all repos · newest log line 2 min ago
-today  120 prompts, 30 injections, 14 picks delivered, 18 pushes, 95 new facts
-errors     warning  2 in 24 h · newest habits 22 min ago: database is locked
-extraction fine     0 due · 0 failed in 24 h, 3 in all
-updates    fine     binary 0.20.0
-hook time  p95 180 ms over the last 24 h
-── live feed · 250 lines in 24 h · following ───────────────────────────────────
-14:02:00  -           error    habits: database is locked
-14:02:01  app         habits   19 lines (3 global, 16 repo)
-14:02:01  app         hot      3 memories: builtin/-home-dev-app-memory-release…
-14:02:03  app         recall   35 ms · injected handoffs/fix-login, deploy-steps
-14:02:06  app         pick     dropped test-db-port: no tool call
-14:04:40  shop        recall   30 ms · nothing injected
-14:05:12  shop        tool     history search · 8 hits
-14:06:30  app         pick     delivered deploy-steps · 798 chars
-14:08:20  app         extract  7 facts: 3 new, 1 replaced, 3 skipped · 68.8 s
-14:09:02  app         secret   2 redacted (generic-api-key) in extract
-14:11:58  -           extract  stopped: new binary
-14:15:31  shop        extract  4 facts: 1 new, 2 replaced, 1 reconciled, 1 skip…
-14:18:09  -           update   binary 0.19.1 to 0.20.0
-14:19:44  shop        recall   41 ms · injected handoffs/add-cart-api, global/u…
-14:21:10  app         tool     recall deploy-steps
-14:22:30  app         recall   37 ms · nothing injected
-q quit  tab trends  r this repo  / filter  space pause  ↑↓ scroll  end follow</code></pre></div>
-<p>A <a href="recall.html">recall</a> finds stored memories for a prompt, and an injection is a memory that it hands to Claude. A <a href="extraction-and-picks.html">pick</a> is a memory that a model chooses in the background. A push is a <a href="handoff-records.html">handoff record</a> that Monot adds to a session. <a href="configuration.html#extraction">Extraction</a> turns a finished session into facts.</p>
+      <p class="doc-lede"><code>monot dashboard</code> is a live screen of how often memory reaches Claude and what Monot is doing. Run it in your own terminal (the window where you type shell commands), not through a Claude Code tool.</p>
+<h2 id="overview-tab">Overview tab</h2>
+<p>The first screen: the last 24 hours, with the health checks.</p>
+<div class="code screen"><div class="code-bar"><span>[ monot dashboard, 120x36, made-up data ]</span></div><pre tabindex="0" aria-label="the Overview tab of monot dashboard"><code> ◆ monot 0.21.0   Overview │ Live feed │ Trends                                   all repos · newest log line 2 min ago
+╭ memory reached Claude · last 24 h ───────────────────────────────────────────────────────────────────────────────────╮
+│       ⠄⠄⠅⠅⣿⣿⣶⣦⣄                                      64 of 128 prompts got a memory                                  │
+│     ⠄⠅⠅⠅⠅⠅⣿⣿⣿⣿⣿⣷⣄                                                                                                    │
+│    ⠅⠅⠅⠅⠁⠁  ⠈⠙⢿⣿⣿⣿⡆   ██▀▀▀▀  ██▀▀██  ▀▀  ██          ███████████████████████████████                                 │
+│   ⠅⠅⠅⠅⠁      ⠈⣿⣿⣿⣿   ▀▀▀▀██  ██  ██    ██            ⣿ by recall 36                                                  │
+│   ⠅⠅⠅⠅        ⠿⠿⠿⠿   ▀▀▀▀▀▀  ▀▀▀▀▀▀  ██  ▄▄          ⠭ by pick only 15                                               │
+│    ⠅⠅⠅⠅⠄    ⡠⠬⠭⠭⠭⠅                                   ⡇ handoff record 13                                             │
+│    ⠁⠅⠅⠅⠅⠅⠅⡇⡇⡇⡏⡭⠭⠉                                    ⠅ no memory 64                                                  │
+│      ⠁⠁⠅⠅⠅⡇⡇⠇⠇⠋                                        pushes 2                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ prompts per hour · 24 h ───────────────────────────── ● all ● reached ╮╭ hook time · 24 h · log ──────── ● p50 ● p95 ╮
+│                                                         █             ││2000 ms│                              ⡀      │
+│            ▂  ▂                                         █        ▆    ││       │                             ⢠⢣      │
+│   ▁        █  █                                      ▅  █  ▁  ▁  █    ││       │                             ⡜⠸⡀     │
+│   █        █  █                                      █  █  █  █  █  ▄ ││       │ ⣀   ⢀⡠⢄⣀                   ⢠⠃ ⢇  ⣀⡄ │
+│▃  █  █  █  █▃ █                                   █  █▃ ██ █  █  █▃ █ ││       │⠒⠒⢄⢀⡠⠒⠉⠒⠤⠤⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⠤⠤⠤⣀⣀⣀⢀⠔⠊⠱⡀⢀⡠⠔⢢⡄│
+│█  █▂ █▂ █  ██ █▆          ▆                       █▆ ██ ██ █▂ █▂ ██ █▂││       │   ⠁                 ⠉⠉⠉⠉⠉⠉⠁   ⠈⠁   ⠑│
+│█▅ ██ ██ █▅ ██ ██    ▅     █▁                      ██ ██ ██ ██ ██ ██ ██││10 ms  │                                     │
+│██ ██ ██ ██ ██ ██    █▄    ██                      ██ ██ ██ ██ ██ ██ ██││       └─────────────────────────────────────│
+│   16    18    20    22    00    02    04    06    08    10    12    14││   15:00                03:00             now│
+╰────────────────────────────────────────────────────────────── peak 14 ╯╰─────────────────────────────────────────────╯
+╭ most used memories · 7 days ──────────────────────────────────────────╮╭ health ─────────────────────────────────────╮
+│ deploy-steps  34 ████████████████████████████████████████████████████ ││ ● errors     warning                        │
+│ fix-login     13 ███████████████████                                  ││   1 in 24 h · newest habits 22 min ago:     │
+│ test-db-port  10 ███████████████                                      ││   database is locked                        │
+│ use-pnpm       7 ██████████                                           ││ ● extraction fine                           │
+│ add-cart-api   2 ███                                                  ││   0 due · 0 failed in 24 h, 3 in all        │
+│                                                                       ││ ● updates    fine                           │
+│                                                                       ││   binary 0.21.0                             │
+│                                                                       ││                                             │
+│                                                                       ││                                             │
+│                                                                       ││                                             │
+│                                                                       ││                                             │
+╰───────────────────────────────────────────────────────────────────────╯╰─────────────────────────────────────────────╯
+ q quit  tab next  r this repo  1 2 3 jump</code></pre></div>
+<p>It shows the share of prompts that got a memory, prompts per hour, hook time (how long <a href="recall.html">recall</a> took: half finished within p50, 95% within p95), the most used memories of the last 7 days and the health checks.</p>
+<h2 id="got-a-memory">Which prompts got a memory</h2>
+<p>Each prompt counts once:</p>
+<ul><li><strong>By recall</strong>: <a href="recall.html">recall</a>, the search that runs when you send a prompt, added a memory to it.</li><li><strong>By pick only</strong>: recall added none, but a <a href="extraction-and-picks.html">pick</a> (a memory that a model chooses in the background) reached Claude within 3 minutes of the prompt.</li><li><strong>Handoff record</strong>: neither, but Monot pushed (added unasked) a <a href="handoff-records.html">handoff record</a>, its note on where a branch's work stopped.</li><li><strong>No memory</strong>: none of these.</li></ul>
+<p>The count of pushes is shown apart.</p>
+<h2 id="live-feed-tab">Live feed tab</h2>
+<p>One line for each prompt that got a memory, naming what reached Claude by recall, as a handoff record or as a pick. Other lines show other things Monot did, such as an <a href="configuration.html#extraction">extraction</a> (turning a finished session into facts) or an error. Prompts with no memory fold into one line:</p>
+<div class="code"><pre><code>· 3 prompts, no memory needed</code></pre></div>
+<h2 id="trends-tab">Trends tab</h2>
+<p>The last 30 days:</p>
+<ul><li>Share of prompts that got a memory, per day.</li><li>Useful rate: of the injected memories that Monot judged, the share that Claude's answer used.</li><li>How many memories there are.</li><li>Facts that extraction took from sessions, per day: new, replaced, reconciled (an old memory rewritten) or skipped.</li></ul>
+<h2 id="keys">Keys</h2>
+<div class="table"><table><thead><tr><th>Key</th><th>What it does</th></tr></thead><tbody><tr><td><code>Tab</code>, <code>1</code> <code>2</code> <code>3</code></td><td>Goes to the next tab, or to that tab.</td></tr><tr><td><code>r</code></td><td>Switches between this repo and all repos. Trends always shows all repos.</td></tr><tr><td><code>e</code></td><td>Live feed: shows or folds the prompts with no memory.</td></tr><tr><td><code>/</code></td><td>Live feed: filters the lines.</td></tr><tr><td><code>Space</code></td><td>Live feed: pauses or resumes.</td></tr><tr><td><code>↑</code> <code>↓</code>, <code>End</code></td><td>Live feed: scrolls, and goes back to following new lines.</td></tr><tr><td><code>q</code></td><td>Quits.</td></tr></tbody></table></div>
 <h2 id="health-checks">Health checks</h2>
 <p>A health check reads <code>fine</code> or <code>warning</code>, and a warning clears by itself.</p>
 <div class="table"><table><thead><tr><th>Check</th><th>A warning means</th></tr></thead><tbody><tr><td><code>errors</code></td><td>Monot logged an error, or a pick failed, in the last 24 hours.</td></tr><tr><td><code>extraction</code></td><td>A finished session has waited more than 1 hour for extraction, or extraction gave up on a session in the last 24 hours.</td></tr><tr><td><code>updates</code></td><td>The latest update of the binary or of the plugin failed.</td></tr></tbody></table></div>
-<h2 id="trends-tab">Trends tab</h2>
-<p>Press Tab for the daily stats in 7-day blocks, counted back from the newest full day, with the newest block in bold.</p>
-<details class="more"><summary>the 16 rows</summary>
-<p>They count what <a href="mcp-tools.html#stats"><code>monot stats</code></a> counts per day.</p>
-<div class="table"><table><thead><tr><th>Row</th><th>What it counts in a block</th></tr></thead><tbody><tr><td><code>prompts</code></td><td>Prompts you sent.</td></tr><tr><td><code>injections</code></td><td>Memories that recall handed to Claude.</td></tr><tr><td><code>used signal</code></td><td>Share of judged injections that Claude's next answer used.</td></tr><tr><td><code>picks delivered</code></td><td>Picks that reached Claude.</td></tr><tr><td><code>picks used</code></td><td>Share of judged delivered picks that Claude used.</td></tr><tr><td><code>pushes</code></td><td>Handoff records that Monot pushed.</td></tr><tr><td><code>right pushes</code></td><td>Share of judged pushes that went to a session on the same task.</td></tr><tr><td><code>late pushes</code></td><td>Share of judged pushes that came after a file edit or a commit on the branch.</td></tr><tr><td><code>extraction runs</code></td><td>Times that extraction read new turns of a session.</td></tr><tr><td><code>new facts</code></td><td>Facts that extraction added.</td></tr><tr><td><code>replaced facts</code></td><td>Facts that extraction replaced.</td></tr><tr><td><code>reconciled facts</code></td><td>Memories that extraction rewrote because a new fact made them out of date.</td></tr><tr><td><code>strikes</code></td><td>Extraction runs that failed because of the session itself; 3 end its extraction.</td></tr><tr><td><code>cost USD</code></td><td>Cost of picks and extraction in US dollars; 0.00 when they run on your Claude plan.</td></tr><tr><td><code>hook p95 median</code></td><td>The median of the daily p95 values: p95 is the time in milliseconds within which 95% of recalls finished.</td></tr><tr><td><code>errors</code></td><td>Errors that Monot logged.</td></tr></tbody></table></div>
-</details>
 <h2 id="notes">Notes</h2>
-<ul><li>The dashboard only reads.</li><li>The live feed needs 40 by 9 (columns by rows) or more, and the trends tab 40 by 21.</li><li>Times are the local time of the machine that runs it (UTC on a server set to UTC).</li><li>Over SSH, set <code>NO_COLOR</code> on that machine to turn colour off.</li></ul>
+<ul><li>The dashboard only reads.</li><li>The Overview tab needs 70 by 21 (columns by rows) or more, the Live feed 40 by 9, and Trends 60 by 18.</li><li>Times are the local time of the machine that runs it (UTC on a server set to UTC).</li><li>Over SSH, set <code>NO_COLOR</code> on that machine to turn colour off.</li></ul>
     </article>
     <nav class="pager" aria-label="previous and next"><a class="prev" href="install.html"><span>← previous</span>Install</a><a class="next" href="handoff-records.html"><span>next →</span>Handoff records</a></nav>
   </main>
-  <aside class="toc" aria-label="on this page"><p>on this page</p><a href="#the-screen">The screen</a><a href="#health-checks">Health checks</a><a href="#trends-tab">Trends tab</a><a href="#notes">Notes</a></aside>
+  <aside class="toc" aria-label="on this page"><p>on this page</p><a href="#overview-tab">Overview tab</a><a href="#got-a-memory">Which prompts got a memory</a><a href="#live-feed-tab">Live feed tab</a><a href="#trends-tab">Trends tab</a><a href="#keys">Keys</a><a href="#health-checks">Health checks</a><a href="#notes">Notes</a></aside>
 </div>
 <footer class="foot"><div class="wrap">
   <div class="foot-name"><img src="../assets/monot-symbol.svg" alt="" width="22" height="22"><span>monot is Assamese for “remember”. MIT license.</span></div>
