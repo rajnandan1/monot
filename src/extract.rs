@@ -1177,10 +1177,10 @@ pub fn picks_on(home: &Path) -> bool {
     Settings::load(home).is_ok_and(|s| s.pick)
 }
 
-const PICK_CAP: u64 = 10;
+const PICK_CAP: u64 = 50;
 const PLAN_MODEL: &str = "claude-sonnet-5-5";
 /// What SessionStart writes to a home with no `extract.toml`: extraction is on by default, through the Plan provider.
-const DEFAULT_SETTINGS: &str = "provider = \"claude-code\"\npick = true\npick_cap = 10\n";
+const DEFAULT_SETTINGS: &str = "provider = \"claude-code\"\npick = true\npick_cap = 50\n";
 
 /// Writes `DEFAULT_SETTINGS` unless `extract.toml` exists, so a user's own file is never replaced. The queue is
 /// marked as read first: a worker that finds no file sends nothing, so none sends an old turn in between.

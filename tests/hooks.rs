@@ -3041,6 +3041,8 @@ fn a_prompt_makes_at_most_one_call_and_a_session_ten() {
     replies.extend((0..7).map(|_| answer(json!({"ids": []}))));
     let p = Provider::start(replies);
     picks_on(&w, &p);
+    let toml = w.home.join(".monot/extract.toml");
+    fs::write(&toml, fs::read_to_string(&toml).unwrap() + "pick_cap = 10\n").unwrap();
     transcript(&w, "S", &[]);
     for n in 1..=10 {
         let id = format!("p{n}");
@@ -3515,7 +3517,7 @@ fn session_start_turns_extraction_on_with_the_plan_provider_and_keeps_an_existin
     w.branch("feat/x");
     let toml = w.home.join(".monot/extract.toml");
     w.hook(&["handoff"], "S", json!({"source": "startup"}));
-    assert_eq!(fs::read_to_string(&toml).unwrap(), "provider = \"claude-code\"\npick = true\npick_cap = 10\n");
+    assert_eq!(fs::read_to_string(&toml).unwrap(), "provider = \"claude-code\"\npick = true\npick_cap = 50\n");
     let own = "provider = \"claude-code\"\nmodel = \"claude-opus-5-5\"\npick = true\n";
     fs::write(&toml, own).unwrap();
     w.hook(&["handoff"], "T", json!({"source": "startup"}));
