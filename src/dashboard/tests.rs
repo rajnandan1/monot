@@ -675,6 +675,9 @@ fn beside_the_calendar_the_chart_title_keeps_its_percent() {
     d.log.days.insert(d.today, (2000, 1000));
     let got = screen(&mut d, 100, 32);
     assert!(got.contains("a memory · 1000 of 2000 · 50% "), "{got}");
+    d.log.days.insert(d.today, (1_000_000, 1_000_000));
+    let got = screen(&mut d, 100, 32);
+    assert!(got.contains("╭ 1000000 of 1000000 · 100% ─"), "{got}");
 }
 
 #[test]

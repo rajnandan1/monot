@@ -174,12 +174,13 @@ impl Dash {
             Some(percent) => format!("{reached} of {prompts} · {percent}%"),
             None => "no prompts".into(),
         };
-        let mut title = format!("prompts that got a memory · {TREND_DAYS} days · {share}");
-        // Beside the calendar the percent must not be what gets cut off.
-        let beside = area.width < frame.area().width;
-        if beside && title.chars().count() + 4 > usize::from(area.width) {
-            title = format!("prompts that got a memory · {share}");
-        }
+        let title = [
+            format!("prompts that got a memory · {TREND_DAYS} days · {share}"),
+            format!("prompts that got a memory · {share}"),
+        ]
+        .into_iter()
+        .find(|title| title.chars().count() + 4 <= usize::from(area.width))
+        .unwrap_or(share);
         let runs = percent_runs(&days);
         let chart = Chart::new(runs.iter().map(|r| line_set(r, TEAL)).collect())
             .block(panel(&title))
