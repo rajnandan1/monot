@@ -463,10 +463,10 @@ const LIVE_UNFOLDED: [&str; 36] = [
 const LIVE_FLOOR: [&str; 9] = [
     " ◆ monot  Overview │ Live feed │ Trends",
     "╭ what reached Claude · 24 h ──────────╮",
-    "│ 14:15  shop         extract 4 facts… │",
-    "│ 14:18  -            update  binary … │",
-    "│ 14:19  shop         memory  recall … │",
-    "│ 14:21  app          tool    recall … │",
+    "│ 14:15  shop   extract 4 facts: 1 ne… │",
+    "│ 14:18  -      update  binary 0.20.0… │",
+    "│ 14:19  shop   memory  recall handof… │",
+    "│ 14:21  app    tool    recall deploy… │",
     "│        · 1 prompt, no memory needed  │",
     "╰───────────────────── ● recall ● pick ╯",
     " q quit tab next e quiet r this repo …",
@@ -486,7 +486,7 @@ const TRENDS: [&str; 36] = [
     "│     └────────────────────────────────────────────────────────────────────────────────────────────────────────────────│",
     "│12 Nov                                                     26 Nov                                               11 Dec│",
     "╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯",
-    "╭ useful rate ──────────────────────────────── 57% overall ╮╭ memory count ─────────────────────────────────── 381 now ╮",
+    "╭ useful rate ──────────────────────────────── 57% overall ╮╭ memory count ───────────────────────────── 381 on 11 Dec ╮",
     "│100% │                                                    ││400  │                                               ⢀⣀⣀⣀⣤│",
     "│     │    ⢀⢴     ⢀⢴      ⡴⡀     ⡴⡀     ⡴⡀     ⡠⡆     ⡠⡆   ││     │                                      ⢀⣀⣀⣀⣤⣤⣶⣾⣿⣿⣿⣿⣿⣿│",
     "│     │   ⡔⠁ ⡇   ⡔⠁ ⡇   ⡠⠊ ⢣   ⡠⠊ ⢣   ⡠⠊ ⢣   ⢠⠊ ⢸   ⢠⠊ ⢸   ││     │                             ⢀⣀⣀⣀⣤⣤⣶⣶⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿⣿│",
@@ -519,7 +519,7 @@ const TRENDS_FLOOR: [&str; 18] = [
     "│     └────────────────────────────────────────────────────│",
     "│12 Nov                       26 Nov                 11 Dec│",
     "╰──────────────────────────────────────────────────────────╯",
-    "╭ useful rate ── 57% overall ╮╭ memory count ───── 381 now ╮",
+    "╭ useful rate ── 57% overall ╮╭ memory count 381 on 11 Dec ╮",
     "│100% │⠤⠔⠒⠤⠔⠒⠤⠔⠒⠤⠔⠒⠤⠔⠒⠤⠔⠒⠤⠔⠒⠤││400  │⣀⣀⣀⣤⣤⣤⣤⣤⣤⣤⣤⣶⣶⣶⣶⣶⣶⣶⣶⣾⣿⣿│",
     "│     └──────────────────────││     └──────────────────────│",
     "│12 Nov        26 Nov  11 Dec││12 Nov        26 Nov  11 Dec│",
@@ -710,6 +710,43 @@ fn the_current_tab_is_reversed() {
         assert!(reversed.contains(&x), "{tab:?} {reversed:?}");
         assert!(reversed.len() <= 11);
     }
+}
+
+#[test]
+fn a_narrow_chart_keeps_the_newest_value() {
+    let mut minutes = [0u64; 60];
+    minutes[59] = 1;
+    assert_eq!(ui::spread(&minutes, 36).last(), Some(&1));
+    assert_eq!(ui::spread(&[1, 2], 4), [1, 1, 2, 2]);
+}
+
+#[test]
+fn the_hour_charts_hold_all_of_the_last_24_hours() {
+    let mut d = state();
+    add_at(&mut d, now() - DAY_MS + 60_000, "", recall("a", 20, &[]));
+    let got = screen(&mut d, 120, 36);
+    assert!(
+        got.contains("peak 1") && !got.contains("no recall in the last 24 h"),
+        "{got}"
+    );
+}
+
+#[test]
+fn a_feed_paused_before_the_first_line_keeps_its_message() {
+    let mut d = state();
+    d.tab = Tab::Live;
+    press(&mut d, KeyCode::Char(' '));
+    let before = rows(&mut d, 80, 24);
+    d.log.newest_at = Some(now());
+    add(&mut d, "14:24:00", APP, recall(A, 20, &[]));
+    assert_eq!(rows(&mut d, 80, 24)[6..22], before[6..22]);
+}
+
+#[test]
+fn a_day_without_a_search_is_not_a_memory_count_of_0() {
+    let mut d = month();
+    d.daily.rows.last_mut().unwrap().1["index_size"] = json!(0);
+    assert!(screen(&mut d, 120, 36).contains(" 372 on 10 Dec "));
 }
 
 #[test]

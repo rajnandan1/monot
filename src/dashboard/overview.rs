@@ -18,8 +18,9 @@ use std::collections::{HashMap, HashSet};
 use std::f64::consts::TAU;
 
 pub(super) struct Prompt {
-    /// 0..24 for the 24 clock hours that end with the running one.
-    slot: Option<usize>,
+    /// 0..24 for the 24 clock hours that end with the running one. The first one also holds what
+    /// is less than 24 h old and from before it.
+    slot: usize,
     pub(super) recall: bool,
     pub(super) pick_only: bool,
 }
@@ -132,7 +133,7 @@ impl Dash {
                 };
                 let recall = injected(&e.v).next().is_some();
                 Prompt {
-                    slot: (back < 24).then(|| 23 - back as usize),
+                    slot: 23 - back.min(23) as usize,
                     recall,
                     pick_only: !recall && picked.contains(&e.seq),
                 }
@@ -183,7 +184,7 @@ impl Dash {
         let all = prompts.len() as u64;
         if all == 0 {
             let message = self
-                .quiet_message()
+                .quiet_message(&self.log.lines, self.log.newest_at)
                 .filter(|_| self.log.error.is_some() || self.log.newest_at.is_none())
                 .unwrap_or_else(|| "No prompts in the last 24 h.".into());
             frame.render_widget(Paragraph::new(message).wrap(Wrap { trim: true }), inner);
@@ -261,10 +262,8 @@ impl Dash {
     fn per_hour(&self, frame: &mut Frame, area: Rect, prompts: &[Prompt]) {
         let (mut all, mut reached) = ([0u64; 24], [0u64; 24]);
         for p in prompts {
-            if let Some(slot) = p.slot {
-                all[slot] += 1;
-                reached[slot] += u64::from(p.recall || p.pick_only);
-            }
+            all[p.slot] += 1;
+            reached[p.slot] += u64::from(p.recall || p.pick_only);
         }
         let peak = all.iter().copied().max().unwrap_or(0);
         let title = if area.width >= 50 {
@@ -329,9 +328,7 @@ impl Dash {
             .iter()
             .filter(|e| e.v["event"] == "recall" && !self.elsewhere(e.repo.as_deref()));
         for (e, p) in recalls.zip(prompts) {
-            if let Some(slot) = p.slot {
-                slots[slot].push(&e.v);
-            }
+            slots[p.slot].push(&e.v);
         }
         let rows: Vec<(f64, i64, i64)> = slots
             .iter()

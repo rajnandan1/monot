@@ -119,10 +119,15 @@ pub(super) fn age(ms: i64) -> String {
     }
 }
 
-/// Spreads `values` over `width` columns.
+/// Spreads `values` over `width` columns. A column that stands for several values shows the highest.
 pub(super) fn spread(values: &[u64], width: u16) -> Vec<u64> {
-    (0..usize::from(width))
-        .map(|x| values[x * values.len() / usize::from(width)])
+    let (len, width) = (values.len(), usize::from(width));
+    (0..width)
+        .map(|x| {
+            let from = x * len / width;
+            let to = ((x + 1) * len / width).max(from + 1);
+            values[from..to].iter().copied().max().unwrap_or(0)
+        })
         .collect()
 }
 

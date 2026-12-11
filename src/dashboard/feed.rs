@@ -124,9 +124,11 @@ impl Item<'_> {
             Tone::Red | Tone::Yellow => self.tone.color(),
             _ => color,
         };
+        // A narrow feed gives the repo less room, so a memory name still shows.
+        let repo = if width < 60 { 7 } else { 13 };
         let mut spans = vec![
             span(format!("{}  ", e.time.get(..5).unwrap_or(&e.time)), DIM),
-            span(format!("{:<13}", cut(name, 12)), SLATE),
+            span(format!("{:<repo$}", cut(name, repo - 1)), SLATE),
             Span::styled(format!("{:<8}", self.kind), bold(color)),
         ];
         let mut detail = self.spans(e.repo.as_deref());
@@ -520,22 +522,26 @@ impl Dash {
             .map(|r| r.line(usize::from(inner.width)))
             .collect();
         frame.render_widget(Paragraph::new(shown), inner);
+        let newest_at = self
+            .paused
+            .as_ref()
+            .map_or(self.log.newest_at, |p| p.newest_at);
         if total == 0
-            && let Some(message) = self.quiet_message()
+            && let Some(message) = self.quiet_message(lines, newest_at)
         {
             frame.render_widget(Paragraph::new(message).wrap(Wrap { trim: true }), inner);
         }
     }
 
     /// Why there is no line to show, when the log or this repo has none.
-    pub(super) fn quiet_message(&self) -> Option<String> {
-        let mut kept = self.log.lines.iter();
+    pub(super) fn quiet_message(&self, lines: &[Entry], newest_at: Option<i64>) -> Option<String> {
+        let mut kept = lines.iter();
         let quiet = match &self.here {
             Some(_) if self.narrow => !kept.any(|e| e.repo == self.here),
             _ => kept.next().is_none(),
         };
         let path = self.home.join("log/monot.jsonl");
-        quiet.then(|| match (&self.log.error, self.log.newest_at, &self.here) {
+        quiet.then(|| match (&self.log.error, newest_at, &self.here) {
             (Some(e), None, _) => format!("Cannot read {}: {e}. The dashboard tries again every second.", path.display()),
             (None, None, _) => format!(
                 "No log line yet. Monot writes {} when a Claude Code session starts with Monot, and each line shows here.",

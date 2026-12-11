@@ -186,9 +186,13 @@ impl Dash {
 fn memory_count(frame: &mut Frame, area: Rect, first: i64, rows: &[(i64, &Value)]) {
     let points: Vec<(f64, f64)> = rows
         .iter()
-        .filter_map(|&(i, row)| Some((i as f64, row["index_size"].as_u64()? as f64)))
+        // A day with no search writes 0, which is not a measure.
+        .filter_map(|&(i, row)| Some((i as f64, row["index_size"].as_u64().filter(|n| *n > 0)?)))
+        .map(|(i, n)| (i, n as f64))
         .collect();
-    let now = points.last().map_or("-".into(), |p| format!("{}", p.1));
+    let last = points.last().map_or("-".into(), |p| {
+        format!("{} on {}", p.1, day_name(first + p.0 as i64))
+    });
     let high = points.iter().map(|p| p.1).fold(0.0, f64::max);
     let low = points.iter().map(|p| p.1).fold(high, f64::min);
     let step = if high >= 2000.0 { 1000.0 } else { 100.0 };
@@ -201,8 +205,8 @@ fn memory_count(frame: &mut Frame, area: Rect, first: i64, rows: &[(i64, &Value)
             format!("{v:.0}")
         }
     };
-    let block = panel("memory count")
-        .title(Line::styled(format!(" {now} now "), bold(CYAN)).right_aligned());
+    let block =
+        panel("memory count").title(Line::styled(format!(" {last} "), bold(CYAN)).right_aligned());
     let area_set = line_set(&points, CYAN)
         .graph_type(GraphType::Area)
         .fill_to_y(low);
