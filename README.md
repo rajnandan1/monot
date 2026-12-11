@@ -67,7 +67,7 @@ To check the install, open a session in a git repo, on any branch except `main` 
 find ~/.monot/repos -path '*/handoffs/*.md'
 ```
 
-To watch Monot work, run `monot dashboard` in your own terminal. It shows each recall, pick and extraction as it happens, whether anything is stuck, and the daily stats by week ([dashboard docs](https://monot.dev/docs/dashboard.html)).
+To watch Monot work, run `monot dashboard` in your own terminal. It shows how many prompts got a memory, what reaches Claude as it happens, whether anything is stuck, and the last 30 days ([dashboard docs](https://monot.dev/docs/dashboard.html)).
 
 Monot updates its binary and its plugin in the background, at most once in 24 hours. The [install docs](https://monot.dev/docs/install.html) explain updates and give a prompt that lets Claude Code do the install for you.
 

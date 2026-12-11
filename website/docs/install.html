@@ -78,7 +78,7 @@ claude plugin install monot@monot</code></pre></div>
 <div class="code" data-copy-root><div class="code-bar"><span>[ sh ]</span><button class="copy" type="button" aria-label="copy this code"><span class="copy-a">copy</span><span class="copy-b" aria-hidden="true">copied</span></button></div><pre><code>find ~/.monot/repos -path '*/handoffs/*.md'
 <span class="c"># one line must be for your branch, such as</span>
 /Users/you/.monot/repos/github.com/acme/exporter/handoffs/abc-12-empty-rows.md</code></pre></div>
-<p>To watch Monot work, run <code>monot dashboard</code> in your own terminal. It shows each recall, pick and extraction as it happens, whether anything is stuck, and the daily stats by week (<a href="dashboard.html">dashboard docs</a>).</p>
+<p>To watch Monot work, run <code>monot dashboard</code> in your own terminal. It shows how many prompts got a memory, what reaches Claude as it happens, whether anything is stuck, and the last 30 days (<a href="dashboard.html">dashboard docs</a>).</p>
 <h2 id="update">Update</h2>
 <p>A release build updates itself in the background: it checks for a new release at most once in 24 hours, replaces the binary, then updates the plugin. Open sessions get the new version after you restart Claude Code.</p>
 <p>To turn the update check off, set <code>MONOT_UPDATE</code> in <code>~/.claude/settings.json</code>:</p>
