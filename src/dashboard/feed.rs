@@ -3,7 +3,7 @@ use super::ui::{
     span, spread,
 };
 use super::{Dash, Entry, injected, last_part};
-use crate::extract;
+use crate::{extract, stats};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Color;
@@ -36,6 +36,8 @@ pub(super) struct Item<'a> {
     kind: &'static str,
     head: String,
     addresses: Vec<&'a str>,
+    /// The handoff records of a `memory` row.
+    handoffs: Vec<&'a str>,
     /// The picks of a `memory` row.
     picks: Vec<&'a str>,
     tail: String,
@@ -43,6 +45,7 @@ pub(super) struct Item<'a> {
     machine: bool,
 }
 
+const HANDOFF: &str = "handoff ";
 const PICK: &str = "pick ";
 
 impl Item<'_> {
@@ -77,15 +80,24 @@ impl Item<'_> {
             let text = format!("{}{names}{}", self.head, self.tail);
             return vec![span(text, self.tone.color())];
         }
+        // The label says "handoff", so the name drops the folder that says it too.
+        let handoffs = Self::list(&self.handoffs, repo)
+            .split(", ")
+            .map(|a| a.strip_prefix("handoffs/").unwrap_or(a))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let parts = [
+            (self.head.as_str(), TEAL, names),
+            (HANDOFF, VIOLET, handoffs),
+            (PICK, CYAN, Self::list(&self.picks, repo)),
+        ];
         let mut out = vec![];
-        if !self.addresses.is_empty() {
-            out.push(span(self.head.clone(), TEAL));
-            out.push(span(names, TEXT));
-        }
-        if !self.picks.is_empty() {
-            let gap = if out.is_empty() { "" } else { "   " };
-            out.push(span(format!("{gap}{PICK}"), CYAN));
-            out.push(span(Self::list(&self.picks, repo), TEXT));
+        for (label, color, names) in parts {
+            if !names.is_empty() {
+                let gap = if out.is_empty() { "" } else { "   " };
+                out.push(span(format!("{gap}{label}"), color));
+                out.push(span(names, TEXT));
+            }
         }
         out
     }
@@ -232,6 +244,7 @@ fn item<'a>(group: &[&'a Entry], picked: &HashMap<u64, Vec<&'a str>>) -> Option<
         kind,
         head,
         addresses: vec![],
+        handoffs: vec![],
         picks: vec![],
         tail: String::new(),
         tone,
@@ -245,16 +258,17 @@ fn item<'a>(group: &[&'a Entry], picked: &HashMap<u64, Vec<&'a str>>) -> Option<
     Some(match text("event") {
         "recall" => {
             let ms = v["ended_at"].as_i64().unwrap_or(0) - v["started_at"].as_i64().unwrap_or(0);
-            let addresses: Vec<&str> = injected(v).collect();
+            let addresses = stats::gate_injections(v);
+            let handoffs: Vec<&str> = injected(v).filter(|a| !addresses.contains(a)).collect();
             let picks = picked.get(&first.seq).cloned().unwrap_or_default();
-            if addresses.is_empty() && picks.is_empty() {
+            if addresses.is_empty() && handoffs.is_empty() && picks.is_empty() {
                 line("recall", format!("{ms} ms · nothing injected"), Tone::Dim)
             } else {
-                let head = if addresses.is_empty() { "" } else { "recall " };
                 Item {
                     addresses,
+                    handoffs,
                     picks,
-                    ..line("memory", head.into(), Tone::Plain)
+                    ..line("memory", "recall ".into(), Tone::Plain)
                 }
             }
         }
@@ -507,8 +521,12 @@ impl Dash {
             let new = live.iter().filter(|r| r.seq() > p.since).count();
             title += &format!(" · PAUSED, {new} new");
         }
-        let block = keyed(&title, &[("recall", TEAL), ("pick", CYAN)], list.width)
-            .padding(Padding::horizontal(1));
+        let block = keyed(
+            &title,
+            &[("recall", TEAL), ("handoff", VIOLET), ("pick", CYAN)],
+            list.width,
+        )
+        .padding(Padding::horizontal(1));
         let inner = block.inner(list);
         frame.render_widget(block, list);
 

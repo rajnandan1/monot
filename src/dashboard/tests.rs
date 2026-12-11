@@ -67,9 +67,16 @@ fn app(name: &str) -> String {
     format!("{APP}/{name}")
 }
 
+/// A recall line whose gate injected `injected`.
 fn recall(sid: &str, ms: i64, injected: &[&str]) -> Value {
+    pushed(sid, ms, injected, injected)
+}
+
+/// A recall line with `injected`, of which only `candidates` passed the gate; the rest were pushed.
+fn pushed(sid: &str, ms: i64, injected: &[&str], candidates: &[&str]) -> Value {
+    let candidates: Vec<Value> = candidates.iter().map(|a| json!({"address": a})).collect();
     json!({"event": "recall", "session": sid, "started_at": 1000, "ended_at": 1000 + ms,
-           "injected": injected})
+           "injected": injected, "candidates": candidates})
 }
 
 fn deliver(sid: &str, memory: &str) -> Value {
@@ -94,7 +101,7 @@ fn busy() -> Dash {
     let fix = app("handoffs/me--fix-login");
     let cart = format!("{SHOP}/handoffs/me--add-cart-api");
     // Hours before 14:00, then the prompts of that hour, those with a recall injection and
-    // those with a pick only.
+    // those with a pick only. Every third of these hours ends with 3 prompts with only a handoff record.
     let hours = [
         (23, 6, 2, 1),
         (22, 9, 3, 1),
@@ -122,6 +129,11 @@ fn busy() -> Dash {
             if (recalls..recalls + picks).contains(&i) {
                 add_at(&mut d, when + 4000, APP, deliver(&sid, &steps));
             }
+        }
+        for i in 0..if back % 3 == 0 { 3 } else { 0 } {
+            let when = at("14:00:00") - back * HOUR_MS + (prompts + i) * 60_000;
+            let sid = format!("handoff{back:02}-{i}");
+            add_at(&mut d, when, APP, pushed(&sid, 40, &[&fix], &[]));
         }
     }
     add(
@@ -154,7 +166,12 @@ fn busy() -> Dash {
         APP,
         json!({"event": "pushed", "session": A, "address": fix, "how": "branch"}),
     );
-    add(&mut d, "14:02:03", APP, recall(A, 35, &[&fix, &steps]));
+    add(
+        &mut d,
+        "14:02:03",
+        APP,
+        pushed(A, 35, &[&fix, &steps], &[&steps]),
+    );
     add(
         &mut d,
         "14:02:06",
@@ -192,7 +209,7 @@ fn busy() -> Dash {
         json!({"event": "extract", "stop": "new binary"}),
     );
     add(&mut d, "14:12:10", SHOP, recall(S, 22, &[]));
-    add(&mut d, "14:13:40", SHOP, recall(S, 25, &[]));
+    add(&mut d, "14:13:40", SHOP, pushed(S, 25, &[&cart], &[]));
     add(&mut d, "14:15:00", APP, recall(A, 31, &[]));
     add(
         &mut d,
@@ -218,7 +235,7 @@ fn busy() -> Dash {
         &mut d,
         "14:19:44",
         SHOP,
-        recall(S, 41, &[&cart, "global/use-pnpm"]),
+        pushed(S, 41, &[&cart, "global/use-pnpm"], &["global/use-pnpm"]),
     );
     add(
         &mut d,
@@ -296,32 +313,32 @@ fn month() -> Dash {
 const OVERVIEW: [&str; 36] = [
     " ◆ monot 0.21.0   Overview │ Live feed │ Trends                                   all repos · newest log line 2 min ago",
     "╭ memory reached Claude · last 24 h ───────────────────────────────────────────────────────────────────────────────────╮",
-    "│      ⡠⡠⡢⡪⡪⣿⣿⣶⣦⣄                                      51 of 116 prompts got a memory                                  │",
-    "│    ⡠⡪⡪⡪⡪⡪⡪⣿⣿⣿⣿⣿⣷⣄                                                                                                    │",
-    "│   ⠠⡪⡪⡪⡪⠊   ⠈⠙⢿⣿⣿⣿⡆   ██  ██  ▀▀▀▀██  ▀▀  ██          ███████████████████████████▎                                    │",
-    "│   ⡪⡪⡪⡪       ⠈⣿⣿⣿⣿   ▀▀▀▀██    ▀▀██    ██                                                                            │",
-    "│   ⡪⡪⡪⡪⡀      ⢀⣿⣿⣿⣿       ▀▀  ▀▀▀▀▀▀  ██  ▄▄          ● by recall 36                                                  │",
-    "│   ⠨⡪⡪⡪⡢⡀⡀  ⢀⣠⣾⣿⣿⣿⠇                                   ● by pick only 15                                               │",
-    "│    ⠈⠪⡪⡪⡪⡪⡪⡪⡪⣿⣿⣿⡿⠋                                    ● no memory 65                                                  │",
-    "│      ⠈⠪⠪⡪⡪⡪⡪⠺⠟⠋                                      ● pushes 2                                                      │",
+    "│       ⠄⠄⠅⠅⣿⣿⣶⣦⣄                                      64 of 128 prompts got a memory                                  │",
+    "│     ⠄⠅⠅⠅⠅⠅⣿⣿⣿⣿⣿⣷⣄                                                                                                    │",
+    "│    ⠅⠅⠅⠅⠁⠁  ⠈⠙⢿⣿⣿⣿⡆   ██▀▀▀▀  ██▀▀██  ▀▀  ██          ███████████████████████████████                                 │",
+    "│   ⠅⠅⠅⠅⠁      ⠈⣿⣿⣿⣿   ▀▀▀▀██  ██  ██    ██            ⣿ by recall 36                                                  │",
+    "│   ⠅⠅⠅⠅        ⠿⠿⠿⠿   ▀▀▀▀▀▀  ▀▀▀▀▀▀  ██  ▄▄          ⠭ by pick only 15                                               │",
+    "│    ⠅⠅⠅⠅⠄    ⡠⠬⠭⠭⠭⠅                                   ⡇ handoff record 13                                             │",
+    "│    ⠁⠅⠅⠅⠅⠅⠅⡇⡇⡇⡏⡭⠭⠉                                    ⠅ no memory 64                                                  │",
+    "│      ⠁⠁⠅⠅⠅⡇⡇⠇⠇⠋                                        pushes 2                                                      │",
     "╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯",
     "╭ prompts per hour · 24 h ───────────────────────────── ● all ● reached ╮╭ hook time · 24 h · log ──────── ● p50 ● p95 ╮",
     "│                                                         █             ││2000 ms│                              ⡀      │",
-    "│            ▂                                            █        ▆    ││       │                             ⢠⢣      │",
-    "│   ▁        █                                         ▅  █     ▁  █    ││       │                             ⡜⠸⡀     │",
-    "│   █        █  ▄                                      █  █     █  █  ▄ ││       │ ⣀   ⢀⡠⢄⣀                   ⢠⠃ ⢇  ⣀⡄ │",
-    "│▃  █     █  █▃ █                                      █▃ ██ ▃  █  █▃ █ ││       │⠒⠒⠢⠤⠔⠒⠉⠑⠒⠤⢄⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⡠⠔⠊⠑⢄⣀⠤⠔⢢⡄│",
-    "│█  █▂ ▂  █  ██ █           ▆                       ▂  ██ ██ █  █▂ ██ █ ││       │                                    ⠑│",
-    "│█▅ ██ █  █▅ ██ █▁    ▅     █▁                      █▁ ██ ██ █  ██ ██ █▅││10 ms  │                                     │",
-    "│██ ██ █▄ ██ ██ ██    █▄    ██                      ██ ██ ██ █▄ ██ ██ ██││       └─────────────────────────────────────│",
+    "│            ▂  ▂                                         █        ▆    ││       │                             ⢠⢣      │",
+    "│   ▁        █  █                                      ▅  █  ▁  ▁  █    ││       │                             ⡜⠸⡀     │",
+    "│   █        █  █                                      █  █  █  █  █  ▄ ││       │ ⣀   ⢀⡠⢄⣀                   ⢠⠃ ⢇  ⣀⡄ │",
+    "│▃  █  █  █  █▃ █                                   █  █▃ ██ █  █  █▃ █ ││       │⠒⠒⢄⢀⡠⠒⠉⠒⠤⠤⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⠤⠤⠤⣀⣀⣀⢀⠔⠊⠱⡀⢀⡠⠔⢢⡄│",
+    "│█  █▂ █▂ █  ██ █▆          ▆                       █▆ ██ ██ █▂ █▂ ██ █▂││       │   ⠁                 ⠉⠉⠉⠉⠉⠉⠁   ⠈⠁   ⠑│",
+    "│█▅ ██ ██ █▅ ██ ██    ▅     █▁                      ██ ██ ██ ██ ██ ██ ██││10 ms  │                                     │",
+    "│██ ██ ██ ██ ██ ██    █▄    ██                      ██ ██ ██ ██ ██ ██ ██││       └─────────────────────────────────────│",
     "│   16    18    20    22    00    02    04    06    08    10    12    14││   15:00                03:00             now│",
     "╰────────────────────────────────────────────────────────────── peak 14 ╯╰─────────────────────────────────────────────╯",
     "╭ most used memories · 7 days ──────────────────────────────────────────╮╭ health ─────────────────────────────────────╮",
     "│ deploy-steps  34 ████████████████████████████████████████████████████ ││ ● errors     warning                        │",
-    "│ test-db-port  10 ███████████████                                      ││   1 in 24 h · newest habits 22 min ago:     │",
-    "│ use-pnpm       7 ██████████                                           ││   database is locked                        │",
-    "│ fix-login      1 █                                                    ││ ● extraction fine                           │",
-    "│ add-cart-api   1 █                                                    ││   0 due · 0 failed in 24 h, 3 in all        │",
+    "│ fix-login     13 ███████████████████                                  ││   1 in 24 h · newest habits 22 min ago:     │",
+    "│ test-db-port  10 ███████████████                                      ││   database is locked                        │",
+    "│ use-pnpm       7 ██████████                                           ││ ● extraction fine                           │",
+    "│ add-cart-api   2 ███                                                  ││   0 due · 0 failed in 24 h, 3 in all        │",
     "│                                                                       ││ ● updates    fine                           │",
     "│                                                                       ││   binary 0.21.0                             │",
     "│                                                                       ││                                             │",
@@ -335,48 +352,49 @@ const OVERVIEW: [&str; 36] = [
 const OVERVIEW_SMALL: [&str; 24] = [
     " ◆ monot 0.21.0   Overview │ Live feed │ Trends    all repos · newest 2 min ago",
     "╭ memory reached Claude · last 24 h ───────────────────────────────────────────╮",
-    "│  █████████████████████████51 of 116 prompts · 43%                            │",
-    "│  ● by recall 36  ● by pick only 15  ● no memory 65  ● pushes 2               │",
+    "│  █████████████████████████64 of 128 prompts · 50%                            │",
+    "│  ⣿ by recall 36  ⠭ by pick only 15  ⡇ handoff record 13  ⠅ no memory 64      │",
+    "│    pushes 2                                                                  │",
     "╰──────────────────────────────────────────────────────────────────────────────╯",
     "╭ per hour · 24 h ──── ● all ● reached ╮╭ hook time · 24 h · log ─ ● p50 ● p95 ╮",
-    "│       ▁                       █   ▃▃ ││2000 ms│                        ⢀     │",
-    "│  ▄▄   █▂▂                   ▆▆█  ▄██▂││       │                        ⡾⡀    │",
-    "│▅▅██▁█████     ▃           ▁▁███▅▅████││       │                       ⢰⠁⡇    │",
-    "│██████████  ▆  █           ███████████││       │⣀⠤⢄⣀⣀⠤⠤⢄⡀ ⢀⣀⣀⣀⣀⣀⣀     ⢠⣀⠤⡀⢀⣀⢄⡀│",
-    "│                                      ││       │        ⠈⠉⠉⠉⠉⠉⠉⠉⠉⠒⠒⠒⠒⠒⠊  ⠈⠁ ⠈⠢│",
+    "│       ▂▂▂                   ▁▁█   ▄▄ ││2000 ms│                        ⢠     │",
+    "│▂▂▇▇▄▄▄███                 ▄▄███▇▇▇██▅││       │                       ⢀⠏⡆    │",
+    "│██████████  ▅  █           ███████████││       │⣀⠤⡀⢀⣀⡀⣀⡀               ⡜⣀⢣⢀⣀⢄ │",
+    "│                                      ││       │⠉⠉⠢⠒⠉⠈⠑⠒⠤⠤⠔⠒⠒⠒⠒⠒⠒⠤⠤⠤⠤⠤⠔⠉ ⠣⠔⠒⠑⢄│",
     "│       ▂                     ▂▂▄   ▂▂ ││10 ms  │                              │",
-    "│▅▅▆▆▁▅▅█▃▃  ▁  ▃           ▃▃███▁▁▆██▅││       └──────────────────────────────│",
+    "│▅▅▆▆▆▅▅███  ▁  ▃           █████▆▆▆██▆││       └──────────────────────────────│",
     "│15:00                              now││   15:00             03:00         now│",
     "╰───────────────────────────── peak 14 ╯╰──────────────────────────────────────╯",
     "╭ most used memories · 7 days ─────────╮╭ health ──────────────────────────────╮",
     "│ deploy-steps  34 ███████████████████ ││ ● errors     warning                 │",
-    "│ test-db-port  10 █████               ││   1 in 24 h · newest habits 22 min … │",
-    "│ use-pnpm       7 ███                 ││ ● extraction fine                    │",
-    "│ fix-login      1                     ││   0 due · 0 failed in 24 h, 3 in all │",
-    "│ add-cart-api   1                     ││ ● updates    fine                    │",
+    "│ fix-login     13 ███████             ││   1 in 24 h · newest habits 22 min … │",
+    "│ test-db-port  10 █████               ││ ● extraction fine                    │",
+    "│ use-pnpm       7 ███                 ││   0 due · 0 failed in 24 h, 3 in all │",
+    "│ add-cart-api   2 █                   ││ ● updates    fine                    │",
     "│                                      ││   binary 0.21.0                      │",
     "╰──────────────────────────────────────╯╰──────────────────────────────────────╯",
     " q quit  tab next  r this repo  1 2 3 jump",
 ];
 
-const OVERVIEW_FLOOR: [&str; 20] = [
+const OVERVIEW_FLOOR: [&str; 21] = [
     " ◆ monot 0.21.0   Overview │ Live feed │ Trends             all repos",
     "╭ memory reached Claude · last 24 h ─────────────────────────────────╮",
-    "│  ████████████████████51 of 116 prompts · 43%                       │",
-    "│  ● by recall 36  ● by pick only 15  ● no memory 65  ● pushes 2     │",
+    "│  ████████████████████64 of 128 prompts · 50%                       │",
+    "│  ⣿ by recall 36  ⠭ by pick only 15  ⡇ handoff record 13            │",
+    "│  ⠅ no memory 64    pushes 2                                        │",
     "╰────────────────────────────────────────────────────────────────────╯",
     "╭ per hour · 24 h ────────────────╮╭ hook ms · log ───── ● p50 ● p95 ╮",
-    "│  ▂   ▄▁▁                ▃▃█ ▂▂▅▁││2000 ms│                   ⢠⠢⡀   │",
-    "│▆▆█▄▄████ ▃  ▅          ▄███▆████││10 ms  │⠉⠉⠒⠉⠉⠉⠉⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠉⠉⠒⠒⠊⠢│",
-    "│▁▁▂  ▁▃▁▁    ▁          ▁▃▃▄ ▂▂▃▁││       └─────────────────────────│",
+    "│  ▂   ▄▄▄                ▃▃█▂▂▂▅▁││2000 ms│                   ⢠⠢⡀   │",
+    "│▆▆███████ ▃  ▅          █████████││10 ms  │⠉⠉⠒⠉⠉⠑⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠉⠉⠒⠒⠊⠢│",
+    "│▁▁▂▂▂▁▃▂▂    ▁          ▂▃▃▄▂▂▂▃▂││       └─────────────────────────│",
     "│15:00                         now││   15:00          03:00       now│",
     "╰────── ● all ● reached ─ peak 14 ╯╰─────────────────────────────────╯",
     "╭ most used memories · 7 days ────╮╭ health ─────────────────────────╮",
     "│ deploy-steps  34 ██████████████ ││ ● errors     warning            │",
-    "│ test-db-port  10 ████           ││   1 in 24 h · newest habits 22… │",
-    "│ use-pnpm       7 ██             ││ ● extraction fine               │",
-    "│ fix-login      1                ││   0 due · 0 failed in 24 h, 3 … │",
-    "│ add-cart-api   1                ││ ● updates    fine               │",
+    "│ fix-login     13 █████          ││   1 in 24 h · newest habits 22… │",
+    "│ test-db-port  10 ████           ││ ● extraction fine               │",
+    "│ use-pnpm       7 ██             ││   0 due · 0 failed in 24 h, 3 … │",
+    "│ add-cart-api   2                ││ ● updates    fine               │",
     "│                                 ││   binary 0.21.0                 │",
     "╰─────────────────────────────────╯╰─────────────────────────────────╯",
     " q quit  tab next  r this repo  1 2 3 jump",
@@ -390,9 +408,7 @@ const LIVE: [&str; 36] = [
     "│                                                                         ██  ██  ██         ████  ██        ██  ██    │",
     "│                                                                         ██  ██  ██         ████  ██        ██  ██    │",
     "╰ 60 min ago ───────────────────────────────────────────────────────────────────────────────────────────────────── now ╯",
-    "╭ what reached Claude · 24 h ───────────────────────────────────────────────────────────────────────── ● recall ● pick ╮",
-    "│ 12:03  app          memory  pick deploy-steps                                                                        │",
-    "│        · 5 prompts, no memory needed                                                                                 │",
+    "╭ what reached Claude · 24 h ─────────────────────────────────────────────────────────────── ● recall ● handoff ● pick ╮",
     "│ 13:00  app          memory  recall deploy-steps                                                                      │",
     "│ 13:01  app          memory  recall test-db-port                                                                      │",
     "│ 13:02  app          memory  recall global/use-pnpm                                                                   │",
@@ -403,7 +419,7 @@ const LIVE: [&str; 36] = [
     "│ 14:02  -            error   habits: database is locked                                                               │",
     "│ 14:02  app          habits  19 lines (3 global, 16 repo)                                                             │",
     "│ 14:02  app          hot     3 memories: builtin/-home-dev-app-memory-release-process, deploy-steps, test-db-port     │",
-    "│ 14:02  app          memory  recall handoffs/me--fix-login, deploy-steps                                              │",
+    "│ 14:02  app          memory  recall deploy-steps   handoff me--fix-login                                              │",
     "│ 14:02  app          pick    dropped test-db-port: no tool call                                                       │",
     "│        · 1 prompt, no memory needed                                                                                  │",
     "│ 14:05  shop         tool    history search · 8 hits                                                                  │",
@@ -411,10 +427,12 @@ const LIVE: [&str; 36] = [
     "│ 14:08  app          extract 7 facts: 3 new, 1 replaced, 3 skipped · 68.8 s                                           │",
     "│ 14:09  app          secret  2 redacted (generic-api-key) in extract                                                  │",
     "│ 14:11  -            extract stopped: new binary                                                                      │",
-    "│        · 3 prompts, no memory needed                                                                                 │",
+    "│        · 1 prompt, no memory needed                                                                                  │",
+    "│ 14:13  shop         memory  handoff me--add-cart-api                                                                 │",
+    "│        · 1 prompt, no memory needed                                                                                  │",
     "│ 14:15  shop         extract 4 facts: 1 new, 2 replaced, 1 reconciled, 1 skipped · 57.8 s                             │",
     "│ 14:18  -            update  binary 0.20.0 to 0.21.0                                                                  │",
-    "│ 14:19  shop         memory  recall handoffs/me--add-cart-api, global/use-pnpm                                        │",
+    "│ 14:19  shop         memory  recall global/use-pnpm   handoff me--add-cart-api                                        │",
     "│ 14:21  app          tool    recall deploy-steps                                                                      │",
     "│        · 1 prompt, no memory needed                                                                                  │",
     "╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯",
@@ -429,7 +447,7 @@ const LIVE_UNFOLDED: [&str; 36] = [
     "│                                                                         ██  ██  ██         ████  ██        ██  ██    │",
     "│                                                                         ██  ██  ██         ████  ██        ██  ██    │",
     "╰ 60 min ago ───────────────────────────────────────────────────────────────────────────────────────────────────── now ╯",
-    "╭ what reached Claude · 24 h ───────────────────────────────────────────────────────────────────────── ● recall ● pick ╮",
+    "╭ what reached Claude · 24 h ─────────────────────────────────────────────────────────────── ● recall ● handoff ● pick ╮",
     "│ 13:05  app          memory  pick deploy-steps                                                                        │",
     "│ 13:06  app          recall  75 ms · nothing injected                                                                 │",
     "│ 13:07  app          recall  84 ms · nothing injected                                                                 │",
@@ -440,7 +458,7 @@ const LIVE_UNFOLDED: [&str; 36] = [
     "│ 14:02  -            error   habits: database is locked                                                               │",
     "│ 14:02  app          habits  19 lines (3 global, 16 repo)                                                             │",
     "│ 14:02  app          hot     3 memories: builtin/-home-dev-app-memory-release-process, deploy-steps, test-db-port     │",
-    "│ 14:02  app          memory  recall handoffs/me--fix-login, deploy-steps                                              │",
+    "│ 14:02  app          memory  recall deploy-steps   handoff me--fix-login                                              │",
     "│ 14:02  app          pick    dropped test-db-port: no tool call                                                       │",
     "│ 14:04  shop         recall  30 ms · nothing injected                                                                 │",
     "│ 14:05  shop         tool    history search · 8 hits                                                                  │",
@@ -449,11 +467,11 @@ const LIVE_UNFOLDED: [&str; 36] = [
     "│ 14:09  app          secret  2 redacted (generic-api-key) in extract                                                  │",
     "│ 14:11  -            extract stopped: new binary                                                                      │",
     "│ 14:12  shop         recall  22 ms · nothing injected                                                                 │",
-    "│ 14:13  shop         recall  25 ms · nothing injected                                                                 │",
+    "│ 14:13  shop         memory  handoff me--add-cart-api                                                                 │",
     "│ 14:15  app          recall  31 ms · nothing injected                                                                 │",
     "│ 14:15  shop         extract 4 facts: 1 new, 2 replaced, 1 reconciled, 1 skipped · 57.8 s                             │",
     "│ 14:18  -            update  binary 0.20.0 to 0.21.0                                                                  │",
-    "│ 14:19  shop         memory  recall handoffs/me--add-cart-api, global/use-pnpm                                        │",
+    "│ 14:19  shop         memory  recall global/use-pnpm   handoff me--add-cart-api                                        │",
     "│ 14:21  app          tool    recall deploy-steps                                                                      │",
     "│ 14:22  app          recall  37 ms · nothing injected                                                                 │",
     "╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯",
@@ -465,10 +483,10 @@ const LIVE_FLOOR: [&str; 9] = [
     "╭ what reached Claude · 24 h ──────────╮",
     "│ 14:15  shop   extract 4 facts: 1 ne… │",
     "│ 14:18  -      update  binary 0.20.0… │",
-    "│ 14:19  shop   memory  recall handof… │",
+    "│ 14:19  shop   memory  recall global… │",
     "│ 14:21  app    tool    recall deploy… │",
     "│        · 1 prompt, no memory needed  │",
-    "╰───────────────────── ● recall ● pick ╯",
+    "╰─────────── ● recall ● handoff ● pick ╯",
     " q quit tab next e quiet r this repo …",
 ];
 
@@ -563,7 +581,7 @@ fn trends_at_120x36() {
 
 #[test]
 fn each_tab_draws_at_its_smallest_size() {
-    assert_eq!(rows(&mut on(Tab::Overview), 70, 20), OVERVIEW_FLOOR);
+    assert_eq!(rows(&mut on(Tab::Overview), 70, 21), OVERVIEW_FLOOR);
     assert_eq!(rows(&mut on(Tab::Live), 40, 9), LIVE_FLOOR);
     assert_eq!(rows(&mut month(), 60, 18), TRENDS_FLOOR);
 }
@@ -571,8 +589,8 @@ fn each_tab_draws_at_its_smallest_size() {
 #[test]
 fn each_tab_says_its_smallest_size_below_it() {
     for (tab, width, height) in [
-        (Tab::Overview, 69, 20),
-        (Tab::Overview, 70, 19),
+        (Tab::Overview, 69, 21),
+        (Tab::Overview, 70, 20),
         (Tab::Live, 39, 9),
         (Tab::Live, 40, 8),
         (Tab::Trends, 59, 18),
@@ -589,25 +607,21 @@ fn each_tab_says_its_smallest_size_below_it() {
     }
 }
 
-/// Prompts and prompts that got a memory on 2026-12-11, then by recall and by pick only.
-fn reached(lines: &[(i64, Value)]) -> ((u64, u64), usize, usize) {
+/// Prompts and prompts that got a memory on 2026-12-11, then the Overview's counts by recall, by
+/// pick only, as a handoff record and with no memory.
+fn reached(lines: &[(i64, Value)]) -> ((u64, u64), [u64; 4]) {
     let mut d = state();
     let start = at("12:00:00");
     for (after, v) in lines {
         add_at(&mut d, start + after, "", v.clone());
     }
-    let prompts = d.prompts();
-    (
-        d.log.days[&(start / DAY_MS)],
-        prompts.iter().filter(|p| p.recall).count(),
-        prompts.iter().filter(|p| p.pick_only).count(),
-    )
+    (d.log.days[&(start / DAY_MS)], Dash::counts(&d.prompts()))
 }
 
 #[test]
 fn reached_by_injection_alone() {
     let lines = [(0, recall("a", 20, &["m/x"])), (1000, recall("b", 20, &[]))];
-    assert_eq!(reached(&lines), ((2, 1), 1, 0));
+    assert_eq!(reached(&lines), ((2, 1), [1, 0, 0, 1]));
 }
 
 #[test]
@@ -618,32 +632,73 @@ fn a_pick_within_180_s_reaches_the_newest_recall_of_its_session() {
         (380_000, deliver("a", "m/y")),
         (381_000, deliver("a", "m/z")),
     ];
-    assert_eq!(reached(&lines), ((2, 1), 0, 1));
+    assert_eq!(reached(&lines), ((2, 1), [0, 1, 0, 1]));
     // The first recall is also within 180 s, but the second one is newer.
     let lines = [
         (0, recall("a", 20, &["m/x"])),
         (1000, recall("a", 20, &[])),
         (2000, deliver("a", "m/y")),
     ];
-    assert_eq!(reached(&lines), ((2, 2), 1, 1));
+    assert_eq!(reached(&lines), ((2, 2), [1, 1, 0, 0]));
 }
 
 #[test]
 fn a_pick_older_than_180_s_is_not_counted() {
     let lines = [(0, recall("a", 20, &[])), (180_001, deliver("a", "m/y"))];
-    assert_eq!(reached(&lines), ((1, 0), 0, 0));
+    assert_eq!(reached(&lines), ((1, 0), [0, 0, 0, 1]));
 }
 
 #[test]
 fn a_pick_of_another_session_is_not_counted() {
     let lines = [(0, recall("a", 20, &[])), (1000, deliver("b", "m/y"))];
-    assert_eq!(reached(&lines), ((1, 0), 0, 0));
+    assert_eq!(reached(&lines), ((1, 0), [0, 0, 0, 1]));
 }
 
 #[test]
 fn recall_and_pick_count_once_as_by_recall() {
     let lines = [(0, recall("a", 20, &["m/x"])), (1000, deliver("a", "m/y"))];
-    assert_eq!(reached(&lines), ((1, 1), 1, 0));
+    assert_eq!(reached(&lines), ((1, 1), [1, 0, 0, 0]));
+}
+
+#[test]
+fn a_prompt_with_only_a_pushed_record_counts_as_handoff_record() {
+    let lines = [(0, pushed("a", 20, &["r/handoffs/x"], &[]))];
+    assert_eq!(reached(&lines), ((1, 1), [0, 0, 1, 0]));
+}
+
+#[test]
+fn a_pushed_record_and_a_gate_injection_count_by_recall() {
+    let lines = [(0, pushed("a", 20, &["r/handoffs/x", "m/y"], &["m/y"]))];
+    assert_eq!(reached(&lines), ((1, 1), [1, 0, 0, 0]));
+}
+
+#[test]
+fn a_pushed_record_and_a_pick_count_by_pick_only() {
+    let lines = [
+        (0, pushed("a", 20, &["r/handoffs/x"], &[])),
+        (1000, deliver("a", "m/y")),
+    ];
+    assert_eq!(reached(&lines), ((1, 1), [0, 1, 0, 0]));
+}
+
+#[test]
+fn a_feed_line_names_the_handoff_record() {
+    let mut d = state();
+    d.tab = Tab::Live;
+    add(
+        &mut d,
+        "14:00:00",
+        APP,
+        pushed(A, 20, &[&app("handoffs/me--one")], &[]),
+    );
+    assert!(screen(&mut d, 80, 24).contains("memory  handoff me--one "));
+    add(
+        &mut d,
+        "14:01:00",
+        APP,
+        pushed(A, 20, &[&app("handoffs/me--two"), &app("b")], &[&app("b")]),
+    );
+    assert!(screen(&mut d, 80, 24).contains("memory  recall b   handoff me--two "));
 }
 
 #[test]
@@ -659,10 +714,10 @@ fn the_percent_per_day_leaves_a_gap_on_a_day_without_prompts() {
 
 #[test]
 fn the_pie_slices_fill_the_circle() {
-    let angles = slices([36, 15, 65]).unwrap();
+    let angles = slices([36, 15, 4, 65]).unwrap();
     assert!((angles.iter().sum::<f64>() - TAU).abs() < 1e-9);
-    assert_eq!(slices([0, 0, 1]).unwrap(), [0.0, 0.0, TAU]);
-    assert_eq!(slices([0, 0, 0]), None);
+    assert_eq!(slices([0, 0, 0, 1]).unwrap(), [0.0, 0.0, 0.0, TAU]);
+    assert_eq!(slices([0, 0, 0, 0]), None);
 }
 
 #[test]
@@ -808,8 +863,8 @@ fn r_narrows_the_overview_and_the_live_feed() {
     assert!(!press(&mut d, KeyCode::Char('r')));
     let got = screen(&mut d, 120, 36);
     assert!(got.contains("repo app · newest"));
-    assert!(got.contains("50 of 112 prompts got a memory"), "{got}");
-    assert!(got.contains("● pushes 1"));
+    assert!(got.contains("62 of 124 prompts got a memory"), "{got}");
+    assert!(got.contains("pushes 1"));
     assert!(!got.contains("add-cart-api"));
     d.tab = Tab::Live;
     let got = screen(&mut d, 120, 36);
@@ -1342,7 +1397,7 @@ fn space_pauses_and_resumes_and_the_arrows_scroll() {
     press(&mut d, KeyCode::Up);
     key(&mut d, 'k');
     assert!(d.paused.is_some(), "scrolling up pauses");
-    assert!(last(&mut d).contains("shop         memory  recall handoffs/me--add-cart-api"));
+    assert!(last(&mut d).contains("shop         memory  recall global/use-pnpm   handoff"));
     press(&mut d, KeyCode::Down);
     key(&mut d, 'j');
     assert_eq!(last(&mut d), newest);

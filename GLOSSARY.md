@@ -414,7 +414,7 @@ The live terminal screen that `monot dashboard` opens, with three tabs: the Over
 _Avoid_: TUI, monitor, console, stats view
 
 **Overview tab**:
-The first tab of the dashboard: the share of the prompts of the last 24 hours that got a memory, by recall or by pick only, with prompts per hour, hook time, the most used memories and the health checks. A prompt got a memory by recall when its `recall` log line injected one, and by pick only when it did not and a `deliver` line of its session followed within 180 seconds. A pushed handoff record is in the `injected` list of its recall line, so its prompt counts by recall; the count of pushes also shows on its own.
+The first tab of the dashboard: the share of the prompts of the last 24 hours that got a memory, by recall, by pick only or as a handoff record, with prompts per hour, hook time, the most used memories and the health checks. A prompt counts once: by recall when the gate injected a memory, else by pick only when a `deliver` line of its session followed within 180 seconds, else as a handoff record when one was pushed to it. The count of pushes also shows on its own.
 _Avoid_: home screen, summary page, main view
 
 **Live feed**:

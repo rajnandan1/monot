@@ -415,7 +415,7 @@ impl Tab {
     /// The smallest size of the tab, as columns and rows.
     fn floor(self) -> (usize, usize) {
         match self {
-            Tab::Overview => (70, 20),
+            Tab::Overview => (70, 21),
             Tab::Live => (40, 9),
             Tab::Trends => (60, 18),
         }

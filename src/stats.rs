@@ -733,7 +733,7 @@ fn hot_used(s: &Session, e: &Value, at: i64, end: Option<i64>) -> Option<bool> {
 }
 
 /// The addresses the gate injected: injected and a candidate, so not a pushed record.
-fn gate_injections(e: &Value) -> Vec<&str> {
+pub(crate) fn gate_injections(e: &Value) -> Vec<&str> {
     let candidates = candidates(e);
     addresses(&e["injected"]).filter(|a| candidates.contains(a)).collect()
 }

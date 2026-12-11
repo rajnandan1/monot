@@ -23,21 +23,32 @@ pub(super) struct Prompt {
     slot: usize,
     pub(super) recall: bool,
     pub(super) pick_only: bool,
+    /// Its recall line injected only pushed records, and no pick followed.
+    pub(super) handoff: bool,
+}
+
+impl Prompt {
+    fn reached(&self) -> bool {
+        self.recall || self.pick_only || self.handoff
+    }
 }
 
 /// The angle of each slice of the pie, or none when there is nothing to show.
-pub(super) fn slices(counts: [u64; 3]) -> Option<[f64; 3]> {
+pub(super) fn slices(counts: [u64; 4]) -> Option<[f64; 4]> {
     let total: u64 = counts.iter().sum();
     (total > 0).then(|| counts.map(|c| c as f64 / total as f64 * TAU))
 }
 
-/// A donut of braille dots, clockwise from the top. The last slice paints every other dot, so it
-/// reads as dim and stays apart without colour.
-fn pie(frame: &mut Frame, area: Rect, angles: [f64; 3]) {
+/// The legend marks of the slices, each like the dots of its slice, so they match without colour.
+const MARKS: [(&str, Color); 4] = [("⣿", TEAL), ("⠭", CYAN), ("⡇", VIOLET), ("⠅", SLATE)];
+
+/// A donut of braille dots, clockwise from the top: all dots, rows, columns, then a quarter.
+fn pie(frame: &mut Frame, area: Rect, angles: [f64; 4]) {
     let (width, height) = (area.width * 2, area.height * 4);
     let (cx, cy) = (f64::from(width - 1) / 2.0, f64::from(height - 1) / 2.0);
     let outer = f64::from(width.min(height)) / 2.0;
-    let mut dots: [Vec<(f64, f64)>; 3] = Default::default();
+    let mut dots: [Vec<(f64, f64)>; 4] = Default::default();
+    let last = angles.iter().rposition(|&a| a > 0.0).unwrap_or(0);
     for x in 0..width {
         for y in 0..height {
             let (dx, dy) = (f64::from(x) - cx, f64::from(y) - cy);
@@ -45,14 +56,20 @@ fn pie(frame: &mut Frame, area: Rect, angles: [f64; 3]) {
                 continue;
             }
             let angle = dx.atan2(dy).rem_euclid(TAU);
-            let slice = if angle < angles[0] {
-                0
-            } else if angle < angles[0] + angles[1] || angles[2] == 0.0 {
-                1
-            } else {
-                2
+            let mut end = 0.0;
+            let slice = angles.iter().position(|a| {
+                end += a;
+                angle < end
+            });
+            let slice = slice.unwrap_or(last);
+            // `y` counts from the bottom and `height` is a multiple of 4.
+            let painted = match slice {
+                0 => true,
+                1 => y % 2 == 1,
+                2 => x % 2 == 0,
+                _ => x % 2 == 0 && y % 2 == 1,
             };
-            if slice < 2 || (x + y) % 2 == 0 {
+            if painted {
                 dots[slice].push((f64::from(x), f64::from(y)));
             }
         }
@@ -62,7 +79,7 @@ fn pie(frame: &mut Frame, area: Rect, angles: [f64; 3]) {
         .x_bounds([0.0, f64::from(width - 1)])
         .y_bounds([0.0, f64::from(height - 1)])
         .paint(|context| {
-            for (coords, color) in dots.iter().zip([TEAL, CYAN, SLATE]) {
+            for (coords, (_, color)) in dots.iter().zip(MARKS) {
                 context.draw(&Points { coords, color });
             }
         });
@@ -105,8 +122,27 @@ fn big(percent: u64) -> Vec<Line<'static>> {
         .collect()
 }
 
-fn dot(color: Color, name: &str, count: u64) -> Vec<Span<'static>> {
-    vec![span("● ", color), span(format!("{name} {count}"), TEXT)]
+fn dot((mark, color): (&'static str, Color), name: &str, count: u64) -> Vec<Span<'static>> {
+    vec![
+        span(format!("{mark} "), color),
+        span(format!("{name} {count}"), TEXT),
+    ]
+}
+
+/// Whole entries side by side, on as many lines as `width` needs.
+fn flow(entries: Vec<Vec<Span<'static>>>, width: usize) -> Vec<Line<'static>> {
+    let mut lines: Vec<Line> = vec![];
+    for entry in entries {
+        let size = Line::from(entry.clone()).width();
+        match lines.last_mut() {
+            Some(line) if line.width() + 2 + size <= width => {
+                line.spans.push(Span::raw("  "));
+                line.spans.extend(entry);
+            }
+            _ => lines.push(Line::from(entry)),
+        }
+    }
+    lines
 }
 
 impl Dash {
@@ -131,11 +167,13 @@ impl Dash {
                 } else {
                     (hour_start - e.at - 1) / HOUR_MS + 1
                 };
-                let recall = injected(&e.v).next().is_some();
+                let recall = !stats::gate_injections(&e.v).is_empty();
+                let pick_only = !recall && picked.contains(&e.seq);
                 Prompt {
                     slot: 23 - back.min(23) as usize,
                     recall,
-                    pick_only: !recall && picked.contains(&e.seq),
+                    pick_only,
+                    handoff: !recall && !pick_only && injected(&e.v).next().is_some(),
                 }
             })
             .collect()
@@ -153,8 +191,16 @@ impl Dash {
 
     pub(super) fn overview(&self, frame: &mut Frame, area: Rect) {
         let tall = area.height >= 30;
-        let big = tall && area.width >= 100;
-        let hero_height = if big { 10 } else { 4 };
+        let large = tall && area.width >= 100;
+        let prompts = self.prompts();
+        let legend = self.legend(&prompts);
+        // Below the large layout the legend wraps, inside 2 borders and 2 columns of padding.
+        let legend = if large {
+            legend.into_iter().map(Line::from).collect()
+        } else {
+            flow(legend, usize::from(area.width.saturating_sub(6)))
+        };
+        let hero_height = if large { 10 } else { 3 + legend.len() as u16 };
         let bottom_height = if tall { 13 } else { 8.min(area.height / 2) };
         let [hero, middle, bottom] = Layout::vertical([
             Constraint::Length(hero_height),
@@ -162,8 +208,7 @@ impl Dash {
             Constraint::Length(bottom_height),
         ])
         .areas(area);
-        let prompts = self.prompts();
-        self.hero(frame, hero, &prompts, big);
+        self.hero(frame, hero, &prompts, legend, large);
         let columns = if area.width >= 110 {
             [Constraint::Length(73), Constraint::Fill(1)]
         } else {
@@ -177,7 +222,43 @@ impl Dash {
         self.health_panel(frame, health);
     }
 
-    fn hero(&self, frame: &mut Frame, area: Rect, prompts: &[Prompt], large: bool) {
+    /// By recall, by pick only, handoff record, no memory.
+    pub(super) fn counts(prompts: &[Prompt]) -> [u64; 4] {
+        let count = |f: fn(&Prompt) -> bool| prompts.iter().filter(|p| f(p)).count() as u64;
+        [
+            count(|p| p.recall),
+            count(|p| p.pick_only),
+            count(|p| p.handoff),
+            count(|p| !p.reached()),
+        ]
+    }
+
+    fn legend(&self, prompts: &[Prompt]) -> Vec<Vec<Span<'static>>> {
+        let [recall, pick, handoff, none] = Self::counts(prompts);
+        let pushes = self
+            .log
+            .lines
+            .iter()
+            .filter(|e| e.v["event"] == "pushed" && !self.elsewhere(e.repo.as_deref()))
+            .count() as u64;
+        vec![
+            dot(MARKS[0], "by recall", recall),
+            dot(MARKS[1], "by pick only", pick),
+            dot(MARKS[2], "handoff record", handoff),
+            dot(MARKS[3], "no memory", none),
+            // Pushes are no slice of the pie.
+            dot((" ", VIOLET), "pushes", pushes),
+        ]
+    }
+
+    fn hero(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        prompts: &[Prompt],
+        legend: Vec<Line<'static>>,
+        large: bool,
+    ) {
         let block = panel("memory reached Claude · last 24 h").padding(Padding::horizontal(2));
         let inner = block.inner(area);
         frame.render_widget(block, area);
@@ -190,39 +271,20 @@ impl Dash {
             frame.render_widget(Paragraph::new(message).wrap(Wrap { trim: true }), inner);
             return;
         }
-        let recall = prompts.iter().filter(|p| p.recall).count() as u64;
-        let pick = prompts.iter().filter(|p| p.pick_only).count() as u64;
-        let pushes = self
-            .log
-            .lines
-            .iter()
-            .filter(|e| e.v["event"] == "pushed" && !self.elsewhere(e.repo.as_deref()))
-            .count() as u64;
-        let reached = recall + pick;
+        let counts = Self::counts(prompts);
+        let reached = all - counts[3];
         let percent = reached * 100 / all;
-        let legend = [
-            dot(TEAL, "by recall", recall),
-            dot(CYAN, "by pick only", pick),
-            dot(SLATE, "no memory", all - reached),
-            dot(VIOLET, "pushes", pushes),
-        ];
         let gauge = Gauge::default()
             .ratio(reached as f64 / all as f64)
             .use_unicode(true)
             .gauge_style(Style::new().fg(TEAL).bg(TRACK));
         let count = format!("{reached} of {all} prompts");
         if !large {
-            let [bar, parts] = Layout::vertical([Constraint::Length(1); 2]).areas(inner);
+            let [bar, parts] =
+                Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(inner);
             let label = format!("{count} · {percent}%");
             frame.render_widget(gauge.label(Span::styled(label, bold(TEXT))), bar);
-            let mut line = vec![];
-            for part in legend {
-                if !line.is_empty() {
-                    line.push(Span::raw("  "));
-                }
-                line.extend(part);
-            }
-            frame.render_widget(Paragraph::new(Line::from(line)), parts);
+            frame.render_widget(Paragraph::new(legend), parts);
             return;
         }
         let [donut, figure, rest] = Layout::horizontal([
@@ -231,7 +293,7 @@ impl Dash {
             Constraint::Fill(1),
         ])
         .areas(inner);
-        if let Some(angles) = slices([recall, pick, all - reached]) {
+        if let Some(angles) = slices(counts) {
             pie(frame, donut, angles);
         }
         let [_, figure] =
@@ -241,12 +303,11 @@ impl Dash {
                 ..figure
             });
         frame.render_widget(Paragraph::new(big(percent)), figure);
-        let [headline, _, bar, _, parts] = Layout::vertical([
+        let [headline, _, bar, parts] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Length(4),
+            Constraint::Length(5),
         ])
         .areas(rest);
         let line = Line::from(vec![
@@ -255,15 +316,14 @@ impl Dash {
         ]);
         frame.render_widget(Paragraph::new(line), headline);
         frame.render_widget(gauge.label(""), bar);
-        let list: Vec<Line> = legend.into_iter().map(Line::from).collect();
-        frame.render_widget(Paragraph::new(list), parts);
+        frame.render_widget(Paragraph::new(legend), parts);
     }
 
     fn per_hour(&self, frame: &mut Frame, area: Rect, prompts: &[Prompt]) {
         let (mut all, mut reached) = ([0u64; 24], [0u64; 24]);
         for p in prompts {
             all[p.slot] += 1;
-            reached[p.slot] += u64::from(p.recall || p.pick_only);
+            reached[p.slot] += u64::from(p.reached());
         }
         let peak = all.iter().copied().max().unwrap_or(0);
         let title = if area.width >= 50 {
