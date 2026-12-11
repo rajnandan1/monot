@@ -442,10 +442,9 @@ fn item<'a>(group: &[&'a Entry]) -> Option<Item<'a>> {
                 Tone::Dim,
             )
         }
-        "pick" if !v["error"].is_null() => Item {
-            machine: true,
-            ..line("error", format!("pick: {}", text("error")), Tone::Red)
-        },
+        "pick" if !v["error"].is_null() => {
+            line("error", format!("pick: {}", text("error")), Tone::Red)
+        }
         "error" => Item {
             machine: true,
             ..line(
@@ -1094,7 +1093,12 @@ impl Dash {
         out.push(Line::styled(self.key_line(width), Tone::Dim.style()));
 
         let path = self.home.join("log/monot.jsonl");
-        let message = (total == 0).then(|| match (&self.log.error, self.log.newest_at, &self.here) {
+        let mut kept = self.log.lines.iter();
+        let quiet = match &self.here {
+            Some(_) if self.narrow => !kept.any(|e| e.repo == self.here),
+            _ => kept.next().is_none(),
+        };
+        let message = (total == 0 && quiet).then(|| match (&self.log.error, self.log.newest_at, &self.here) {
             (Some(e), None, _) => format!("Cannot read {}: {e}. The dashboard tries again every second.", path.display()),
             (None, None, _) => format!(
                 "No log line yet. Monot writes {} when a Claude Code session starts with Monot, and each line shows here.",
@@ -1979,6 +1983,64 @@ mod tests {
             got[23],
             "q quit  tab trends  r this repo  / filter  space resume  ↑↓ scroll  end follow"
         );
+    }
+
+    #[test]
+    fn a_narrowed_feed_drops_a_pick_error_of_another_repo() {
+        let mut d = busy();
+        let pick = |sid: &str, why: &str| json!({"event": "pick", "session": sid, "skip": "unpublished", "error": why});
+        add(
+            &mut d,
+            "14:23:00",
+            SHOP,
+            pick("shop0001-session", "late in shop"),
+        );
+        add(
+            &mut d,
+            "14:23:01",
+            APP,
+            pick("app00001-session", "late in app"),
+        );
+        d.key(press(KeyCode::Char('r')));
+        let picks: Vec<String> = d
+            .feed()
+            .iter()
+            .map(|i| i.detail(None))
+            .filter(|t| t.starts_with("pick: "))
+            .collect();
+        assert_eq!(picks, ["pick: late in app"]);
+    }
+
+    #[test]
+    fn hidden_lines_alone_leave_the_feed_empty_without_the_quiet_message() {
+        let mut d = state();
+        add(
+            &mut d,
+            "14:00:00",
+            SHOP,
+            json!({"event": "pushed", "session": "shop0001-session"}),
+        );
+        add(
+            &mut d,
+            "14:00:00",
+            SHOP,
+            json!({"event": "dedupe", "session": "shop0001-session"}),
+        );
+        let got = rows(&mut d, 80, 24);
+        assert!(got[6].starts_with("── live feed · 0 lines in 24 h"));
+        assert_eq!(got[7], "");
+        d.narrow = true;
+        assert_eq!(
+            rows(&mut d, 80, 24)[7],
+            "No line from github.com/acme/app in the last 24 h."
+        );
+        add(
+            &mut d,
+            "14:01:00",
+            APP,
+            json!({"event": "dedupe", "session": "app00001-session"}),
+        );
+        assert_eq!(rows(&mut d, 80, 24)[7], "");
     }
 
     fn db() -> Connection {
