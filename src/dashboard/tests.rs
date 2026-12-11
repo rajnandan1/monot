@@ -1,5 +1,5 @@
 use super::overview::slices;
-use super::trends::percent_runs;
+use super::trends::{date, level, percent_runs};
 use super::*;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -492,18 +492,18 @@ const LIVE_FLOOR: [&str; 9] = [
 
 const TRENDS: [&str; 36] = [
     " ◆ monot 0.21.0   Overview │ Live feed │ Trends                                     all repos · newest log line 0 s ago",
-    "╭ prompts that got a memory · 30 days · 86 of 289 · 29% ───────────────────────────────────────────────────────────────╮",
-    "│100% │                                                                                                                │",
-    "│     │                                                                    ⢀⢆                                          │",
-    "│     │                                                 ⢠⢢                 ⡎⠈⢆                                         │",
-    "│     │           ⡠⢄⡀                ⡰⠑⠢⢄⡀             ⢠⠃ ⢣               ⡸  ⠘⡄                                        │",
-    "│50   │         ⢀⠔⠁ ⠈⠑⠢⡀            ⡔⠁   ⠈⢆           ⢠⠃   ⢣        ⢀⡀   ⢰⠁   ⠸⡀       ⡔⠤⣀                ⡰⠑⠢⢄    ⣀⡀   │",
-    "│     │   ⣀⠤⣀  ⡠⠊      ⠑⡄    ⡠⠒⠤⣀ ⢀⠎      ⠈⢢         ⢠⠃     ⢣      ⡰⠁⠈⠑⠢⢤⠃     ⠱⡀    ⢀⠎   ⠑⠢⠤⠒⠒⠉⠑⠒⠤⣀    ⢀⠜    ⠉⠒⠉⠉ ⠈⠑⠢⢄│",
-    "│     │⠤⠒⠉   ⠉⠒⠁        ⠘⢄ ⡠⠊    ⠉⠊         ⠱⡀       ⠁       ⠑⠢⡀ ⢠⠊             ⠉⠒⠤⣀⢠⠊              ⠉⠢⣀⢠⠊              │",
-    "│0    │                  ⠈⠊                  ⠑                 ⠈⠑⠁                  ⠁                  ⠁               │",
-    "│     └────────────────────────────────────────────────────────────────────────────────────────────────────────────────│",
-    "│12 Nov                                                     26 Nov                                               11 Dec│",
-    "╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯",
+    "╭ prompts that got a memory · 30 days · 86 of 289 · 29% ─────────────────╮╭ share by day ──────────────────────────────╮",
+    "│100% │                                                                  ││                                            │",
+    "│     │                                        ⢰⡀                        ││                                            │",
+    "│     │                             ⡰⡀         ⡇⢇                        ││    November 2026         December 2026     │",
+    "│     │       ⣄         ⢠⠓⠤⡀       ⢠⠃⢇        ⢸ ⠸⡀                       ││ Su Mo Tu We Th Fr Sa  Su Mo Tu We Th Fr Sa │",
+    "│50   │      ⡜ ⠑⡄       ⡎  ⠘⡄      ⡎ ⠸⡀    ⡀  ⡎  ⢇    ⡰⢄         ⡜⠢⡀  ⡀  ││  1  2  3  4  5  6  7         1  2  3  4  5 │",
+    "│     │  ⡠⣀ ⡜   ⠘⡄  ⡰⢄⡀⢰⠁   ⢱     ⡸   ⢇   ⡰⠉⠒⢴⠁  ⠸⡀  ⡰⠁⠈⠢⠔⠊⠑⠢⡀  ⢰⠁ ⠈⠒⠉⠈⠒⢄││  8  9 10 11 12 13 14   6  7  8  9 10 11 12 │",
+    "│     │⠔⠉  ⠙     ⠘⡄⡰⠁ ⠈⠃    ⠈⡆    ⠁   ⠈⠢⡀⢠⠃       ⠑⢄⡰⠁       ⠈⠢⣀⠇        ││ 15 16 17 18 19 20 21  13 14 15 16 17 18 19 │",
+    "│0    │           ⠘⠁         ⠘          ⠈⠃          ⠁          ⠈         ││ 22 23 24 25 26 27 28  20 21 22 23 24 25 26 │",
+    "│     └──────────────────────────────────────────────────────────────────││ 29 30                 27 28 29 30 31       │",
+    "│12 Nov                              26 Nov                        11 Dec││                                            │",
+    "╰────────────────────────────────────────────────────────────────────────╯╰────────  <25  25-49  50-74  75%+  ─────────╯",
     "╭ useful rate ──────────────────────────────── 57% overall ╮╭ memory count ───────────────────────────── 381 on 11 Dec ╮",
     "│100% │                                                    ││400  │                                               ⢀⣀⣀⣀⣤│",
     "│     │    ⢀⢴     ⢀⢴      ⡴⡀     ⡴⡀     ⡴⡀     ⡠⡆     ⡠⡆   ││     │                                      ⢀⣀⣀⣀⣤⣤⣶⣾⣿⣿⣿⣿⣿⣿│",
@@ -577,6 +577,107 @@ fn the_live_feed_at_120x36_folds_prompts_without_a_memory() {
 #[test]
 fn trends_at_120x36() {
     assert_eq!(rows(&mut month(), 120, 36), TRENDS);
+}
+
+#[test]
+fn a_share_maps_to_one_of_four_levels() {
+    assert_eq!(level((0, 0)), None);
+    let percents = [0, 24, 25, 49, 50, 74, 75, 100];
+    assert_eq!(
+        percents.map(|p| level((100, p)).unwrap()),
+        [1, 1, 2, 2, 3, 3, 4, 4]
+    );
+}
+
+#[test]
+fn a_day_number_is_a_date() {
+    assert_eq!(date(0).to_string(), "1970-01-01");
+    assert_eq!(date(19782).to_string(), "2024-02-29");
+}
+
+/// The Trends tab on a made-up day, `YYYY-MM-DD`.
+fn trends_on(day: &str) -> Dash {
+    let mut d = state();
+    d.tab = Tab::Trends;
+    d.today = day_number(day).unwrap();
+    d
+}
+
+/// Where each month of the calendar starts: the columns of its `Su`, and the weekday row.
+fn weekdays(rows: &[String]) -> (Vec<u16>, u16) {
+    let y = rows.iter().position(|r| r.contains("Su Mo")).unwrap();
+    let xs = rows[y]
+        .match_indices("Su Mo")
+        .map(|(i, _)| rows[y][..i].chars().count() as u16)
+        .collect();
+    (xs, y as u16)
+}
+
+#[test]
+fn the_calendar_colours_each_day_by_its_share() {
+    let mut d = trends_on("2026-12-03");
+    d.log.days.insert(d.today - 13, (4, 3));
+    d.log.days.insert(d.today, (4, 1));
+    let got = rows(&mut d, 120, 36);
+    let text = got.join("\n");
+    assert!(text.contains("November 2026") && text.contains("December 2026"));
+    assert!(text.contains(" <25  25-49  50-74  75%+ "), "{text}");
+    let (months, top) = weekdays(&got);
+    let terminal = draw_in(&mut d, 120, 36);
+    let buffer = terminal.backend().buffer();
+    // 20 Nov 2026 is the Friday of the third week, 3 Dec the Thursday of the first.
+    let high = &buffer[(months[0] + 5 * 3, top + 3)];
+    assert_eq!((high.symbol(), high.bg), ("2", Color::Rgb(94, 234, 212)));
+    let today = &buffer[(months[1] + 4 * 3 + 1, top + 1)];
+    assert_eq!((today.symbol(), today.bg), ("3", Color::Rgb(15, 105, 98)));
+    assert!(
+        today
+            .modifier
+            .contains(Modifier::BOLD | Modifier::UNDERLINED)
+    );
+    // A day with no prompt, and a day before the window, stay dim.
+    for x in [months[0] + 4 * 3, months[0]] {
+        let cell = &buffer[(x + 1, top + 1)];
+        assert_eq!((cell.fg, cell.bg), (ui::DIM, Color::Reset));
+    }
+}
+
+#[test]
+fn without_colour_only_the_top_level_and_today_are_bold() {
+    let mut d = trends_on("2026-12-03");
+    d.color = false;
+    d.log.days.insert(d.today - 13, (4, 3));
+    d.log.days.insert(d.today - 12, (4, 2));
+    let (months, top) = weekdays(&rows(&mut d, 120, 36));
+    let terminal = draw_in(&mut d, 120, 36);
+    let buffer = terminal.backend().buffer();
+    let bold = |x: u16, y: u16| buffer[(x, y)].modifier.contains(Modifier::BOLD);
+    assert!(bold(months[0] + 5 * 3, top + 3));
+    assert!(!bold(months[0] + 6 * 3, top + 3));
+}
+
+#[test]
+fn the_calendar_needs_a_trends_area_of_100_by_30() {
+    // August 2026 has six week rows, the most a month can have.
+    let mut d = trends_on("2026-08-15");
+    let got = screen(&mut d, 100, 32);
+    assert!(got.contains("30 31"), "{got}");
+    assert!(got.contains("75%+"), "{got}");
+    for (width, height) in [(99, 32), (100, 31), (80, 24), (60, 18)] {
+        let got = screen(&mut d, width, height);
+        assert!(!got.contains("Su Mo"), "{width}x{height}\n{got}");
+    }
+}
+
+#[test]
+fn beside_the_calendar_the_chart_title_keeps_its_percent() {
+    let mut d = trends_on("2026-12-03");
+    d.log.days.insert(d.today, (2000, 1000));
+    let got = screen(&mut d, 100, 32);
+    assert!(got.contains("a memory · 1000 of 2000 · 50% "), "{got}");
+    d.log.days.insert(d.today, (1_000_000, 1_000_000));
+    let got = screen(&mut d, 100, 32);
+    assert!(got.contains("╭ 1000000 of 1000000 · 100% ─"), "{got}");
 }
 
 #[test]
