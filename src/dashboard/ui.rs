@@ -149,6 +149,10 @@ pub(super) fn short_name(address: &str) -> &str {
     }
 }
 
+pub(super) fn counted(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
+}
+
 pub(super) fn age(ms: i64) -> String {
     match ms.max(0) / 1000 {
         s @ ..60 => format!("{s} s"),
