@@ -6,7 +6,7 @@ use ratatui::backend::TestBackend;
 use serde_json::json;
 use std::f64::consts::TAU;
 use std::io::Write;
-use ui::age;
+use ui::{age, counted};
 
 const APP: &str = "github.com/acme/app";
 const SHOP: &str = "github.com/acme/shop";
@@ -1975,4 +1975,41 @@ fn start_checks_stop_before_the_screen() {
         Ok(())
     );
     assert_eq!(check("", true, Ok(())), Ok(()));
+}
+
+#[test]
+fn counted_uses_the_singular_only_for_one() {
+    assert_eq!(counted(0, "prompt", "prompts"), "0 prompts");
+    assert_eq!(counted(1, "prompt", "prompts"), "1 prompt");
+    assert_eq!(counted(2, "prompt", "prompts"), "2 prompts");
+}
+
+#[test]
+fn one_prompt_in_the_last_hour_is_not_1_prompts() {
+    let mut d = state();
+    add_at(
+        &mut d,
+        now() - 120_000,
+        APP,
+        recall("one00001-session", 20, &[&app("deploy-steps")]),
+    );
+    d.tab = Tab::Live;
+    let got = screen(&mut d, 120, 36);
+    assert!(got.contains(" 1 prompt · peak 1/min "), "{got}");
+    assert!(!got.contains("1 prompts"), "{got}");
+}
+
+#[test]
+fn one_prompt_in_24_hours_is_1_of_1_prompt() {
+    let mut d = state();
+    add_at(
+        &mut d,
+        now() - 120_000,
+        APP,
+        recall("one00001-session", 20, &[&app("deploy-steps")]),
+    );
+    d.tab = Tab::Overview;
+    let got = screen(&mut d, 120, 36);
+    assert!(got.contains("1 of 1 prompt"), "{got}");
+    assert!(!got.contains("1 of 1 prompts"), "{got}");
 }

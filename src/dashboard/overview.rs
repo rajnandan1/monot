@@ -1,6 +1,6 @@
 use super::ui::{
-    CYAN, DIM, GREEN, SLATE, TEAL, TEXT, TRACK, VIOLET, YELLOW, axis, bold, cut, ends, fg, keyed,
-    line_set, nice_max, panel, short_name, span, spread, wrap,
+    CYAN, DIM, GREEN, SLATE, TEAL, TEXT, TRACK, VIOLET, YELLOW, axis, bold, counted, cut, ends, fg,
+    keyed, line_set, nice_max, panel, short_name, span, spread, wrap,
 };
 use super::{DAY_MS, Dash, HOUR_MS, injected};
 use crate::stats;
@@ -298,7 +298,10 @@ impl Dash {
             .ratio(reached as f64 / all as f64)
             .use_unicode(true)
             .gauge_style(Style::new().fg(TEAL).bg(TRACK));
-        let count = format!("{reached} of {all} prompts");
+        let count = format!(
+            "{reached} of {}",
+            counted(all as usize, "prompt", "prompts")
+        );
         if !large {
             let [bar, parts] =
                 Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(inner);

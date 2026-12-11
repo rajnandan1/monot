@@ -1,6 +1,6 @@
 use super::ui::{
-    BORDER, CYAN, DIM, GREEN, RED, SLATE, TEAL, TEXT, VIOLET, YELLOW, bold, cut, cut_whole, fit,
-    keyed, panel, short_name, span, spread,
+    BORDER, CYAN, DIM, GREEN, RED, SLATE, TEAL, TEXT, VIOLET, YELLOW, bold, counted, cut,
+    cut_whole, fit, keyed, panel, short_name, span, spread,
 };
 use super::{Dash, Entry, injected, last_part};
 use crate::{extract, stats};
@@ -211,10 +211,6 @@ fn fold_key(v: &Value) -> Option<(&str, &str, &str)> {
     })
 }
 
-fn counted(n: usize, one: &str, many: &str) -> String {
-    format!("{n} {}", if n == 1 { one } else { many })
-}
-
 /// One item for each line the feed shows. A pick joins the line of its prompt.
 pub(super) fn items(lines: &[Entry]) -> Vec<Item<'_>> {
     let recalls: HashSet<u64> = lines
@@ -286,7 +282,7 @@ fn item<'a>(group: &[&'a Entry], picked: &HashMap<u64, Vec<&'a str>>) -> Option<
             "pick",
             "delivered ",
             text("memory"),
-            format!(" · {} chars", n("chars")),
+            format!(" · {}", counted(n("chars") as usize, "char", "chars")),
             Tone::Plain,
         ),
         "pick_drop" if v["memory"].is_string() => {
@@ -317,8 +313,8 @@ fn item<'a>(group: &[&'a Entry], picked: &HashMap<u64, Vec<&'a str>>) -> Option<
         "habits" => line(
             "habits",
             format!(
-                "{} lines ({} global, {} repo)",
-                n("lines"),
+                "{} ({} global, {} repo)",
+                counted(n("lines") as usize, "line", "lines"),
                 n("global"),
                 n("repo")
             ),
@@ -407,7 +403,11 @@ fn item<'a>(group: &[&'a Entry], picked: &HashMap<u64, Vec<&'a str>>) -> Option<
             } else if v["strike"].is_string() && v["failed"] == true {
                 line(
                     "extract",
-                    format!("failed after {} strikes: {}", n("strikes"), text("strike")),
+                    format!(
+                        "failed after {}: {}",
+                        counted(n("strikes") as usize, "strike", "strikes"),
+                        text("strike")
+                    ),
                     Tone::Red,
                 )
             } else if v["strike"].is_string() {
@@ -524,7 +524,12 @@ impl Dash {
         let view = self.feed(lines, true);
         let mut title = "what reached Claude · 24 h".to_string();
         if !self.filter.is_empty() {
-            title += &format!(" · /{} · {} of {total} lines", self.filter, view.len());
+            title += &format!(
+                " · /{} · {} of {}",
+                self.filter,
+                view.len(),
+                counted(total, "line", "lines")
+            );
         }
         if let Some(p) = &self.paused {
             let live = self.feed(&self.log.lines, true);
@@ -596,7 +601,10 @@ impl Dash {
         let block = panel("prompts per minute · last hour")
             .title(
                 Line::styled(
-                    format!(" {sum} prompts · peak {peak}/min "),
+                    format!(
+                        " {} · peak {peak}/min ",
+                        counted(sum as usize, "prompt", "prompts")
+                    ),
                     super::ui::fg(DIM),
                 )
                 .right_aligned(),
