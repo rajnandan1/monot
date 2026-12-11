@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Dashboard · Monot docs</title>
+<meta name="description" content="monot dashboard shows what Monot does as it happens, whether anything is stuck, and the daily stats by week. It only reads.">
+<link rel="canonical" href="https://monot.dev/docs/dashboard.html">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Monot">
+<meta property="og:title" content="Dashboard · Monot docs">
+<meta property="og:description" content="monot dashboard shows what Monot does as it happens, whether anything is stuck, and the daily stats by week. It only reads.">
+<meta property="og:url" content="https://monot.dev/docs/dashboard.html">
+<meta property="og:image" content="https://monot.dev/assets/og/docs-dashboard.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The Monot docs page Dashboard: Watch recall, picks and extraction live in your terminal.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Dashboard · Monot docs">
+<meta name="twitter:description" content="monot dashboard shows what Monot does as it happens, whether anything is stuck, and the daily stats by week. It only reads.">
+<meta name="twitter:image" content="https://monot.dev/assets/og/docs-dashboard.png">
+<meta name="theme-color" content="#1f1e1c">
+<link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Azeret+Mono:wght@400;500;600&amp;display=swap">
+<link rel="stylesheet" href="../style.css">
+<script src="../site.js" defer></script>
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-XY8P7ZVPV5"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+  gtag('config', 'G-XY8P7ZVPV5');
+</script>
+</head>
+<body class="docs">
+<a class="skip" href="#main">skip to content</a>
+<header class="nav"><div class="wrap">
+  <a class="brand" href="../index.html"><img src="../assets/monot-symbol.svg" alt="" width="26" height="26">monot</a>
+  <span class="nav-cc">for <span class="cc-badge"><img src="../assets/claude-code-logo.svg" alt="Claude Code" width="80" height="11"></span></span>
+  <nav class="nav-links" aria-label="main">
+    <a href="../docs/index.html" aria-current="page">docs</a>
+    <a href="../index.html#how">how it works</a>
+    <a class="nav-sponsor" href="https://github.com/sponsors/rajnandan1">sponsor <span aria-hidden="true">♥︎</span></a>
+    <a href="https://github.com/rajnandan1/monot">github ↗<span class="stars" data-stars></span></a>
+  </nav>
+  <a class="btn btn-cta" href="../docs/install.html">install</a>
+</div></header>
+<div class="docs-grid">
+  <nav class="side" aria-label="docs"><div class="side-group"><p># start</p><a href="index.html">introduction</a><a href="install.html">install</a><a href="dashboard.html" aria-current="page">dashboard</a></div><div class="side-group"><p># how it works</p><a href="handoff-records.html">handoff records</a><a href="recall.html">recalled memories</a><a href="mcp-tools.html">mcp tools</a><a href="extraction-and-picks.html">extraction and picks</a></div><div class="side-group"><p># configure</p><a href="configuration.html">configuration</a></div><div class="side-group"><p># more</p><a href="reference.html">reference</a></div></nav>
+  <main class="doc" id="main">
+    <details class="side-mobile"><summary>docs menu · dashboard</summary><nav class="side" aria-label="docs"><div class="side-group"><p># start</p><a href="index.html">introduction</a><a href="install.html">install</a><a href="dashboard.html" aria-current="page">dashboard</a></div><div class="side-group"><p># how it works</p><a href="handoff-records.html">handoff records</a><a href="recall.html">recalled memories</a><a href="mcp-tools.html">mcp tools</a><a href="extraction-and-picks.html">extraction and picks</a></div><div class="side-group"><p># configure</p><a href="configuration.html">configuration</a></div><div class="side-group"><p># more</p><a href="reference.html">reference</a></div></nav></details>
+    <article>
+      <p class="eyebrow"># start</p>
+      <h1 id="dashboard">Dashboard</h1>
+      <p class="doc-lede"><code>monot dashboard</code> is a live screen of what Monot does. Run it in your own terminal (the window where you type shell commands), not through a Claude Code tool.</p>
+<h2 id="the-screen">The screen</h2>
+<p>Today's counts, the health checks, then one line for each thing Monot did. The last row lists the keys.</p>
+<div class="code screen"><div class="code-bar"><span>[ monot dashboard, 80x24, made-up data ]</span></div><pre tabindex="0" aria-label="the first screen of monot dashboard"><code> monot  Live feed  Trends   all repos · newest log line 2 min ago
+today  120 prompts, 30 injections, 14 picks delivered, 18 pushes, 95 new facts
+errors     warning  2 in 24 h · newest habits 22 min ago: database is locked
+extraction fine     0 due · 0 failed in 24 h, 3 in all
+updates    fine     binary 0.20.0
+hook time  p95 180 ms over the last 24 h
+── live feed · 250 lines in 24 h · following ───────────────────────────────────
+14:02:00  -           error    habits: database is locked
+14:02:01  app         habits   19 lines (3 global, 16 repo)
+14:02:01  app         hot      3 memories: builtin/-home-dev-app-memory-release…
+14:02:03  app         recall   35 ms · injected handoffs/fix-login, deploy-steps
+14:02:06  app         pick     dropped test-db-port: no tool call
+14:04:40  shop        recall   30 ms · nothing injected
+14:05:12  shop        tool     history search · 8 hits
+14:06:30  app         pick     delivered deploy-steps · 798 chars
+14:08:20  app         extract  7 facts: 3 new, 1 replaced, 3 skipped · 68.8 s
+14:09:02  app         secret   2 redacted (generic-api-key) in extract
+14:11:58  -           extract  stopped: new binary
+14:15:31  shop        extract  4 facts: 1 new, 2 replaced, 1 reconciled, 1 skip…
+14:18:09  app         recall   26 ms · nothing injected
+14:19:44  shop        recall   41 ms · injected handoffs/add-cart-api, global/u…
+14:21:10  app         tool     recall deploy-steps
+14:22:30  app         recall   37 ms · nothing injected
+q quit  tab trends  r this repo  / filter  space pause  ↑↓ scroll  end follow</code></pre></div>
+<p>A <a href="recall.html">recall</a> finds stored memories for a prompt, and an injection is a memory that it hands to Claude. A <a href="extraction-and-picks.html">pick</a> is a memory that a model chooses in the background. A push is a <a href="handoff-records.html">handoff record</a> that Monot adds to a session. <a href="configuration.html#extraction">Extraction</a> turns a finished session into facts.</p>
+<h2 id="health-checks">Health checks</h2>
+<p>A health check reads <code>fine</code> or <code>warning</code>, and a warning clears by itself.</p>
+<div class="table"><table><thead><tr><th>Check</th><th>A warning means</th></tr></thead><tbody><tr><td><code>errors</code></td><td>Monot logged an error, or a pick failed, in the last 24 hours.</td></tr><tr><td><code>extraction</code></td><td>A finished session has waited more than 1 hour for extraction, or extraction gave up on a session in the last 24 hours.</td></tr><tr><td><code>updates</code></td><td>The latest update of the binary or of the plugin failed.</td></tr></tbody></table></div>
+<h2 id="trends-tab">Trends tab</h2>
+<p>Press Tab for the daily stats in 7-day blocks, counted back from the newest full day, with the newest block in bold.</p>
+<details class="more"><summary>the 16 rows</summary>
+<p>They count what <a href="mcp-tools.html#stats"><code>monot stats</code></a> counts per day.</p>
+<div class="table"><table><thead><tr><th>Row</th><th>What it counts in a block</th></tr></thead><tbody><tr><td><code>prompts</code></td><td>Prompts you sent.</td></tr><tr><td><code>injections</code></td><td>Memories that recall handed to Claude.</td></tr><tr><td><code>used signal</code></td><td>Share of judged injections that Claude's next answer used.</td></tr><tr><td><code>picks delivered</code></td><td>Picks that reached Claude.</td></tr><tr><td><code>picks used</code></td><td>Share of judged delivered picks that Claude used.</td></tr><tr><td><code>pushes</code></td><td>Handoff records that Monot pushed.</td></tr><tr><td><code>right pushes</code></td><td>Share of judged pushes that went to a session on the same task.</td></tr><tr><td><code>late pushes</code></td><td>Share of judged pushes that came after a file edit or a commit on the branch.</td></tr><tr><td><code>extraction runs</code></td><td>Times that extraction read new turns of a session.</td></tr><tr><td><code>new facts</code></td><td>Facts that extraction added.</td></tr><tr><td><code>replaced facts</code></td><td>Facts that extraction replaced.</td></tr><tr><td><code>reconciled facts</code></td><td>Memories that extraction rewrote because a new fact made them out of date.</td></tr><tr><td><code>strikes</code></td><td>Extraction runs that failed because of the session itself; 3 end its extraction.</td></tr><tr><td><code>cost USD</code></td><td>Cost of picks and extraction in US dollars; 0.00 when they run on your Claude plan.</td></tr><tr><td><code>hook p95 median</code></td><td>The median of the daily p95 values: p95 is the time in milliseconds within which 95% of recalls finished.</td></tr><tr><td><code>errors</code></td><td>Errors that Monot logged.</td></tr></tbody></table></div>
+</details>
+<h2 id="notes">Notes</h2>
+<ul><li>The dashboard only reads.</li><li>The live feed needs 40 by 9 (columns by rows) or more, and the trends tab 40 by 21.</li><li>Times are the local time of the machine that runs it (UTC on a server set to UTC).</li><li>Over SSH, set <code>NO_COLOR</code> on that machine to turn colour off.</li></ul>
+    </article>
+    <nav class="pager" aria-label="previous and next"><a class="prev" href="install.html"><span>← previous</span>Install</a><a class="next" href="handoff-records.html"><span>next →</span>Handoff records</a></nav>
+  </main>
+  <aside class="toc" aria-label="on this page"><p>on this page</p><a href="#the-screen">The screen</a><a href="#health-checks">Health checks</a><a href="#trends-tab">Trends tab</a><a href="#notes">Notes</a></aside>
+</div>
+<footer class="foot"><div class="wrap">
+  <div class="foot-name"><img src="../assets/monot-symbol.svg" alt="" width="22" height="22"><span>monot is Assamese for “remember”. MIT license.</span></div>
+  <nav aria-label="footer">
+    <a href="../docs/index.html">docs</a>
+    <a href="../docs/install.html">install</a>
+    <a href="../docs/reference.html">reference</a>
+    <a href="https://github.com/rajnandan1/monot">github</a>
+    <a href="https://github.com/rajnandan1/monot/releases">releases</a>
+    <a href="https://github.com/sponsors/rajnandan1">sponsor <span aria-hidden="true">♥︎</span></a>
+  </nav>
+  <p class="foot-tm">Claude and Claude Code are trademarks of Anthropic. Monot is not affiliated with or endorsed by Anthropic.</p>
+</div></footer>
+<div id="live" class="sr-only" aria-live="polite"></div>
+</body>
+</html>
