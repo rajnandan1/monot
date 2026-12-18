@@ -375,6 +375,42 @@ fn a_prompt_that_names_the_branchs_record_gets_it_before_the_branch_settles() {
     assert_eq!(w.routes("S"), ["settle"]);
 }
 
+#[test]
+fn a_merged_branch_does_not_push_or_rewrite_its_old_record() {
+    let w = World::new("merged-handoff");
+    fs::remove_dir_all(w.folder.join(".git")).unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git").args(args).current_dir(&w.folder).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["config", "user.name", "Test"]);
+    git(&["config", "user.email", "test@example.invalid"]);
+    git(&["remote", "add", "origin", "git@github.com:someone/app.git"]);
+    fs::write(w.folder.join("base"), "base").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "base"]);
+    git(&["checkout", "-qb", "feat/x"]);
+    fs::create_dir_all(w.folder.join("docs")).unwrap();
+    fs::write(w.folder.join("docs/x.md"), "old task").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-qm", "old task"]);
+    w.hook(&["handoff"], "E", json!({"source": "startup"}));
+    w.turn("E", &[user("Finish ABC-12 in docs/x.md"), said("Done.", None)], "");
+    let before = w.record("feat--x").unwrap();
+    git(&["checkout", "-q", "main"]);
+    git(&["merge", "--squash", "feat/x"]);
+    git(&["commit", "-qm", "integrate old task"]);
+    git(&["checkout", "-q", "feat/x"]);
+    w.hook(&["handoff"], "S", json!({"source": "startup"}));
+    assert!(w.pushed("S", "check docs/x.md").is_none(), "identifier route");
+    w.turn("S", &[user("Start unrelated work"), said("Working on it.", None)], "");
+    assert!(w.pushed("S", "continue unrelated work").is_none(), "settle route");
+    assert_eq!(w.record("feat--x").unwrap(), before, "capture must leave the old record alone");
+    w.hook(&["handoff"], "A", json!({"source": "startup"}));
+    assert!(w.pushed("A", "What happened with ABC-12?").is_some(), "an explicit alias still recalls the record");
+}
+
 fn start(w: &World, sid: &str) {
     w.hook(&["handoff"], sid, json!({"source": "startup"}));
 }

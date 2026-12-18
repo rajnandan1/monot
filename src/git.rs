@@ -75,6 +75,34 @@ impl Repo {
                 })
             })
     }
+
+    /// A task branch whose commits are already on trunk (including equivalent squash/rebase commits).
+    /// Fail open when Git cannot establish both that the branch has work and that it was integrated.
+    pub fn merged_task(&self, branch: &str) -> bool {
+        if self.branch().as_deref() != Some(branch) || !is_task(branch) {
+            return false;
+        }
+        let Some(trunk) = TRUNK.into_iter().find(|b| self.has_branch(b)) else {
+            return false;
+        };
+        let trunk_ref = format!("refs/heads/{trunk}");
+        let branch_ref = format!("refs/heads/{branch}");
+        let run = |args: &[&str]| {
+            std::process::Command::new("git")
+                .args(args)
+                .current_dir(&self.folder)
+                .output()
+                .ok()
+                .filter(|o| o.status.success())
+                .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        };
+        let has_work = run(&["rev-list", "--count", &format!("{trunk_ref}..{branch_ref}")])
+            .and_then(|n| n.trim().parse::<u64>().ok())
+            .is_some_and(|n| n > 0)
+            || run(&["reflog", "show", "--format=%H", &branch_ref])
+                .is_some_and(|log| log.lines().collect::<std::collections::HashSet<_>>().len() > 1);
+        has_work && run(&["cherry", &trunk_ref, &branch_ref]).is_some_and(|lines| !lines.lines().any(|l| l.starts_with('+')))
+    }
 }
 
 pub fn is_task(branch: &str) -> bool {
@@ -231,6 +259,47 @@ mod tests {
         fs::write(main.join(".git/config"), "[core]\n").unwrap();
         let local = Repo::find(main.to_str().unwrap()).unwrap();
         assert_eq!(local.identity, format!("local{}", main.display()));
+        fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn merged_task_detects_squash_rebase_and_merge_but_not_live_or_empty_branches() {
+        fn git(dir: &Path, args: &[&str]) {
+            let out = std::process::Command::new("git").args(args).current_dir(dir).output().unwrap();
+            assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        }
+        let tmp = std::env::temp_dir().join(format!("monot-merged-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        git(&tmp, &["init", "-q", "-b", "main"]);
+        git(&tmp, &["config", "user.name", "Test"]);
+        git(&tmp, &["config", "user.email", "test@example.invalid"]);
+        fs::write(tmp.join("base"), "base").unwrap();
+        git(&tmp, &["add", "."]);
+        git(&tmp, &["commit", "-qm", "base"]);
+        git(&tmp, &["checkout", "-qb", "empty"]);
+        assert!(!Repo::find(tmp.to_str().unwrap()).unwrap().merged_task("empty"));
+        git(&tmp, &["checkout", "-q", "main"]);
+        for mode in ["squash", "rebase", "merge"] {
+            git(&tmp, &["checkout", "-qb", mode]);
+            fs::write(tmp.join(mode), mode).unwrap();
+            git(&tmp, &["add", "."]);
+            git(&tmp, &["commit", "-qm", mode]);
+            let repo = Repo::find(tmp.to_str().unwrap()).unwrap();
+            assert!(!repo.merged_task(mode), "{mode} is still live");
+            git(&tmp, &["checkout", "-q", "main"]);
+            match mode {
+                "squash" => {
+                    git(&tmp, &["merge", "--squash", mode]);
+                    git(&tmp, &["commit", "-qm", "squash result"]);
+                }
+                "rebase" => git(&tmp, &["cherry-pick", mode]),
+                _ => git(&tmp, &["merge", "--no-ff", "-qm", "merge result", mode]),
+            }
+            git(&tmp, &["checkout", "-q", mode]);
+            assert!(Repo::find(tmp.to_str().unwrap()).unwrap().merged_task(mode), "{mode} was integrated");
+            git(&tmp, &["checkout", "-q", "main"]);
+        }
         fs::remove_dir_all(tmp).unwrap();
     }
 }

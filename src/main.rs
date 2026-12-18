@@ -609,6 +609,9 @@ fn route(
     let mine = || {
         let (branch, path) = (branch.as_deref()?, own.clone()?);
         let rec = Record::parse(&fs::read_to_string(&path).ok()?);
+        if repo.merged_task(branch) {
+            return None;
+        }
         let settled = source == "compact"
             || (s["branch"] == branch && s["turns"].as_u64().unwrap_or(0) >= 1);
         let how = if source == "compact" {
@@ -777,7 +780,9 @@ fn capture_job() -> Result<()> {
             log(json!({"event": "settled", "session": sid, "branch": branch}));
         }
     }
-    if let (Some(repo), Some(scanner)) = (&repo, &scanner) {
+    if let (Some(repo), Some(scanner)) = (&repo, &scanner)
+        && !(branch == head && repo.merged_task(&branch))
+    {
         write_record(repo, &branch, &sid, &turn, scanner, &mut s)?;
         if branch != head {
             log(json!({"event": "trunk", "session": sid, "branch": branch}));
