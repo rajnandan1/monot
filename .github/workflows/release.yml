@@ -23,7 +23,7 @@ jobs:
       release: ${{ steps.check.outputs.release }}
       version: ${{ steps.check.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
         with:
           fetch-depth: 0
 
@@ -67,7 +67,7 @@ jobs:
       VERSION: ${{ needs.check.outputs.version }}
       ASSET: monot-${{ matrix.target }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
 
       # rusqlite builds SQLite from C, so a static musl binary needs musl-gcc.
       - name: Install the musl C compiler
