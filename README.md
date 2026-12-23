@@ -6,6 +6,8 @@
 
 **New session. Same train of thought.**
 
+[![rajnandan1/monot MCP server](https://glama.ai/mcp/servers/rajnandan1/monot/badges/score.svg)](https://glama.ai/mcp/servers/rajnandan1/monot)
+
 About the name: from Assamese *mon* (মন, mind) + locative *-ot* — *monot* (মনত) means "in mind", the root of everyday phrases for remembering (*monot rakha*).
 
 Monot is a branch-aware memory plugin for Claude Code and Codex, the two coding agents that it supports, shipped as one Rust binary (`monot`). Codex here means the CLI and the desktop app on your own machine, not Codex cloud. Monot remembers what you were building, what you tried, and where you left off, so a fresh session gets the context of your Git branch back with your prompt. A task is one feature branch of one repo; `main` and `master` are never tasks.
