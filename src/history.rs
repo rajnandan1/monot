@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, UNIX_EPOCH};
 
 /// Bumped when the cache's tables or what its rows hold change; an older `history.db` is rebuilt.
-const SCHEMA: i64 = 2;
+const SCHEMA: i64 = 3;
 pub const READ_CHARS: usize = 8000;
 const NOTE_CHARS: usize = 300;
 const SNIPPET_CHARS: usize = 240;
@@ -48,6 +48,7 @@ struct Row {
     at: i64,
     branch: String,
     text: String,
+    closing: Option<std::ops::Range<usize>>,
 }
 
 /// The sessions of the coding agent that asks, and the other one's when Monot is installed in both, the last changed first.
@@ -134,6 +135,7 @@ impl Cache {
              CREATE TABLE IF NOT EXISTS files (id INTEGER PRIMARY KEY, path TEXT UNIQUE, session TEXT, identity TEXT,
                  seen INTEGER, mtime INTEGER, size INTEGER, offset INTEGER, done INTEGER);
              CREATE VIRTUAL TABLE IF NOT EXISTS turns USING fts5(text, at UNINDEXED, branch UNINDEXED,
+                 closing_start UNINDEXED, closing_end UNINDEXED,
                  tokenize = \"unicode61 remove_diacritics 0 tokenchars '_'\");",
         )?;
         conn.pragma_update(None, "user_version", SCHEMA)?;
@@ -212,11 +214,10 @@ impl Cache {
                 let rows: Vec<Row> = turns
                     .iter()
                     .zip(*done..)
-                    .map(|((t, _), turn)| Row {
-                        turn,
-                        at: t.at,
-                        branch: t.branch.clone(),
-                        text: scanner.redact(&extract::short_form(t)).0,
+                    .map(|((t, _), turn)| {
+                        let (text, mut closing) = extract::lines(t, false);
+                        let text = scanner.redact_range(&text, closing.as_mut()).0;
+                        Row { turn, at: t.at, branch: t.branch.clone(), text, closing }
                     })
                     .collect();
                 let fixed = turns.len().saturating_sub(1);
@@ -233,9 +234,10 @@ impl Cache {
             let (s, id, _, done) = work[job];
             tx.execute("DELETE FROM turns WHERE rowid >= ?1 AND rowid < ?2", [id << TURN_BITS | done, (id + 1) << TURN_BITS])?;
             for r in rows {
+                let (start, end) = r.closing.map(|c| (Some(c.start as i64), Some(c.end as i64))).unwrap_or_default();
                 tx.execute(
-                    "INSERT INTO turns (rowid, text, at, branch) VALUES (?1, ?2, ?3, ?4)",
-                    params![id << TURN_BITS | r.turn, r.text, r.at, r.branch],
+                    "INSERT INTO turns (rowid, text, at, branch, closing_start, closing_end) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![id << TURN_BITS | r.turn, r.text, r.at, r.branch, start, end],
                 )?;
             }
             tx.execute(
@@ -267,12 +269,12 @@ impl Cache {
             .collect::<Result<_, _>>()?;
         let mut out = vec![];
         for (session, id, path) in hits {
-            let r = self.conn.query_row("SELECT rowid, at, branch, text FROM turns WHERE rowid = ?1", [id], row)?;
+            let r = self.conn.query_row("SELECT rowid, at, branch, text, closing_start, closing_end FROM turns WHERE rowid = ?1", [id], row)?;
             let low = r.text.to_lowercase();
             let found = terms.iter().find_map(|t| low.find(&t.to_lowercase()));
             let skip = found.map_or(0, |at| low[..at].chars().count()).saturating_sub(SNIPPET_CHARS / 4);
             let snippet = index::squash(&r.text.chars().skip(skip).take(SNIPPET_CHARS).collect::<String>());
-            let closing = closing_line(&r.text, skip);
+            let closing = closing_line(&r, skip);
             let skip = if skip > 0 { format!(" skip {skip}") } else { String::new() };
             out.push(format!("{session}{} {}{skip}: {snippet}{closing}", mark(Path::new(&path)), label(&r)));
         }
@@ -330,7 +332,7 @@ impl Cache {
     fn rows(&self, s: &Session) -> rusqlite::Result<Vec<Row>> {
         self.conn
             .prepare(
-                "SELECT t.rowid, t.at, t.branch, t.text FROM files f
+                "SELECT t.rowid, t.at, t.branch, t.text, t.closing_start, t.closing_end FROM files f
                  JOIN turns t ON t.rowid >= f.id << ?2 AND t.rowid < (f.id + 1) << ?2
                  WHERE f.path = ?1 ORDER BY t.rowid",
             )?
@@ -339,17 +341,17 @@ impl Cache {
     }
 }
 
-/// A hit's second line: the start of the assistant's last text of the turn, up to the next tool call. Empty when the
+/// A hit's second line: the start of the assistant's last text of the turn. Empty when the
 /// turn has none, or when the snippet from `skip` already holds all of it.
-// ken: the cached turn does not escape its labels, so a pasted line that begins with `[assistant] ` can be taken for it.
-fn closing_line(text: &str, skip: usize) -> String {
-    const LABEL: &str = "\n[assistant] ";
-    let Some(start) = text.rfind(LABEL).map(|at| at + LABEL.len()) else {
+fn closing_line(row: &Row, skip: usize) -> String {
+    let Some(range) = &row.closing else {
         return String::new();
     };
-    let rest = &text[start..];
-    let closing = rest[..rest.find("\n[tool] ").unwrap_or(rest.len())].trim_end();
-    let from = text[..start].chars().count();
+    let Some(closing) = row.text.get(range.clone()) else {
+        return String::new();
+    };
+    let closing = closing.trim_end();
+    let from = row.text[..range.start].chars().count();
     if closing.is_empty() || (skip <= from && from + closing.chars().count() <= skip + SNIPPET_CHARS) {
         return String::new();
     }
@@ -370,6 +372,7 @@ fn row(r: &rusqlite::Row) -> rusqlite::Result<Row> {
         at: r.get(1)?,
         branch: r.get(2)?,
         text: r.get(3)?,
+        closing: r.get::<_, Option<i64>>(4)?.zip(r.get::<_, Option<i64>>(5)?).map(|(start, end)| start as usize..end as usize),
     })
 }
 
@@ -654,6 +657,73 @@ mod tests {
         assert_eq!(text, format!("{}…", "ibis ".repeat(60)), "{found}");
         assert!(!hit("kiwi").contains('\n'), "the snippet holds the whole closing text");
         assert!(hit("teal").ends_with(&format!(": {}", "t".repeat(room + 1))) && hit("teal").contains('\n'), "{}", hit("teal"));
+        fs::remove_dir_all(w.tmp).unwrap();
+    }
+
+    #[test]
+    fn history_ignores_a_pasted_assistant_label() {
+        let w = world("paste");
+        let prompt = format!("walrus {}\n[assistant] The pasted line.", "é".repeat(250));
+        w.transcript("-w-app", "A", &[
+            ask("2026-01-10T08:00:00Z", "main", &prompt),
+            call("Bash", json!({"command": "cargo test"})),
+        ]);
+        let (cache, _) = w.cache(None);
+        let hit = cache.search("walrus", None, None, None, 1).unwrap().remove(0);
+        assert!(!hit.contains('\n'), "{hit}");
+        fs::remove_dir_all(w.tmp).unwrap();
+    }
+
+    #[test]
+    fn history_ignores_an_assistant_label_in_a_command() {
+        let w = world("command");
+        let prompt = format!("narwhal {}", "é".repeat(250));
+        let mut lines = vec![
+            ask("2026-01-10T08:00:00Z", "main", &prompt),
+            say("The header is wrong."),
+            call("Bash", json!({"command": "cat >notes <<'EOF'\n[assistant] A line of the file.\nEOF"})),
+        ];
+        w.transcript("-w-app", "A", &lines);
+        let (cache, _) = w.cache(None);
+        let hit = cache.search("narwhal", None, None, None, 1).unwrap().remove(0);
+        let start = format!("[user] {prompt}\n[assistant] ").chars().count();
+        assert!(hit.ends_with(&format!("\n  closing text, skip {start}: The header is wrong.")), "{hit}");
+        drop(cache);
+
+        lines.extend([say("Use this:\n[assistant] A label.\n[tool] Another label."), say(" \t")]);
+        w.transcript("-w-app", "A", &lines);
+        let (cache, sessions) = w.cache(None);
+        let grown = cache.search("narwhal", None, None, None, 1).unwrap().remove(0);
+        let (first, closing) = grown.split_once("\n  closing text, skip ").unwrap();
+        assert_eq!(first, hit.lines().next().unwrap());
+        let (skip, text) = closing.split_once(": ").unwrap();
+        assert_eq!(text, "Use this: [assistant] A label. [tool] Another label.");
+        let read = cache.read(&sessions[0], Some(0), Some(0), Some(skip.parse().unwrap()), None).unwrap();
+        assert_eq!(read.lines().nth(3), Some("Use this:"), "{read}");
+        fs::remove_dir_all(w.tmp).unwrap();
+    }
+
+    #[test]
+    fn history_counts_characters_after_the_secret_scan() {
+        let w = world("redacted");
+        let token = format!("ghp_{}", "Zq8Xw3Kp9Lm2Nv7Bc4Rt6Yh1Jd5Fg0Sa3Ew8");
+        let prefix = format!("walrus {}", "é".repeat(250));
+        let key = "-----BEGIN PRIVATE KEY-----";
+        let end = "-----END PRIVATE KEY-----";
+        let cases = [
+            (format!("{prefix} {token}"), "The answer.".to_string(), "The answer."),
+            (prefix.clone(), format!("The answer. {token}"), "The answer. [REDACTED:github-pat]"),
+            (format!("{prefix} {key}{}", "x".repeat(64)), format!("hidden{end}The answer."), "The answer."),
+        ];
+        for (i, (prompt, answer, expected)) in cases.iter().enumerate() {
+            w.transcript("-w-app", "A", &[ask("2026-01-10T08:00:00Z", "main", prompt), say(answer)]);
+            let (cache, sessions) = w.cache(None);
+            let hit = cache.search("walrus", None, None, None, 1).unwrap().remove(0);
+            let (skip, text) = hit.split_once("\n  closing text, skip ").unwrap().1.split_once(": ").unwrap();
+            assert_eq!(text, *expected, "case {i}");
+            let read = cache.read(&sessions[0], Some(0), Some(0), Some(skip.parse().unwrap()), None).unwrap();
+            assert_eq!(read.lines().nth(3), Some(*expected), "case {i}");
+        }
         fs::remove_dir_all(w.tmp).unwrap();
     }
 

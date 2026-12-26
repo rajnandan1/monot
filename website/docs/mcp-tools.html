@@ -66,7 +66,7 @@ query: "export format"
 <span class="c"># the assistant sees</span>
 - decision 2026-11-02 github.com/acme/exporter/export-format: Exports stay CSV with a header row; JSON was dropped for size</code></pre></div>
 <p>For a search of up to 8 words, <code>recall</code> can put a <code>Weak match</code> line above the list. It asks the assistant to check whether any listed memory answers the question. Monot does not count one-letter words or repeats, and it counts a path and each of its parts.</p>
-<p>One strong match in the list is enough to omit the line. A memory is a strong match if its address, name, description and body together hold at least half the words, in either case. A ticket ID, PR number or path that the search and the memory share also counts. Monot checks the file name and the text for these identifiers.</p>
+<p>One strong match in the list is enough to omit the line. A memory is a strong match if its address, name, description and body together hold at least half the words, in either case. A ticket ID, PR number or path that the search and the memory share also counts. Monot checks the file name and the text for these identifiers. A search for <code>ABC-123</code> matches the ticket ID in <code>abc-123-retry-cap.md</code>. A search for <code>#57</code> matches <code>PR 57</code> in a memory. A plain <code>57</code> counts only as a word.</p>
 <p>It can also list memories by type and date, newest first:</p>
 <div class="code code-wrap" data-copy-root><div class="code-bar"><span>example</span><button class="copy" type="button" aria-label="copy this code"><span>Copy</span></button></div><pre><code><span class="c"># you</span>
 what did we decide last week?

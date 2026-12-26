@@ -983,6 +983,44 @@ fn a_codex_memory_with_no_row_keeps_the_address_that_its_scope_line_names() {
 }
 
 #[test]
+fn codex_recall_matches_a_ticket_in_the_file_name_only() {
+    let w = World::new("weak-ticket");
+    let mut m = Mcp::codex(&w);
+    m.tool("remember", remember("abc-123-retry-cap"));
+    for (query, weak) in [
+        ("ABC-123 heron upload timeout decision", false),
+        ("ABC-999 heron upload timeout decision", true),
+        ("ABC-12 heron upload timeout decision", true),
+    ] {
+        let text = m.tool("recall", json!({"query": query}));
+        assert!(text.contains("/abc-123-retry-cap:"), "{text}");
+        assert_eq!(text.starts_with("Weak match:"), weak, "{query}: {text}");
+    }
+}
+
+#[test]
+fn codex_recall_matches_a_two_digit_pr_only_when_both_name_it() {
+    let w = World::new("weak-pr");
+    let mut m = Mcp::codex(&w);
+    let mut memory = remember("header-order");
+    memory["description"] = json!("PR #57 changed the header order");
+    m.tool("remember", memory);
+    for (query, weak) in [
+        ("why did #57 break imports", false),
+        ("why did PR 57 break imports", false),
+        ("why did #58 change header imports", true),
+        ("why did 57 break imports", true),
+    ] {
+        let text = m.tool("recall", json!({"query": query}));
+        assert!(text.contains("/header-order:"), "{text}");
+        assert_eq!(text.starts_with("Weak match:"), weak, "{query}: {text}");
+    }
+    m.tool("remember", remember("plain-number"));
+    let text = m.tool("recall", json!({"query": "why did #40 break imports"}));
+    assert!(text.contains("/plain-number:") && text.starts_with("Weak match:"), "{text}");
+}
+
+#[test]
 fn codex_recall_warns_when_only_weak_matches_remain() {
     let w = World::new("weak-recall");
     let mut m = Mcp::codex(&w);

@@ -135,7 +135,7 @@ Finding the memories that match a prompt or a session start.
 _Avoid_: search, lookup, retrieval (retrieval is only the index query step inside recall)
 
 **Weak match**:
-The first line of a `recall` search when the list has at least one memory but no strong match. The line needs a search of up to 8 words. Monot does not count one-letter words or repeats, and it counts a path and each of its parts. A memory is a strong match if its address, name, description and body together hold at least half the words, in either case. A shared ticket ID, PR number or path in its file name, name, description or body also counts. The `mcp` log line has `"weak": true` when this line appears.
+The first line of a `recall` search when the list has at least one memory but no strong match. The line needs a search of up to 8 words. Monot does not count one-letter words or repeats, and it counts a path and each of its parts. A memory is a strong match if its address, name, description and body together hold at least half the words, in either case. A shared ticket ID, PR number or path in its file name, name, description or body also counts. The file name can use lower case for the ticket ID. A PR number can have two digits, but both texts must name a PR. The `mcp` log line has `"weak": true` when this line appears.
 
 **Prompt path**:
 The work that runs between the user pressing enter and Claude starting to answer. It has a time budget, and it makes no LLM call and no network call.

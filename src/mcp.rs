@@ -1,4 +1,4 @@
-use crate::{codex, git, github, history, index, record, scan, stats};
+use crate::{codex, git, github, history, index, record, scan, stats, turn};
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolRequestParams, CallToolResponse, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
@@ -537,8 +537,13 @@ impl Server {
             out.push("No memory matches.".into());
         } else if (1..=WEAK_WORDS).contains(&terms.len()) && !found.iter().any(|c| {
             let stem = c.address.rsplit('/').next().unwrap_or("");
+            let text = format!("{stem} {} {} {}", c.name, c.description, c.body);
             index::holds(c, terms)
-                || index::shares_identifier(query, &format!("{stem} {} {} {}", c.name, c.description, c.body))
+                || index::shares_identifier(query, &text)
+                || turn::tickets(query).iter().any(|id| turn::tickets(&stem.to_ascii_uppercase()).contains(id))
+                || turn::prs_in(query).iter().any(|(_, n)| {
+                    n.len() == 2 && turn::prs_in(&text).iter().any(|(_, other)| other == n)
+                })
         }) {
             detail["weak"] = json!(true);
             out.push(WEAK.into());

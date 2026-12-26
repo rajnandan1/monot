@@ -2646,6 +2646,42 @@ fn a_memory_the_session_received_reaches_dedupe_when_no_fact_looks_like_it() {
 const COPIES: &str = "Replaced copies, newest first. They hold older text that can be wrong now:";
 
 #[test]
+fn restore_commands_quote_local_addresses_for_sh() {
+    let world = World::new("restore-quote");
+    for folder in ["my notes", "sam's"] {
+        let w = world.repo(folder, None);
+        let scope = format!("local{}", w.folder.display());
+        let repo = w.home.join(".monot/repos").join(&scope);
+        let address = format!("{scope}/deploy");
+        w.memory(&repo, "deploy", "decision", OLD, "Deploy on Friday", "Deploy on Friday.");
+        for n in 1..=4 {
+            let stem = format!("deploy.2026-01-0{n}T000000Z");
+            w.memory(&repo.join("replaced"), &stem, "decision", OLD, "Deploy on Monday", "Deploy on Monday.");
+        }
+        let mut m = Mcp::start(&w);
+        let reply = m.tool("recall", json!({"query": address})).0;
+        let command = reply.rsplit_once("Run ").unwrap().1.strip_suffix(" to list all.").unwrap();
+        let error = Command::new(&w.exe)
+            .args(["restore", &address, "--to", "5"])
+            .env_clear()
+            .env("HOME", &w.home)
+            .output().unwrap();
+        assert_eq!(error.status.code(), Some(1));
+        let error = String::from_utf8(error.stderr).unwrap();
+        let retry = error.trim_end().rsplit_once("run ").unwrap().1.strip_suffix(" to list them").unwrap();
+        assert_eq!(retry, command);
+        let out = Command::new("/bin/sh")
+            .args(["-c", command])
+            .env_clear()
+            .env("HOME", &w.home)
+            .env("PATH", w.exe.parent().unwrap())
+            .output().unwrap();
+        assert!(out.status.success(), "{command}: {}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8(out.stdout).unwrap().lines().count(), 4);
+    }
+}
+
+#[test]
 fn recall_lists_up_to_three_replaced_copies_only_at_the_address() {
     let w = World::new("recall-copies");
     w.branch("feat/x");
