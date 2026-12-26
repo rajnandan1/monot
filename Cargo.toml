@@ -11,7 +11,7 @@ regex = "1"
 rmcp = { version = "3.5.0", features = ["server", "transport-io"] }
 serde = { version = "1", features = ["derive"] }
 rusqlite = { version = "0.40.2", features = ["bundled"] }
-ruzstd = { version = "0.8.3", default-features = false, features = ["std"] }
+ruzstd = { version = "0.9.1", default-features = false, features = ["std"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 tokio = { version = "1", features = ["rt"] }
 sha2 = "0.11.0"
