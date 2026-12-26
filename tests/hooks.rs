@@ -1761,6 +1761,8 @@ fn mcp_tools_say_whether_they_only_read() {
     assert_eq!(hints, json!({"recall": reads, "history": reads, "stats": reads, "remember": adds, "flag": adds, "forget": deletes}));
 }
 
+const WEAK: &str = "Weak match: no memory below holds half of the words of this search. Check that one answers it, or say that memory does not hold the answer.";
+
 #[test]
 fn mcp_tools_remember_recall_and_forget() {
     let w = World::new("mcp");
@@ -1820,6 +1822,26 @@ fn mcp_tools_remember_recall_and_forget() {
     assert!(text.contains("\nsource: M 20"), "the whole memory names its source session and time for `history`: {text}");
     let (text, _) = m.tool("recall", json!({"query": "zzzz qqqq"}));
     assert_eq!(text, "No memory matches.");
+
+    let reminder = "Reminder mails for unpaid invoices go out after 14 and 28 days.";
+    w.memory(&repo, "reminder-wording", "state", "source: S 2026-04-24T09:00:00.000Z\n", reminder, reminder);
+    let line = format!("- state 2026-04-24 {APP}/reminder-wording: {reminder}");
+    for (query, weak) in [
+        ("payment terms default days", true),
+        ("payment terms default DAYS", true),
+        ("payment terms default days for a new shop today days", true),
+        ("payment terms default days for a new shop today now", false),
+        ("payment terms unpaid DAYS", false),
+    ] {
+        let expected = if weak { format!("{WEAK}\n{line}") } else { line.clone() };
+        assert_eq!(m.tool("recall", json!({"query": query})).0, expected, "{query}");
+        let log = log_of(&w, "mcp");
+        let call = log.last().unwrap();
+        assert_eq!(call["addresses"], json!([format!("{APP}/reminder-wording")]));
+        assert_eq!(call.get("weak"), weak.then_some(&Value::Bool(true)));
+    }
+    let ticket = m.tool("recall", json!({"query": "ABC-77 payment terms default days"})).0;
+    assert!(ticket.contains("/export-cap: ") && ticket.starts_with("- "), "{ticket}");
 
     let (text, err) = m.tool("forget", json!({"id": "github.com/someone/app/asana-slug"}));
     assert!(!err && text.ends_with("and 1 replaced copies"), "{text}");
@@ -2051,7 +2073,19 @@ fn recall_narrows_by_type_and_local_day() {
         assert!(!err, "{text}");
     };
     let app = |stem: &str| format!("github.com/someone/app/{stem}");
+    // "ca" is part of "cap", so only the cap holds half the words.
+    let mut limited = json!({"query": "heron ca limit maximum", "type": "decision"});
+    let text = m.tool("recall", limited.clone()).0;
+    assert!(text.starts_with(&old) && text.contains(&cap), "{text}");
+    limited["k"] = json!(1);
+    let text = m.tool("recall", limited).0;
+    assert!(text.starts_with(&format!("{WEAK}\n{old}")), "{text}");
+    let search = json!({"query": "heron cap limit maximum", "type": "decision", "k": 1});
+    assert!(m.tool("recall", search.clone()).0.starts_with(&cap));
     flag(&mut m, app("heron-cap"));
+    let text = m.tool("recall", search).0;
+    assert!(text.starts_with(&format!("{WEAK}\n- ")) && !text.contains("heron-cap"), "{text}");
+    assert_eq!(log_of(&w, "mcp").last().unwrap()["weak"], true);
     assert_eq!(m.tool("recall", week.clone()).0, [&old, &late, own].join("\n"));
     let mut one = week.clone();
     one["k"] = json!(1);

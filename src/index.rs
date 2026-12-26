@@ -787,6 +787,12 @@ pub(crate) fn rule_identifiers(text: &str) -> Vec<String> {
     out
 }
 
+/// Does the memory hold at least half the words, in either case?
+pub(crate) fn holds(c: &Candidate, words: &[String]) -> bool {
+    let text = format!("{} {} {} {}", c.address, c.name, c.description, c.body).to_lowercase();
+    2 * words.iter().filter(|w| text.contains(&w.to_lowercase())).count() >= words.len()
+}
+
 /// A shared ticket ID, PR number or path; a path matches a path equal to it or ending in `/` plus it.
 pub(crate) fn shares_identifier(a: &str, b: &str) -> bool {
     let b = rule_identifiers(b);

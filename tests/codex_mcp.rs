@@ -966,6 +966,26 @@ fn a_codex_memory_with_no_row_keeps_the_address_that_its_scope_line_names() {
 }
 
 #[test]
+fn codex_recall_warns_when_only_weak_matches_remain() {
+    let w = World::new("weak-recall");
+    let mut m = Mcp::codex(&w);
+    m.tool("remember", remember("heron"));
+    let strong = json!({"text": "The heron export uses CSV.", "description": "The heron export uses CSV", "type": "decision", "scope": "repo", "name": "export"});
+    m.tool("remember", strong);
+    let query = "heron export format default";
+    let search = json!({"query": query, "k": 1});
+    assert!(m.tool("recall", search.clone()).starts_with("- "));
+    m.tool("flag", json!({"address": format!("{APP}/export"), "note": "The format changed."}));
+    for args in [search, json!({"query": query, "type": "decision"})] {
+        let text = m.tool("recall", args);
+        let (warning, line) = text.split_once('\n').unwrap();
+        assert_eq!(warning, "Weak match: no memory below holds half of the words of this search. Check that one answers it, or say that memory does not hold the answer.");
+        assert!(line.starts_with("- decision ") && line.ends_with("/heron: The heron limit is 40."), "{text}");
+        assert_eq!(w.log().last().unwrap()["weak"], true);
+    }
+}
+
+#[test]
 fn a_flag_hides_a_memory_from_codex_recall_and_warns_at_its_address() {
     let w = World::new("flag-recall");
     let mut m = Mcp::codex(&w);
