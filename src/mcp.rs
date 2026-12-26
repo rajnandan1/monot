@@ -13,6 +13,8 @@ use std::path::{Component, Path, PathBuf};
 
 const DEFAULT_K: usize = 5;
 const MAX_K: usize = 20;
+const WEAK_WORDS: usize = 8;
+const WEAK: &str = "Weak match: no memory below holds half of the words of this search. Check that one answers it, or say that memory does not hold the answer.";
 const DESCRIPTION_CHARS: usize = 150;
 const TAIL_BYTES: u64 = 64 * 1024;
 const NOTE_CHARS: usize = 300;
@@ -150,7 +152,7 @@ impl Server {
 #[tool_router]
 impl Server {
     #[tool(
-        description = "Search Monot's memories for this repository and the global ones, or read one whole memory by its address. Use it for \"what did we decide about X\", for \"what did we decide last week\" (with `type`, `from` and `to`, without `query`) and to expand a recalled line. A flagged memory is left out of searches and lists, and a read by its address starts with a warning. A whole memory has a `source` line with the session id and the time that it came from, and may have a `turn` line for the turn that states it; give `history` the `turn` line when there is one, and else `source`.",
+        description = "Search Monot's memories for this repository and the global ones, or read one whole memory by its address. Use it for \"what did we decide about X\", for \"what did we decide last week\" (with `type`, `from` and `to`, without `query`) and to expand a recalled line. A weak match line asks you to check whether any listed memory answers a short search. A flagged memory is left out of searches and lists, and a read by its address starts with a warning. A whole memory has a `source` line with the session id and the time that it came from, and may have a `turn` line for the turn that states it; give `history` the `turn` line when there is one, and else `source`.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn recall(&self, Parameters(p): Parameters<RecallParams>) -> Result<String, String> {
@@ -172,7 +174,18 @@ impl Server {
             let status = github::Checks::open(&self.home, self.repo().as_ref()).status(address, &index::reference_text(&text), changed, usize::MAX);
             let status = if status.is_empty() { status } else { status + "\n\n" };
             self.log("recall", json!({"address": address}));
-            return Ok(format!("{warning}{status}{}\n\n{text}", path.display()));
+            let mut reply = format!("{warning}{status}{}\n\n{text}", path.display());
+            if matches!(kind, Kind::Fact) && let Some((file, _)) = file_of(address, &self.home, &self.user_home) {
+                let block = crate::cli::replaced_block(&file, address);
+                if !block.is_empty() {
+                    if !reply.ends_with('\n') {
+                        reply.push('\n');
+                    }
+                    reply.push('\n');
+                    reply.push_str(&block);
+                }
+            }
+            return Ok(reply);
         }
         let (kind, from, to) = (given(&p.kind), given(&p.from), given(&p.to));
         if kind.is_some() || from.is_some() || to.is_some() {
@@ -186,22 +199,15 @@ impl Server {
             index::open_for(&self.home, &self.user_home, repo.as_ref()).map_err(|e| e.to_string())?;
         let k = p.k.unwrap_or(DEFAULT_K).clamp(1, MAX_K);
         let now = crate::now_ms() as i64;
+        let terms = index::terms(query);
         let mut found = ix
             // `usize::MAX` reaches SQLite as the i64 -1, which is no limit.
-            .search(&index::terms(query), &scopes, usize::MAX)
+            .search(&terms, &scopes, usize::MAX)
             .map_err(|e| e.to_string())?;
         // Flagged memories go before the limit, so the next match takes the place.
         found.retain(|c| index::flag_note(c, now).is_none());
         found.truncate(k);
-        let addresses: Vec<&str> = found.iter().map(|c| c.address.as_str()).collect();
-        self.log(
-            "recall",
-            json!({"query_hash": crate::fnv(query), "addresses": addresses}),
-        );
-        if found.is_empty() {
-            return Ok("No memory matches.".into());
-        }
-        Ok(found.iter().map(|c| index::line(c, 0)).collect::<Vec<_>>().join("\n"))
+        Ok(self.recall_lines(query, &terms, &found, json!({})).join("\n"))
     }
 
     #[tool(
@@ -461,15 +467,8 @@ impl Server {
             .partition(|c| kind.as_ref().is_none_or(|k| *k == c.kind));
         let more = found.len().saturating_sub(k);
         found.truncate(k);
-        let addresses: Vec<&str> = found.iter().map(|c| c.address.as_str()).collect();
-        self.log(
-            "recall",
-            json!({"query_hash": crate::fnv(query), "addresses": addresses, "type": kind, "from": from, "to": to, "more": more}),
-        );
-        let mut out: Vec<String> = found.iter().map(|c| index::line(c, 0)).collect();
-        if out.is_empty() {
-            out.push("No memory matches.".into());
-        }
+        let detail = json!({"type": kind, "from": from, "to": to, "more": more});
+        let mut out = self.recall_lines(query, terms.as_deref().unwrap_or_default(), &found, detail);
         if more > 0 {
             out.push(format!("{more} more match. To see them, narrow the days or the type, add words, or raise `k` (at most {MAX_K})."));
         }
@@ -528,6 +527,25 @@ impl Server {
             };
             git::Repo::find(&last_cwd(&transcript)?)
         })
+    }
+
+    fn recall_lines(&self, query: &str, terms: &[String], found: &[index::Candidate], mut detail: Value) -> Vec<String> {
+        detail["query_hash"] = json!(crate::fnv(query));
+        detail["addresses"] = json!(found.iter().map(|c| &c.address).collect::<Vec<_>>());
+        let mut out = Vec::new();
+        if found.is_empty() {
+            out.push("No memory matches.".into());
+        } else if (1..=WEAK_WORDS).contains(&terms.len()) && !found.iter().any(|c| {
+            let stem = c.address.rsplit('/').next().unwrap_or("");
+            index::holds(c, terms)
+                || index::shares_identifier(query, &format!("{stem} {} {} {}", c.name, c.description, c.body))
+        }) {
+            detail["weak"] = json!(true);
+            out.push(WEAK.into());
+        }
+        self.log("recall", detail);
+        out.extend(found.iter().map(|c| index::line(c, 0)));
+        out
     }
 
     fn log(&self, tool: &str, detail: Value) {

@@ -134,6 +134,9 @@ _Avoid_: other repo, second repo, related repo
 Finding the memories that match a prompt or a session start.
 _Avoid_: search, lookup, retrieval (retrieval is only the index query step inside recall)
 
+**Weak match**:
+The first line of a `recall` search when the list has at least one memory but no strong match. The search can have up to 8 distinct words of at least 2 characters. A memory is a strong match if its address, name, description and body together hold at least half the words, in either case. A shared ticket ID, PR number or path in its file name, name, description or body also counts. The `mcp` log line has `"weak": true` when this line appears.
+
 **Prompt path**:
 The work that runs between the user pressing enter and Claude starting to answer. It has a time budget, and it makes no LLM call and no network call.
 _Avoid_: hot path, critical path
@@ -280,7 +283,7 @@ The part of dedupe that rewrites each other memory of the repo that a new fact m
 _Avoid_: strike (that is a failed extraction run), update, sync
 
 **Replaced copy**:
-The old text of a fact that dedupe or a restore rewrote, kept beside it as `replaced/<stem>.<UTC second>.md`. `monot restore <address>` lists a fact's replaced copies and puts one back; the text it overwrites becomes a replaced copy too. Forget deletes them with the fact.
+The old text of a fact that dedupe or a restore rewrote, kept beside it as `replaced/<stem>.<UTC second>.md`. A `recall` of the address shows the descriptions of up to 3 replaced copies after the current text, newest first. `monot restore <address>` lists a fact's replaced copies and puts one back; the text it overwrites becomes a replaced copy too. Forget deletes them with the fact.
 _Avoid_: backup, version, history
 
 **Flag**:
