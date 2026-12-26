@@ -123,11 +123,11 @@ fn pick(input: &Value, sid: &str, line: &mut Value) -> crate::Result<Option<Valu
     let memories = if memories.len() <= MAX_LISTED {
         memories
     } else {
-        // Later in a session the branch's words would push out memories that match the newest turn.
-        let words = || branch.as_deref().filter(|b| git::is_task(b)).map(branch_words).unwrap_or_default();
-        let newest = turns.last().map_or_else(words, extract::short_form);
+        let task = branch.as_deref().filter(|b| git::is_task(b));
+        // A turn count would lag a branch switch until the next Stop, and Codex counts a wake-up it could not parse.
+        let fresh = s["picks"].as_u64().unwrap_or(0) == 0 || s["branch"].as_str() != task;
         let held = s["ledger"].as_array().map_or(0, Vec::len);
-        let terms = index::terms(&format!("{prompt}\n{newest}"));
+        let terms = search_terms(prompt, &turns, task.filter(|_| fresh));
         let mut best: Vec<_> = ix
             .search(&terms, &scopes, MAX_LISTED + held)?
             .into_iter()
@@ -244,12 +244,32 @@ fn named_text(prompt: &str, folder: &Path, scanner: &scan::Scanner, line: &mut V
     text
 }
 
+/// The shortlist's search terms: the prompt's, then the newest turn's, or the branch's when the session has no pick on
+/// it yet. Codex in legacy mode gives no turns, so `branch` is None later in a session, and a wake-up turn with no
+/// answer holds no words of the task. Each part keeps its own cap: a long prompt never hides the branch, nor a branch ticket
+/// a word of the prompt.
+fn search_terms(prompt: &str, turns: &[turn::Turn], branch: Option<&str>) -> Vec<String> {
+    let newest = match turns.iter().rev().find(|t| t.real || !t.events.is_empty()) {
+        Some(t) => extract::short_form(t),
+        None => branch.map(branch_words).unwrap_or_default(),
+    };
+    let mut terms = index::terms(prompt);
+    for t in index::terms(&newest) {
+        if !terms.iter().any(|o| o.eq_ignore_ascii_case(&t)) {
+            terms.push(t);
+        }
+    }
+    terms
+}
+
 /// A branch name's last part as search words. It stays whole too, for a ticket such as `ABC-12`, and so does an
 /// identifier in it, such as `lamp_id`.
 fn branch_words(branch: &str) -> String {
     let name = branch.rsplit('/').next().unwrap_or("");
     let words = name.replace(['-', '.'], " ");
-    format!("{name} {words} {}", words.replace('_', " "))
+    // A lowercase ticket such as `abc-12` is found by the ticket rule only in upper case.
+    let tickets = turn::tickets(&name.to_ascii_uppercase()).join(" ");
+    format!("{name} {tickets} {words} {}", words.replace('_', " "))
 }
 
 /// The memory list, the named text, the checked-out branch, the session's turns newest first while they fit, and the
@@ -444,6 +464,27 @@ fn publish(running: &Path, result: &Value) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_shortlist_searches_the_branch_until_a_turn_with_words() {
+        let real = |ask: &str| turn::Turn { ask: ask.into(), real: true, answered: true, ..Default::default() };
+        let wake = turn::Turn { ask: "wake".into(), ..Default::default() };
+        let has = |t: &[String], w: &str| t.iter().any(|x| x.eq_ignore_ascii_case(w));
+        let b = Some("someone/fix-zebra-lamps");
+        assert!(has(&search_terms("add the retry", &[], b), "zebra"));
+        assert!(has(&search_terms("add the retry", &[wake], b), "zebra"), "a wake-up turn holds no task words");
+        let checked = turn::Turn { events: vec![turn::Event::Text("TID-142 still fails".into())], ..Default::default() };
+        let t = search_terms("what now", &[checked], b);
+        assert!(has(&t, "TID-142") && !has(&t, "zebra"), "a wake-up turn's answer is the newest turn: {t:?}");
+        let later = search_terms("add the retry", &[real("move the export")], b);
+        assert!(has(&later, "export") && !has(&later, "zebra"));
+        assert!(!has(&search_terms("add the retry", &[], None), "zebra"), "later in a session with no turns");
+        let long: String = (0..45).map(|i| format!("word{i} ")).collect();
+        let t = search_terms(&long, &[], b);
+        assert!(has(&t, "zebra") && has(&t, "word39"), "neither part crowds out the other");
+        let t = search_terms("x", &[], Some("abc-12-empty-rows"));
+        assert!(has(&t, "ABC-12"), "a lowercase ticket is searched as a ticket: {t:?}");
+    }
 
     #[test]
     fn a_request_names_the_branch_only_when_there_is_one() {
