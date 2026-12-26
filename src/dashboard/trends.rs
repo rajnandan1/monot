@@ -253,10 +253,9 @@ impl Dash {
         let (mut yes, mut judged) = (0, 0);
         let mut points = vec![];
         for &(i, row) in rows {
-            let (y, j) = (
-                num(row, "/used_signal/yes"),
-                num(row, "/used_signal/judged"),
-            );
+            // Injected memories and picks together; a row of an old version has no `picks_used`.
+            let sum = |k| num(row, &format!("/used_signal/{k}")) + num(row, &format!("/picks_used/{k}"));
+            let (y, j) = (sum("yes"), sum("judged"));
             (yes, judged) = (yes + y, judged + j);
             if j > 0 {
                 points.push((i as f64, y as f64 * 100.0 / j as f64));

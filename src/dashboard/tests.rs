@@ -1446,6 +1446,61 @@ fn an_unreadable_log() {
     }
 }
 
+/// The Trends tab on made-up daily rows, the first one today and each next one a day older.
+fn useful(daily: &[Value]) -> Vec<String> {
+    let mut d = state();
+    d.tab = Tab::Trends;
+    let mut text = String::new();
+    for (i, row) in daily.iter().enumerate() {
+        let mut row = row.clone();
+        row["day"] = json!(&record::iso((now() / 1000) as u64 - i as u64 * 86400)[..10]);
+        text += &format!("{row}\n");
+    }
+    d.daily = Daily::parse(text.as_bytes());
+    rows(&mut d, 120, 36)
+}
+
+fn share(screen: &[String], overall: &str) -> bool {
+    screen.iter().any(|l| l.contains(&format!(" {overall} overall ")))
+}
+
+#[test]
+fn the_useful_rate_counts_picks() {
+    let injected = |yes, judged| json!({"used_signal": {"yes": yes, "judged": judged}});
+    let picked = |yes, judged| json!({"picks_used": {"yes": yes, "judged": judged}});
+    let only = useful(&[picked(3, 4), picked(6, 8)]);
+    assert!(share(&only, "75%"), "{only:#?}");
+    assert_eq!(only, useful(&[injected(3, 4), injected(6, 8)]));
+}
+
+#[test]
+fn the_useful_rate_adds_injections_and_picks() {
+    let both = useful(&[json!({"used_signal": {"yes": 1, "judged": 2}, "picks_used": {"yes": 3, "judged": 8}})]);
+    assert!(share(&both, "40%"), "{both:#?}");
+}
+
+#[test]
+fn an_old_row_without_picks_used_still_counts() {
+    let month = useful(&[
+        json!({"used_signal": {"yes": 0, "judged": 0}, "picks_used": {"yes": 3, "judged": 4}}),
+        json!({"used_signal": {"yes": 1, "judged": 4}}),
+    ]);
+    assert!(share(&month, "50%"), "{month:#?}");
+}
+
+#[test]
+fn counted_rows_stay_without_a_rows_file_and_a_newer_file_wins() {
+    let mut r = Reader::new("counted");
+    let days = |d: &Dash| d.daily.rows.iter().map(|r| r.1["day"].clone()).collect::<Vec<_>>();
+    r.tick(0);
+    r.dash.take_counted(b"{\"day\": \"2026-12-02\"}\n");
+    r.tick(1000);
+    assert_eq!(days(&r.dash), ["2026-12-02"]);
+    r.put("stats/daily.jsonl", "{\"day\": \"2026-12-03\"}\n");
+    r.tick(2000);
+    assert_eq!(days(&r.dash), ["2026-12-03"]);
+}
+
 #[test]
 fn no_daily_stats() {
     let mut d = state();
