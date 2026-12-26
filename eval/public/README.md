@@ -199,11 +199,31 @@ The set measures what reaches Claude, not what Claude does with it. Some of the 
 
 Carry-over is not task completion. It counts the identifiers that a later session received, whether or not Claude used them.
 
+## Reply test
+
+`eval/replies.py` checks two replies of the MCP server: whether one `history` search holds the answer to a question, and when `recall` says that it found only weak matches.
+It needs Python 3, Git and the binary, runs in temporary homes, and makes no model call and no network call.
+
+```sh
+cargo build --release --locked
+python3 eval/replies.py target/release/monot
+```
+
+- `history`: each question of `questions/` is one search. The script first adds 12 tool calls to each turn of the sessions, so a turn is about as long as a real one. A question counts when the reply holds a fixed phrase of its answer.
+- `recall`: it runs the searches of [issue #183](https://github.com/rajnandan1/monot/issues/183), the prompts of the sessions and the held-out searches of [replies.json](../replies.json). `due` counts the replies that should start with the weak match line by the script's own copy of the rule, and `shown` counts the replies that do. A second run adds 1,000 filler memories in another repo; `--filler` sets the number.
+
+The last lines give the five limits of the issue, each with `pass` or `FAIL`, and the exit code is 1 when one fails.
+`-v` names each missed question and each search, and `--json out.json` also writes the counts to a file.
+
+`replies.json` has 24 searches that a memory in `memories/` answers and 24 that none answers. It was committed before the weak match rule was written. Do not change it to make a limit pass.
+
 ## Answer quality
 
 Live results are unmeasured. We have no estimate of the effect of Monot on answers.
-The three cases in [answers](../answers/cases.json) are separate from the public set.
+The four cases in [answers](../answers/cases.json) are separate from the public set.
 Each case has a prompt, an expected answer, starting files and a list of unnecessary calls.
+The `unanswerable` case asks for something that no file and no memory holds, so the expected answer is `NOT RECORDED`.
+Its memory and one file give the days of the reminder mails, which are not the answer.
 Nine [background facts](../answers/background.json) bring the index size to ten, the minimum for the gate.
 
 From the repository root, build the binary and check delivery for both clients.
@@ -223,6 +243,8 @@ The JSON has a row for each client and case. `gate` lists the injected addresses
 For the outdated case, the runner flags the UTF-16 memory and probes `recall` twice.
 It searches for the export and reads the exact address.
 For that read, `exact_note` checks for the flag note and `exact_original` checks for the full original text.
+A case with a `search` runs it with `recall`: `weak_match` says whether the reply starts with the weak match line.
+The line is the first line of a reply when no listed memory holds half of the words of the search.
 Delivery alone does not show answer quality.
 
 ### Live comparison
@@ -248,7 +270,7 @@ As in `clbench.py`, it waits for the pick and simulates a first Read to deliver 
 This can give the model a pick earlier than a person would see it.
 Extraction reads the prompt, assistant text and file calls after the session. It leaves out tool results and Monot's own calls.
 
-The JSON has 12 rows under `rows`. Each row names the client, case, arm, model, effort, tools and starting files.
+The JSON has 16 rows under `rows`. Each row names the client, case, arm, model, effort, tools and starting files.
 The runner strips surrounding space, backticks, quotes and one final period, then compares the answer with `expected`.
 The setting `TZ=UTC` must match exactly. The encoding and the garden name can use either case.
 Both encodings together or extra words count as wrong.
