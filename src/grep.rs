@@ -77,14 +77,7 @@ pub fn due(input: &Value, sid: &str, started: u128) -> crate::Result<Option<(Str
 
     let repo = git::Repo::find(input["cwd"].as_str().unwrap_or(""));
     let demote = extract::demote_on(&extract::settings_text(&crate::home()));
-    let holds = |c: &index::Candidate| {
-        let text = format!("{} {} {} {}", c.address, c.name, c.description, c.body).to_lowercase();
-        2 * words
-            .iter()
-            .filter(|w| text.contains(&w.to_lowercase()))
-            .count()
-            >= words.len()
-    };
+    let holds = |c: &index::Candidate| index::holds(c, &words);
     let (found, mut line) = crate::level2(&query, repo.as_ref(), sid, &s, demote, Some(&holds))?;
     let (addresses, lines): (Vec<String>, Vec<String>) = found.into_iter().unzip();
     addresses.iter().for_each(|a| crate::see(&mut s, a));

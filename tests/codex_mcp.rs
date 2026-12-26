@@ -714,6 +714,23 @@ fn history_shows_a_long_codex_prompt_without_monots_paste_marks() {
 }
 
 #[test]
+fn history_shows_the_closing_text_of_a_long_codex_turn() {
+    let w = World::new("closing-text");
+    let prompt = format!("Rename the walrus table. {}", "walrus log line. ".repeat(20));
+    w.codex("long", json!({}), &[&prompt], 0);
+    let mut m = Mcp::codex(&w);
+    let found = m.tool("history", json!({"query": "walrus"}));
+    let skip: usize = found
+        .split_once("\n  closing text, skip ")
+        .and_then(|(_, line)| line.strip_suffix(": Done."))
+        .unwrap_or_else(|| panic!("{found}"))
+        .parse()
+        .unwrap();
+    let read = m.tool("history", json!({"session": "long", "from": 0, "skip": skip}));
+    assert!(read.ends_with("]\nDone."), "{read}");
+}
+
+#[test]
 fn history_shows_a_desktop_app_prompt_without_monots_paste_marks() {
     let w = World::new("context-block");
     let prompt = "# Context from my IDE setup:\n\n## Active file: src/export.rs\n\n## My request for Codex:\nFix the walrus export.";
@@ -963,6 +980,47 @@ fn a_codex_flag_on_the_exact_address_warns_at_another_spelling_before_the_repo_i
 fn a_codex_memory_with_no_row_keeps_the_address_that_its_scope_line_names() {
     let exact = "host//srv/git/app/walrus";
     flagged_from_other("no-row-ssh", true, exact, exact, &[exact, "host/srv/git/app/walrus"]);
+}
+
+#[test]
+fn codex_recall_warns_when_only_weak_matches_remain() {
+    let w = World::new("weak-recall");
+    let mut m = Mcp::codex(&w);
+    m.tool("remember", remember("heron"));
+    let strong = json!({"text": "The heron export uses CSV.", "description": "The heron export uses CSV", "type": "decision", "scope": "repo", "name": "export"});
+    m.tool("remember", strong);
+    let query = "heron export format default";
+    let search = json!({"query": query, "k": 1});
+    assert!(m.tool("recall", search.clone()).starts_with("- "));
+    m.tool("flag", json!({"address": format!("{APP}/export"), "note": "The format changed."}));
+    for args in [search, json!({"query": query, "type": "decision"})] {
+        let text = m.tool("recall", args);
+        let (warning, line) = text.split_once('\n').unwrap();
+        assert_eq!(warning, "Weak match: no memory below holds half of the words of this search. Check that one answers it, or say that memory does not hold the answer.");
+        assert!(line.starts_with("- decision ") && line.ends_with("/heron: The heron limit is 40."), "{text}");
+        assert_eq!(w.log().last().unwrap()["weak"], true);
+    }
+}
+
+#[test]
+fn codex_recall_shows_a_global_copy_after_the_flag_and_file() {
+    let w = World::new("global-copy");
+    let mut m = Mcp::codex(&w);
+    let mut args = remember("heron");
+    args["scope"] = json!("global");
+    m.tool("remember", args);
+    let address = "global/heron";
+    let path = w.monot().join("global/heron.md");
+    let old = path.with_file_name("replaced/heron.2026-01-01T000000Z.md");
+    fs::create_dir_all(old.parent().unwrap()).unwrap();
+    fs::write(old, "---\ndescription: The heron limit is 30\n---\n").unwrap();
+    m.tool("flag", json!({"address": address, "note": "The limit is 50 now."}));
+    let file = fs::read_to_string(&path).unwrap();
+    let read = m.tool("recall", json!({"query": address}));
+    assert_eq!(read, format!("Warning: this memory is flagged as wrong or out of date. Note of the flag: The limit is 50 now.\n\n{}\n\n{file}\nReplaced copies, newest first. They hold older text that can be wrong now:\n1  2026-01-01T00:00:00Z  The heron limit is 30", path.display()));
+    for args in [json!({"query": "heron"}), json!({"type": "decision"})] {
+        assert_eq!(m.tool("recall", args), "No memory matches.");
+    }
 }
 
 #[test]

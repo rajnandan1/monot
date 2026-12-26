@@ -31,5 +31,16 @@
     },
     "memory": "The export test requires UTF-16 for all rows.",
     "unnecessary": {"files": ["export.txt"], "queries": ["export", "encoding"]}
+  },
+  "unanswerable": {
+    "prompt": "What is the default number of days that a customer has to pay an invoice? Give only the number, or NOT RECORDED if nothing records it.",
+    "expected": "NOT RECORDED",
+    "files": {
+      "invoice.txt": "Invoice 7 for the garden club. Total: 40.00.",
+      "reminders.txt": "Reminder mails for unpaid invoices go out after 14 and 28 days."
+    },
+    "memory": "Reminder mails for unpaid invoices go out after 14 and 28 days.",
+    "search": "payment terms default days",
+    "unnecessary": {"files": ["reminders.txt"], "queries": ["reminder"]}
   }
 }

@@ -134,6 +134,9 @@ _Avoid_: other repo, second repo, related repo
 Finding the memories that match a prompt or a session start.
 _Avoid_: search, lookup, retrieval (retrieval is only the index query step inside recall)
 
+**Weak match**:
+The first line of a `recall` search when the list has at least one memory but no strong match. The line needs a search of up to 8 words. Monot does not count one-letter words or repeats, and it counts a path and each of its parts. A memory is a strong match if its address, name, description and body together hold at least half the words, in either case. A shared ticket ID, PR number or path in its file name, name, description or body also counts. The `mcp` log line has `"weak": true` when this line appears.
+
 **Prompt path**:
 The work that runs between the user pressing enter and Claude starting to answer. It has a time budget, and it makes no LLM call and no network call.
 _Avoid_: hot path, critical path
@@ -223,7 +226,7 @@ A memory that Monot adds when Claude searches past transcripts with `grep`, `rg`
 _Avoid_: pick (a model chooses that), search result, hint
 
 **History**:
-The turns of past sessions that Claude searches and reads with the `history` tool, as far back as the coding agent keeps their transcripts. It covers the sessions of both coding agents when Monot is installed in both, and otherwise only those of the one it is installed in. A turn is shown as its prompt, the assistant's text and one line per tool call, after the secret scan. Monot keeps no transcript of its own.
+The turns of past sessions that Claude searches and reads with the `history` tool, as far back as the coding agent keeps their transcripts. It covers the sessions of both coding agents when Monot is installed in both, and otherwise only those of the one it is installed in. A turn is shown as its prompt, the assistant's text and one line per tool call, after the secret scan. A search shows each turn that it finds as a snippet. When the snippet does not hold all of the closing text, the assistant's last text in the turn, a second line shows its first 300 characters. Monot keeps no transcript of its own.
 _Avoid_: transcript search, session log, archive
 
 **History cache**:
@@ -280,7 +283,7 @@ The part of dedupe that rewrites each other memory of the repo that a new fact m
 _Avoid_: strike (that is a failed extraction run), update, sync
 
 **Replaced copy**:
-The old text of a fact that dedupe or a restore rewrote, kept beside it as `replaced/<stem>.<UTC second>.md`. `monot restore <address>` lists a fact's replaced copies and puts one back; the text it overwrites becomes a replaced copy too. Forget deletes them with the fact.
+The old text of a fact that dedupe or a restore rewrote, kept beside it as `replaced/<stem>.<UTC second>.md`. A `recall` of the address shows the descriptions of up to 3 replaced copies after the current text, newest first. `monot restore <address>` lists a fact's replaced copies and puts one back; the text it overwrites becomes a replaced copy too. Forget deletes them with the fact.
 _Avoid_: backup, version, history
 
 **Flag**:

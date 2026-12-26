@@ -58,12 +58,15 @@
 <p>Each memory is a short fact from an earlier session, with an address such as <code>github.com/acme/exporter/export-format</code>. You ask the assistant in plain words, and it calls the tool. The Monot plugin sets up the tool server, <code>monot mcp</code>, for you.</p>
 <h2 id="recall">recall</h2>
 <p>Reads a whole memory by its address, or searches by words: 5 memories, or up to 20.</p>
+<p>When you give an address, <code>recall</code> shows up to 3 replaced copies after the current text. Each line gives the number, time and description of an older copy, newest first. If there are more, the reply gives the count and the <code>monot restore &lt;address&gt;</code> command to list them all.</p>
 <div class="code code-wrap" data-copy-root><div class="code-bar"><span>example</span><button class="copy" type="button" aria-label="copy this code"><span>Copy</span></button></div><pre><code><span class="c"># you</span>
 what did we decide about the export format?
 <span class="c"># the assistant calls recall</span>
 query: "export format"
 <span class="c"># the assistant sees</span>
 - decision 2026-11-02 github.com/acme/exporter/export-format: Exports stay CSV with a header row; JSON was dropped for size</code></pre></div>
+<p>For a search of up to 8 words, <code>recall</code> can put a <code>Weak match</code> line above the list. It asks the assistant to check whether any listed memory answers the question. Monot does not count one-letter words or repeats, and it counts a path and each of its parts.</p>
+<p>One strong match in the list is enough to omit the line. A memory is a strong match if its address, name, description and body together hold at least half the words, in either case. A ticket ID, PR number or path that the search and the memory share also counts. Monot checks the file name and the text for these identifiers.</p>
 <p>It can also list memories by type and date, newest first:</p>
 <div class="code code-wrap" data-copy-root><div class="code-bar"><span>example</span><button class="copy" type="button" aria-label="copy this code"><span>Copy</span></button></div><pre><code><span class="c"># you</span>
 what did we decide last week?
@@ -115,8 +118,10 @@ monot stats --memories 2026-11-01 2026-11-07</code></pre></div>
 how did we fix the flaky upload test?
 <span class="c"># the assistant calls history</span>
 query: "flaky upload test"
-<span class="c"># the assistant sees: session, turn, time, branch, snippet</span>
-8c1d2e4f-5a6b-4c7d-9e0f-1a2b3c4d5e6f turn 14 2026-11-18T10:42:07Z fix/upload-retry: the upload test fails when the mock server…</code></pre></div>
+<span class="c"># the assistant sees: session, turn, time, branch, snippet, and on a second line the closing text</span>
+8c1d2e4f-5a6b-4c7d-9e0f-1a2b3c4d5e6f turn 14 2026-11-18T10:42:07Z fix/upload-retry: the upload test fails when the mock server…
+  closing text, skip 5120: The mock server closed the socket before the retry. upload.rs now opens a new one.</code></pre></div>
+<p>The closing text is the assistant's last text in the turn, where the answer usually is. The second line shows its first 300 characters, and <code>…</code> marks a cut. Its <code>skip</code> number starts a read of that turn at the closing text. A hit has no second line when its snippet already holds all of the closing text, or when the turn has no assistant text.</p>
 <ul><li>The assistant can search every repo, not only this one. Then another repo's text can appear here.</li><li><code>~/.monot/history.db</code> caches turns as readable text. Delete it any time; it rebuilds.</li><li>Claude Code deletes transcripts after <code>cleanupPeriodDays</code>, 30 days by default. Codex keeps one until you delete the conversation. Once a transcript is gone, <code>history</code> cannot find the session.</li></ul>
 <h2 id="allow-the-tools">Allow the tools</h2>
 <p>In Codex, nothing needs allowing, and only <code>forget</code> asks you first. In Claude Code's "don't ask" permission mode, Claude Code denies these tools until you allow them, for example in <code>~/.claude/settings.json</code>:</p>

@@ -1761,6 +1761,8 @@ fn mcp_tools_say_whether_they_only_read() {
     assert_eq!(hints, json!({"recall": reads, "history": reads, "stats": reads, "remember": adds, "flag": adds, "forget": deletes}));
 }
 
+const WEAK: &str = "Weak match: no memory below holds half of the words of this search. Check that one answers it, or say that memory does not hold the answer.";
+
 #[test]
 fn mcp_tools_remember_recall_and_forget() {
     let w = World::new("mcp");
@@ -1820,6 +1822,26 @@ fn mcp_tools_remember_recall_and_forget() {
     assert!(text.contains("\nsource: M 20"), "the whole memory names its source session and time for `history`: {text}");
     let (text, _) = m.tool("recall", json!({"query": "zzzz qqqq"}));
     assert_eq!(text, "No memory matches.");
+
+    let reminder = "Reminder mails for unpaid invoices go out after 14 and 28 days.";
+    w.memory(&repo, "reminder-wording", "state", "source: S 2026-04-24T09:00:00.000Z\n", reminder, reminder);
+    let line = format!("- state 2026-04-24 {APP}/reminder-wording: {reminder}");
+    for (query, weak) in [
+        ("payment terms default days", true),
+        ("payment terms default DAYS", true),
+        ("payment terms default days for a new shop today days", true),
+        ("payment terms default days for a new shop today now", false),
+        ("payment terms unpaid DAYS", false),
+    ] {
+        let expected = if weak { format!("{WEAK}\n{line}") } else { line.clone() };
+        assert_eq!(m.tool("recall", json!({"query": query})).0, expected, "{query}");
+        let log = log_of(&w, "mcp");
+        let call = log.last().unwrap();
+        assert_eq!(call["addresses"], json!([format!("{APP}/reminder-wording")]));
+        assert_eq!(call.get("weak"), weak.then_some(&Value::Bool(true)));
+    }
+    let ticket = m.tool("recall", json!({"query": "ABC-77 payment terms default days"})).0;
+    assert!(ticket.contains("/export-cap: ") && ticket.starts_with("- "), "{ticket}");
 
     let (text, err) = m.tool("forget", json!({"id": "github.com/someone/app/asana-slug"}));
     assert!(!err && text.ends_with("and 1 replaced copies"), "{text}");
@@ -2051,7 +2073,19 @@ fn recall_narrows_by_type_and_local_day() {
         assert!(!err, "{text}");
     };
     let app = |stem: &str| format!("github.com/someone/app/{stem}");
+    // "ca" is part of "cap", so only the cap holds half the words.
+    let mut limited = json!({"query": "heron ca limit maximum", "type": "decision"});
+    let text = m.tool("recall", limited.clone()).0;
+    assert!(text.starts_with(&old) && text.contains(&cap), "{text}");
+    limited["k"] = json!(1);
+    let text = m.tool("recall", limited).0;
+    assert!(text.starts_with(&format!("{WEAK}\n{old}")), "{text}");
+    let search = json!({"query": "heron cap limit maximum", "type": "decision", "k": 1});
+    assert!(m.tool("recall", search.clone()).0.starts_with(&cap));
     flag(&mut m, app("heron-cap"));
+    let text = m.tool("recall", search).0;
+    assert!(text.starts_with(&format!("{WEAK}\n- ")) && !text.contains("heron-cap"), "{text}");
+    assert_eq!(log_of(&w, "mcp").last().unwrap()["weak"], true);
     assert_eq!(m.tool("recall", week.clone()).0, [&old, &late, own].join("\n"));
     let mut one = week.clone();
     one["k"] = json!(1);
@@ -2609,6 +2643,53 @@ fn a_memory_the_session_received_reaches_dedupe_when_no_fact_looks_like_it() {
     assert!(fs::read_to_string(repo.join("tuesday-window.md")).unwrap().ends_with("\n\nPayroll runs on any day.\n"));
 }
 
+const COPIES: &str = "Replaced copies, newest first. They hold older text that can be wrong now:";
+
+#[test]
+fn recall_lists_up_to_three_replaced_copies_only_at_the_address() {
+    let w = World::new("recall-copies");
+    w.branch("feat/x");
+    let repo = w.home.join(".monot/repos").join(APP);
+    w.fillers(&repo);
+    let address = format!("{APP}/walrus");
+    let path = repo.join(".").join("walrus.md");
+    let current = "The walrus export writes UTF-8";
+    w.memory(&repo, "walrus", "decision", OLD, current, current);
+    let file = format!("{}\n\n{}", path.display(), read(&repo, "walrus"));
+    let mut m = Mcp::start(&w);
+    let rows = [
+        "1  2026-01-04T00:00:00Z  The walrus export writes format 4",
+        "2  2026-01-03T00:00:00Z  The walrus export writes format 3",
+        "3  2026-01-02T00:00:00Z  The walrus export writes format 2",
+        "4  2026-01-01T00:00:00Z  The walrus export writes format 1",
+    ];
+    let query = json!({"query": format!("{APP}/./walrus")});
+    assert_eq!(m.tool("recall", query.clone()).0, file);
+    for n in 1..=4 {
+        let stem = format!("walrus.2026-01-0{n}T000000Z");
+        let old = format!("The walrus export writes format {n}");
+        w.memory(&repo.join("replaced"), &stem, "decision", OLD, &old, &old);
+        if n == 1 || n == 3 {
+            let (list, code) = w.run(&["restore", &address], "");
+            assert_eq!(code, 0);
+            assert_eq!(list.lines().count(), n);
+            assert_eq!(m.tool("recall", query.clone()).0, format!("{file}\n{COPIES}\n{}", list.trim_end()));
+        }
+    }
+    assert_eq!(w.run(&["restore", &address], ""), (format!("{}\n", rows.join("\n")), 0));
+    let shown = rows[..3].join("\n");
+    assert_eq!(m.tool("recall", query).0, format!("{file}\n{COPIES}\n{shown}\n1 more replaced copy. Run monot restore {address} to list all."));
+    for args in [json!({"query": "walrus export"}), json!({"type": "decision"})] {
+        let text = m.tool("recall", args).0;
+        assert!(text.contains(current) && !text.contains(COPIES) && !text.contains("format 4"), "{text}");
+    }
+    let text = w.hook(&["recall"], "S", json!({"prompt": "walrus export writes UTF-8"}));
+    assert!(text.contains(current) && !text.contains(COPIES) && !text.contains("format 4"), "{text}");
+    assert!(!m.tool("forget", json!({"id": address})).1);
+    assert_eq!(m.tool("recall", json!({"query": address})).0, "No memory matches.");
+    m.close();
+}
+
 #[test]
 fn a_flag_hides_a_memory_until_reconcile_rewrites_it_from_the_note() {
     let w = World::new("flag");
@@ -2681,7 +2762,11 @@ fn a_flag_hides_a_memory_until_reconcile_rewrites_it_from_the_note() {
     assert!(fs::read_to_string(repo.join("walrus-encoding.md")).unwrap().ends_with("\n\nThe walrus export writes UTF-8 files.\n"));
     assert!(injected("S3").0, "the rewrite clears the flag");
     let mut m = Mcp::start(&w);
-    assert_eq!(m.tool("recall", json!({"query": address})).0, stored(&read(&repo, "walrus-encoding")));
+    let (list, code) = w.run(&["restore", &address], "");
+    assert_eq!(code, 0);
+    assert!(list.starts_with("1  ") && list.ends_with("  The walrus export writes UTF-16\n"), "{list}");
+    let current = stored(&read(&repo, "walrus-encoding"));
+    assert_eq!(m.tool("recall", json!({"query": address})).0, format!("{current}\n{COPIES}\n{}", list.trim_end()));
     assert!(m.tool("recall", json!({"query": "walrus export writes UTF-8", "k": 1})).0.contains("/walrus-encoding: "));
     m.close();
 }
@@ -5845,7 +5930,7 @@ fn the_history_tool_describes_the_sessions_of_both_coding_agents() {
     let history = tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "history").unwrap();
     let text = history["description"].as_str().unwrap();
     assert!(text.contains("A session marked (Codex) ran in Codex, every other one in Claude Code; both are here when Monot is installed in both."), "{text}");
-    assert_eq!(text.chars().count(), 1206);
+    assert_eq!(text.chars().count(), 1358);
 }
 
 #[test]
