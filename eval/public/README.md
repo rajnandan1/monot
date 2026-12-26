@@ -213,6 +213,7 @@ python3 eval/replies.py target/release/monot
 - `recall`: it runs the searches of [issue #183](https://github.com/rajnandan1/monot/issues/183), the prompts of the sessions and the held-out searches of [replies.json](../replies.json). `due` counts the replies that should start with the weak match line by the script's own copy of the rule, and `shown` counts the replies that do. A second run adds 1,000 filler memories in another repo; `--filler` sets the number.
 
 The last lines give the five limits of the issue, each with `pass` or `FAIL`, and the exit code is 1 when one fails.
+The first three limits fail today, so the exit code is 1. The line appears above the right memory for 3 of 24 held-out searches, and for 11 of the 17 that list no answer. [Issue #183](https://github.com/rajnandan1/monot/issues/183#issuecomment-8093898852) says why the rule stays.
 `-v` names each missed question and each search, and `--json out.json` also writes the counts to a file.
 
 `replies.json` has 24 searches that a memory in `memories/` answers and 24 that none answers. It was committed before the weak match rule was written. Do not change it to make a limit pass.

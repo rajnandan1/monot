@@ -114,7 +114,7 @@ def limits(history, plain, filled, filler):
         right = counts.get("held-out with an answer", {}).get("a useful memory listed", [])
         none = counts.get("held-out without an answer", {}).get("no useful memory listed", [])
         a, b = sum(r["shown"] for r in right), sum(r["shown"] for r in none)
-        return [("%d of %d" % (a, len(right)), a <= 2),
+        return [("%d of %d" % (a, len(right)), bool(right) and a <= 2),
                 ("%d of %d" % (b, len(none)), bool(none) and 10 * b >= 7 * len(none))]
 
     (right, right_ok), (none, none_ok) = weak(plain)

@@ -61,6 +61,8 @@ class Counting(unittest.TestCase):
         self.assertEqual(self.ok(history=dict(HISTORY, chars=2400 * 30 + 1)), [True, True, True, True, False])
         # A build that lists nothing shows no line, which is not a pass.
         self.assertFalse(self.ok(plain=counts(0, 0, unanswered=0))[1])
+        # No reply lists the right memory: the first limit must fail, not pass as 0 of 0.
+        self.assertFalse(self.ok(plain=counts(0, 7, answered=0))[0])
 
     def test_a_failed_limit_sets_the_exit_code_and_the_json_holds_the_counts(self):
         with tempfile.TemporaryDirectory() as tmp:
