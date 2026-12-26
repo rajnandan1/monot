@@ -63,6 +63,13 @@ fn copy_lines(stem: &str, copies: &[PathBuf]) -> String {
         .collect()
 }
 
+fn shell_address(address: &str) -> String {
+    if address.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._-@:".contains(&b)) {
+        return address.to_string();
+    }
+    format!("'{}'", address.replace('\'', "'\\''"))
+}
+
 pub(crate) fn replaced_block(path: &Path, address: &str) -> String {
     let (stem, copies) = copies(path);
     if copies.is_empty() {
@@ -74,7 +81,7 @@ pub(crate) fn replaced_block(path: &Path, address: &str) -> String {
     let more = copies.len() - shown;
     if more > 0 {
         let noun = if more == 1 { "copy" } else { "copies" };
-        block.push_str(&format!("\n{more} more replaced {noun}. Run monot restore {address} to list all."));
+        block.push_str(&format!("\n{more} more replaced {noun}. Run monot restore {} to list all.", shell_address(address)));
     }
     block
 }
@@ -121,7 +128,7 @@ pub fn restore(
         })
         .ok_or_else(|| {
             format!(
-                "no replaced copy of {address} is {to}; run monot restore {address} to list them"
+                "no replaced copy of {address} is {to}; run monot restore {} to list them", shell_address(address)
             )
         })?;
     let text = fs::read(chosen).map_err(|e| e.to_string())?;
