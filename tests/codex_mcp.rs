@@ -714,6 +714,23 @@ fn history_shows_a_long_codex_prompt_without_monots_paste_marks() {
 }
 
 #[test]
+fn history_shows_the_closing_text_of_a_long_codex_turn() {
+    let w = World::new("closing-text");
+    let prompt = format!("Rename the walrus table. {}", "walrus log line. ".repeat(20));
+    w.codex("long", json!({}), &[&prompt], 0);
+    let mut m = Mcp::codex(&w);
+    let found = m.tool("history", json!({"query": "walrus"}));
+    let skip: usize = found
+        .split_once("\n  closing text, skip ")
+        .and_then(|(_, line)| line.strip_suffix(": Done."))
+        .unwrap_or_else(|| panic!("{found}"))
+        .parse()
+        .unwrap();
+    let read = m.tool("history", json!({"session": "long", "from": 0, "skip": skip}));
+    assert!(read.ends_with("]\nDone."), "{read}");
+}
+
+#[test]
 fn history_shows_a_desktop_app_prompt_without_monots_paste_marks() {
     let w = World::new("context-block");
     let prompt = "# Context from my IDE setup:\n\n## Active file: src/export.rs\n\n## My request for Codex:\nFix the walrus export.";

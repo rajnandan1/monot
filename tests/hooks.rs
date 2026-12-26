@@ -5845,7 +5845,7 @@ fn the_history_tool_describes_the_sessions_of_both_coding_agents() {
     let history = tools["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "history").unwrap();
     let text = history["description"].as_str().unwrap();
     assert!(text.contains("A session marked (Codex) ran in Codex, every other one in Claude Code; both are here when Monot is installed in both."), "{text}");
-    assert_eq!(text.chars().count(), 1206);
+    assert_eq!(text.chars().count(), 1358);
 }
 
 #[test]

@@ -115,8 +115,10 @@ monot stats --memories 2026-11-01 2026-11-07</code></pre></div>
 how did we fix the flaky upload test?
 <span class="c"># the assistant calls history</span>
 query: "flaky upload test"
-<span class="c"># the assistant sees: session, turn, time, branch, snippet</span>
-8c1d2e4f-5a6b-4c7d-9e0f-1a2b3c4d5e6f turn 14 2026-11-18T10:42:07Z fix/upload-retry: the upload test fails when the mock server…</code></pre></div>
+<span class="c"># the assistant sees: session, turn, time, branch, snippet, and on a second line the closing text</span>
+8c1d2e4f-5a6b-4c7d-9e0f-1a2b3c4d5e6f turn 14 2026-11-18T10:42:07Z fix/upload-retry: the upload test fails when the mock server…
+  closing text, skip 5120: The mock server closed the socket before the retry. upload.rs now opens a new one.</code></pre></div>
+<p>The closing text is the assistant's last text in the turn, where the answer usually is. The second line shows its first 300 characters, and <code>…</code> marks a cut. Its <code>skip</code> number starts a read of that turn at the closing text. A hit has no second line when its snippet already holds all of the closing text, or when the turn has no assistant text.</p>
 <ul><li>The assistant can search every repo, not only this one. Then another repo's text can appear here.</li><li><code>~/.monot/history.db</code> caches turns as readable text. Delete it any time; it rebuilds.</li><li>Claude Code deletes transcripts after <code>cleanupPeriodDays</code>, 30 days by default. Codex keeps one until you delete the conversation. Once a transcript is gone, <code>history</code> cannot find the session.</li></ul>
 <h2 id="allow-the-tools">Allow the tools</h2>
 <p>In Codex, nothing needs allowing, and only <code>forget</code> asks you first. In Claude Code's "don't ask" permission mode, Claude Code denies these tools until you allow them, for example in <code>~/.claude/settings.json</code>:</p>
