@@ -214,6 +214,18 @@ class Score(unittest.TestCase):
                 self.assertIn("cat tests/export.py" if client == "codex" else '"file_path": "tests/export.py"', saved)
                 self.assertNotIn('"result"', saved)
 
+    def test_a_question_that_memory_cannot_answer(self):
+        case = answers.CASES["unanswerable"]
+        # One of the four words of the search, so the match of the one memory is weak.
+        self.assertEqual([w for w in answers.replies.terms(case["search"]) if w in case["memory"].lower()], ["days"])
+        for text in [case["memory"], *case["files"].values()]:
+            self.assertFalse(any(word in text.lower() for word in ("payment", "terms", "default")))
+        for client, events in (("claude", claude), ("codex", codex)):
+            self.assertTrue(answers.score(client, case, events("not recorded.", []), [])["correct"])
+            row = answers.score(client, case, events("14", [(case["search"], "ok"), ("reminder days", "ok")]), [])
+            self.assertFalse(row["correct"])
+            self.assertEqual(row["unnecessary_calls"], 1)
+
     def test_unnecessary_calls_count_even_on_a_right_answer(self):
         for name, path in [("useful", "diagnosis.txt"), ("irrelevant", "export.txt")]:
             case = answers.CASES[name]
@@ -323,8 +335,13 @@ if os.path.exists(%r):
         report = json.loads(run.stdout)
         self.check_binary(report)
         rows = report["rows"]
-        self.assertEqual(len(rows), 6)
+        self.assertEqual(len(rows), 8)
         for row in rows:
+            # The line itself comes with ask B. Here the search only has to run for the cases that have one.
+            if row["case"] in ("outdated", "unanswerable"):
+                self.assertIsInstance(row["weak_match"], bool)
+            else:
+                self.assertEqual(row["weak_match"], "unmeasured")
             if row["case"] == "useful":
                 self.assertEqual(row["useful"], 1)
             if row["case"] == "outdated":
@@ -347,9 +364,19 @@ if os.path.exists(%r):
         self.check_binary(report)
         self.assertEqual(report["stopped"], "token budget reached")
         self.assertEqual(len(self.calls.read_text().splitlines()), 1)
-        self.assertEqual(len(report["rows"]), 12)
+        self.assertEqual(len(report["rows"]), 16)
         self.assertEqual(report["rows"][0]["total_tokens"], 20)
         self.assertTrue(all(row["correct"] == row["total_tokens"] == "unmeasured" for row in report["rows"][1:]))
+
+    def test_delivery_reports_the_weak_match_line(self):
+        case = answers.CASES["unanswerable"]
+        listed = "- gotcha 2026-01-01 " + answers.ADDRESS + ": " + case["memory"]
+        for reply, weak in ((answers.replies.WEAK + "\n" + listed, True), (listed, False)):
+            with tempfile.TemporaryDirectory() as tmp, patch.object(answers, "mcp", return_value=[reply]) as mcp:
+                row = answers.delivery("claude", "unanswerable", case, Path(tmp))
+            self.assertIs(row["weak_match"], weak)
+            self.assertIsNone(row["old_memory"])
+            self.assertEqual(mcp.call_args[0][2], [("recall", dict(query=case["search"]))])
 
     def test_unflagged_control_passes_the_gate(self):
         case = answers.CASES["outdated"].copy()
@@ -563,7 +590,7 @@ if os.path.exists(%r):
             self.assertEqual(off["monot_tokens"], 0)
             self.assertGreater(on["monot_tokens"], 0)
         homes = set(self.calls.read_text().splitlines())
-        self.assertEqual(len(homes), 12)
+        self.assertEqual(len(homes), 16)
         for home in homes:
             self.assertIsNotNone(answers.harness.norm_path(str(Path(home).parent / "garden/test.txt"), ""))
-        self.assertEqual((self.root / "refresh").read_text().splitlines(), list("012345"))
+        self.assertEqual((self.root / "refresh").read_text().splitlines(), list("01234567"))

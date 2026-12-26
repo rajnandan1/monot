@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Three made-up tasks, once per client and arm. See public/README.md."""
+"""Four made-up tasks, once per client and arm. See public/README.md."""
 import argparse
 import fcntl
 import json
@@ -16,6 +16,7 @@ import uuid
 
 import harness
 import public
+import replies
 from clbench import sha256
 
 FIXTURES = Path(__file__).with_name("answers")
@@ -159,7 +160,7 @@ def plant(case, folder, memories):
 
 
 def delivery(client, name, case, root):
-    """Replay the gate with picks off. Probe the two explicit recall routes separately."""
+    """Replay the gate with picks off. Probe the explicit recall routes separately."""
     folder = root / "trees/garden"
     folder.mkdir(parents=True)
     plant(case, folder, root / "memories")
@@ -170,8 +171,8 @@ def delivery(client, name, case, root):
 
     def prepare(env, folder):
         flag(case, env, folder)
-        if "flag" in case:
-            queries = [case["search"], ADDRESS]
+        if "search" in case:
+            queries = [case["search"]] + ([ADDRESS] if "flag" in case else [])
             results = mcp(env, folder, [("recall", dict(query=q)) for q in queries])
             calls.extend(("recall", q, text) for q, text in zip(queries, results))
 
@@ -189,8 +190,9 @@ def delivery(client, name, case, root):
         old["pick"] = UNMEASURED
         if not old["reached"]:
             old["reached"] = UNMEASURED
+    weak = next((r.split("\n", 1)[0] == replies.WEAK for _, q, r in calls if q == case["search"]), UNMEASURED)
     return dict(client=client, case=name, gate=got, useful=counts["gate", "useful"],
-                false=counts["gate", "false"], old_memory=old)
+                false=counts["gate", "false"], old_memory=old, weak_match=weak)
 
 
 def tokens(usage, *keys):
