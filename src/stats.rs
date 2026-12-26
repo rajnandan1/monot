@@ -241,7 +241,7 @@ fn attempt() -> crate::Result<()> {
 }
 
 /// What the rows were counted from, and an `unread` line for each transcript that gave the count nothing.
-struct Read {
+pub(crate) struct Read {
     lines: Vec<(String, Value)>,
     files: Files,
     unread: Vec<Value>,
@@ -273,7 +273,7 @@ fn recompute_due() -> crate::Result<Option<Read>> {
 
 /// The rows file's text with every open day counted again. An open day has log lines and either no row or a row written
 /// less than 72 hours after the day ended.
-fn rebuild() -> crate::Result<(Vec<u8>, Read)> {
+pub(crate) fn rebuild() -> crate::Result<(Vec<u8>, Read)> {
     let now = crate::now_ms() as u64;
     // ken: whole-log read each run; an offset index when the read is measured over 1 s
     let log = read_or_empty(&crate::home().join("log").join("monot.jsonl"))?;

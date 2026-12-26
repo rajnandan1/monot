@@ -5,7 +5,7 @@ mod tests;
 mod trends;
 mod ui;
 
-use crate::{codex, extract, git, record, update};
+use crate::{codex, extract, git, record, stats, update};
 use ratatui::Frame;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -19,6 +19,8 @@ use std::fs;
 use std::io::{self, IsTerminal, Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 pub(crate) use ui::cut;
 use ui::{BORDER, DIM, LIME, age, bold, fg, span};
@@ -39,6 +41,7 @@ const REACH_MS: i64 = 180_000;
 const TREND_DAYS: i64 = 30;
 const SCAN_MS: u64 = 60_000;
 const TICK: Duration = Duration::from_secs(1);
+const COUNT_EVERY: Duration = Duration::from_secs(600);
 
 pub fn run(home: &Path, cwd: &Path) -> Result<(), String> {
     let home = std::path::absolute(home).unwrap_or_else(|_| home.to_path_buf());
@@ -51,7 +54,18 @@ pub fn run(home: &Path, cwd: &Path) -> Result<(), String> {
     dash.color = std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
     dash.tick(&db, now_ms());
     let mut terminal = ratatui::init();
-    let result = dash.watch(&mut terminal, &db);
+    // Only the stats job writes the rows file, at most once a day, so count the open days here too.
+    // The thread is never joined: q ends the process while a count runs.
+    let (send, counted) = mpsc::channel();
+    thread::spawn(move || {
+        loop {
+            if let Ok((rows, _)) = stats::rebuild() {
+                let _ = send.send(rows);
+            }
+            thread::sleep(COUNT_EVERY);
+        }
+    });
+    let result = dash.watch(&mut terminal, &db, &counted);
     ratatui::restore();
     result.map_err(|e| e.to_string())
 }
@@ -513,10 +527,15 @@ impl Dash {
         &mut self,
         terminal: &mut ratatui::DefaultTerminal,
         db: &Connection,
+        counted: &Receiver<Vec<u8>>,
     ) -> io::Result<()> {
         let mut next = Instant::now() + TICK;
         loop {
             if Instant::now() >= next {
+                // Before the tick, so that a rows file written since wins over this count.
+                if let Ok(rows) = counted.try_recv() {
+                    self.take_counted(&rows);
+                }
                 self.tick(db, now_ms());
                 next = Instant::now() + TICK;
             }
@@ -558,6 +577,12 @@ impl Dash {
         self.log.uses.retain(|u| u.at >= now - USES_MS);
     }
 
+    /// The rows that the dashboard counted itself. The signature of the rows file stays, so only a newer file replaces them.
+    fn take_counted(&mut self, rows: &[u8]) {
+        self.daily.rows = Daily::parse(rows).rows;
+        self.daily.error = None;
+    }
+
     fn read_daily(&mut self) {
         let path = self.home.join("stats/daily.jsonl");
         let read = fs::metadata(&path)
@@ -569,12 +594,18 @@ impl Dash {
                 }
                 Ok(())
             });
-        if let Err(e) = read {
-            let error = (e.kind() != io::ErrorKind::NotFound).then(|| e.kind().to_string());
-            self.daily = Daily {
-                error,
-                ..Daily::default()
-            };
+        match read {
+            // Counted rows need no file, so a missing one removes nothing.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                (self.daily.signature, self.daily.error) = (None, None);
+            }
+            Err(e) => {
+                self.daily = Daily {
+                    error: Some(e.kind().to_string()),
+                    ..Daily::default()
+                };
+            }
+            Ok(()) => {}
         }
     }
 
