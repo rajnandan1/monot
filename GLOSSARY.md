@@ -223,7 +223,7 @@ A memory that Monot adds when Claude searches past transcripts with `grep`, `rg`
 _Avoid_: pick (a model chooses that), search result, hint
 
 **History**:
-The turns of past sessions that Claude searches and reads with the `history` tool, as far back as the coding agent keeps their transcripts. It covers the sessions of both coding agents when Monot is installed in both, and otherwise only those of the one it is installed in. A turn is shown as its prompt, the assistant's text and one line per tool call, after the secret scan. Monot keeps no transcript of its own.
+The turns of past sessions that Claude searches and reads with the `history` tool, as far back as the coding agent keeps their transcripts. It covers the sessions of both coding agents when Monot is installed in both, and otherwise only those of the one it is installed in. A turn is shown as its prompt, the assistant's text and one line per tool call, after the secret scan. A search shows each turn that it finds as a snippet. When the snippet does not hold all of the closing text, the assistant's last text in the turn, a second line shows its first 300 characters. Monot keeps no transcript of its own.
 _Avoid_: transcript search, session log, archive
 
 **History cache**:

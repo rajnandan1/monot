@@ -13,6 +13,7 @@ const SCHEMA: i64 = 2;
 pub const READ_CHARS: usize = 8000;
 const NOTE_CHARS: usize = 300;
 const SNIPPET_CHARS: usize = 240;
+const CLOSING_CHARS: usize = 300;
 const PROMPT_CHARS: usize = 120;
 const HEAD_BYTES: u64 = 1 << 20;
 const THREADS: usize = 8;
@@ -245,7 +246,7 @@ impl Cache {
         tx.commit()
     }
 
-    /// A hit's `skip` is where its snippet starts in the turn, so a read can start there.
+    /// A hit's `skip` is where its snippet starts in the turn, so a read can start there. A second line has its own.
     /// `not` is a session left out, the running one.
     pub fn search(&self, query: &str, identity: Option<&str>, session: Option<&str>, not: Option<&str>, k: usize) -> rusqlite::Result<Vec<String>> {
         let terms = index::terms(query);
@@ -271,8 +272,9 @@ impl Cache {
             let found = terms.iter().find_map(|t| low.find(&t.to_lowercase()));
             let skip = found.map_or(0, |at| low[..at].chars().count()).saturating_sub(SNIPPET_CHARS / 4);
             let snippet = index::squash(&r.text.chars().skip(skip).take(SNIPPET_CHARS).collect::<String>());
+            let closing = closing_line(&r.text, skip);
             let skip = if skip > 0 { format!(" skip {skip}") } else { String::new() };
-            out.push(format!("{session}{} {}{skip}: {snippet}", mark(Path::new(&path)), label(&r)));
+            out.push(format!("{session}{} {}{skip}: {snippet}{closing}", mark(Path::new(&path)), label(&r)));
         }
         Ok(out)
     }
@@ -335,6 +337,25 @@ impl Cache {
             .query_map(params![s.path.to_string_lossy(), TURN_BITS], row)?
             .collect()
     }
+}
+
+/// A hit's second line: the start of the assistant's last text of the turn, up to the next tool call. Empty when the
+/// turn has none, or when the snippet from `skip` already holds all of it.
+// ken: the cached turn does not escape its labels, so a pasted line that begins with `[assistant] ` can be taken for it.
+fn closing_line(text: &str, skip: usize) -> String {
+    const LABEL: &str = "\n[assistant] ";
+    let Some(start) = text.rfind(LABEL).map(|at| at + LABEL.len()) else {
+        return String::new();
+    };
+    let rest = &text[start..];
+    let closing = rest[..rest.find("\n[tool] ").unwrap_or(rest.len())].trim_end();
+    let from = text[..start].chars().count();
+    if closing.is_empty() || (skip <= from && from + closing.chars().count() <= skip + SNIPPET_CHARS) {
+        return String::new();
+    }
+    let line = index::squash(closing);
+    let cut = if line.chars().count() > CLOSING_CHARS { "…" } else { "" };
+    format!("\n  closing text, skip {from}: {}{cut}", line.chars().take(CLOSING_CHARS).collect::<String>())
 }
 
 fn drop_file(conn: &Connection, id: i64) -> rusqlite::Result<()> {
@@ -595,6 +616,44 @@ mod tests {
         let skip: usize = hit.split_once(" skip ").unwrap().1.split_once(':').unwrap().0.parse().unwrap();
         let read = cache.read(d, Some(0), None, Some(skip), None).unwrap();
         assert!(read.lines().nth(3).unwrap().starts_with(&format!("{} zebra b", "a".repeat(SNIPPET_CHARS / 4 - 1))), "a hit's skip starts the read at its snippet");
+        fs::remove_dir_all(w.tmp).unwrap();
+    }
+
+    #[test]
+    fn a_hit_shows_the_closing_text_of_its_turn() {
+        let w = world("closing");
+        let token = format!("ghp_{}", "Zq8Xw3Kp9Lm2Nv7Bc4Rt6Yh1Jd5Fg0Sa3Ew8");
+        let tools = |n: usize| (0..n).map(|i| call("Bash", json!({"command": format!("sed -n {i}p total.go # {}", "x".repeat(80))})));
+        let mut lines = vec![ask("2026-01-10T08:00:00Z", "main", "what did the walrus rounding rule say"), say("Looking.")];
+        lines.extend(tools(4));
+        lines.push(say(&format!("Per line:\n\ntotal.go rounds each line half to even. The token is {token}.")));
+        lines.extend(tools(1));
+        lines.push(ask("2026-01-10T08:01:00Z", "main", "run the quokka checks"));
+        lines.extend(tools(4));
+        lines.push(ask("2026-01-10T08:02:00Z", "main", "explain the ibis export"));
+        lines.push(say(&"ibis ".repeat(100)));
+        // A closing text that ends where the snippet of 240 characters ends, and one that is a character longer.
+        let room = SNIPPET_CHARS - "[user] kiwi\n[assistant] ".len();
+        lines.extend([ask("2026-01-10T08:03:00Z", "main", "kiwi"), say(&"k".repeat(room))]);
+        lines.extend([ask("2026-01-10T08:04:00Z", "main", "teal"), say(&"t".repeat(room + 1))]);
+        w.transcript("-w-app", "A", &lines);
+        let (cache, sessions) = w.cache(None);
+        let hit = |query: &str| cache.search(query, None, None, None, 1).unwrap().remove(0);
+
+        let found = hit("walrus");
+        let (first, second) = found.split_once('\n').expect(&found);
+        assert!(first.starts_with("A turn 0 ") && !first.contains("Per line"), "{found}");
+        let (skip, text) = second.strip_prefix("  closing text, skip ").and_then(|l| l.split_once(": ")).expect(&found);
+        assert_eq!(text, "Per line: total.go rounds each line half to even. The token is [REDACTED:github-pat].");
+        let read = cache.read(&sessions[0], Some(0), Some(0), Some(skip.parse().unwrap()), None).unwrap();
+        assert_eq!(read.lines().nth(3), Some("Per line:"), "{read}");
+
+        assert!(!hit("quokka").contains('\n'), "a turn with no assistant text");
+        let found = hit("ibis");
+        let text = found.split_once('\n').expect(&found).1.split_once(": ").unwrap().1;
+        assert_eq!(text, format!("{}…", "ibis ".repeat(60)), "{found}");
+        assert!(!hit("kiwi").contains('\n'), "the snippet holds the whole closing text");
+        assert!(hit("teal").ends_with(&format!(": {}", "t".repeat(room + 1))) && hit("teal").contains('\n'), "{}", hit("teal"));
         fs::remove_dir_all(w.tmp).unwrap();
     }
 
