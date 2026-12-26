@@ -56,9 +56,17 @@ impl Repo {
     /// The checked-out branch, or None on a detached HEAD.
     pub fn branch(&self) -> Option<String> {
         let head = fs::read_to_string(self.gitdir.join("HEAD")).ok()?;
-        head.trim()
-            .strip_prefix("ref: refs/heads/")
-            .map(str::to_string)
+        match head.trim().strip_prefix("ref: refs/heads/")? {
+            // A reftable repo keeps this stub in HEAD on a branch and on a detached HEAD alike: only Git can tell.
+            // Not --short: it can answer `heads/x` when a tag is also named x.
+            ".invalid" => self
+                .git(&["symbolic-ref", "-q", "HEAD"])?
+                .trim_end_matches('\n')
+                .strip_prefix("refs/heads/")
+                .filter(|b| !b.is_empty())
+                .map(str::to_string),
+            name => Some(name.to_string()),
+        }
     }
 
     /// The main checkout, the directory that holds the common `.git`: Claude Code keys its memory on it (ticket 11).
@@ -74,6 +82,14 @@ impl Repo {
                         .is_some_and(|(_, r)| r == format!("refs/heads/{name}"))
                 })
             })
+            // A reftable repo keeps its refs in binary tables: only Git can read them. rev-parse never reads the tip
+            // object, so a partial clone fetches nothing; only its exit 1 means no such branch, and any other failure
+            // keeps the branch, so a lookup error never moves a handoff.
+            || self.common.join("reftable").is_dir()
+                && self
+                    .command(&["rev-parse", "--verify", "-q", &format!("refs/heads/{name}")])
+                    .output()
+                    .map_or(true, |o| o.status.code() != Some(1))
     }
 
     pub fn head(&self, branch: &str) -> Option<String> {
@@ -112,13 +128,22 @@ impl Repo {
     }
 
     fn git(&self, args: &[&str]) -> Option<String> {
-        std::process::Command::new("git")
-            .args(args)
-            .current_dir(&self.folder)
+        self.command(args)
             .output()
             .ok()
             .filter(|o| o.status.success())
             .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+    }
+
+    fn command(&self, args: &[&str]) -> std::process::Command {
+        let mut git = std::process::Command::new("git");
+        git.args(args)
+            .current_dir(&self.folder)
+            // The repo is the one found from cwd, never one that the caller's environment points at.
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_COMMON_DIR")
+            .env_remove("GIT_WORK_TREE");
+        git
     }
 
     /// A task branch whose work is already on local or origin trunk.
@@ -157,7 +182,8 @@ impl Repo {
 }
 
 pub fn is_task(branch: &str) -> bool {
-    !branch.is_empty() && !TRUNK.contains(&branch)
+    // `.invalid` is the reftable stub that older versions saved as a branch; Git allows no branch of that name.
+    !branch.is_empty() && !TRUNK.contains(&branch) && branch != ".invalid"
 }
 
 /// The repo owner (issue 14): the repo identity without its last part, such as `github.com/acme`. A repo with no
@@ -262,6 +288,15 @@ mod tests {
     }
 
     #[test]
+    fn a_reftable_repo_asks_git_whether_a_branch_is_gone() {
+        let tmp = merged_fixture("reftable");
+        fs::create_dir_all(tmp.join(".git/reftable")).unwrap();
+        let repo = Repo::find(tmp.to_str().unwrap()).unwrap();
+        assert!(!repo.has_branch("gone"), "only Git's exit 1 means no such branch");
+        fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
     fn identity_forms() {
         for url in [
             "git@github.com:someone/app.git",
@@ -332,6 +367,11 @@ mod tests {
         assert_eq!(repo.branch().as_deref(), Some("feat/one"));
         assert_eq!(repo.main_checkout().as_deref(), Some(main.as_path()));
         assert!(repo.has_branch("feat/one") && repo.has_branch("old") && !repo.has_branch("gone"));
+        fs::write(main.join(".git/worktrees/wt/HEAD"), "ref: refs/heads/.invalid\n").unwrap();
+        assert_eq!(repo.branch(), None, "a reftable stub is never sent as the branch .invalid");
+        assert!(!is_task(".invalid"), "a stub saved by an older version never renames a handoff");
+        fs::create_dir_all(main.join(".git/reftable")).unwrap();
+        assert!(repo.has_branch("gone"), "in a reftable repo a failed lookup keeps the branch: Git finds no repo here");
 
         fs::write(main.join(".git/config"), "[core]\n").unwrap();
         let local = Repo::find(main.to_str().unwrap()).unwrap();
