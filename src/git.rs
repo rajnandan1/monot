@@ -13,6 +13,8 @@ pub struct Repo {
 }
 
 pub const TRUNK: [&str; 2] = ["main", "master"];
+/// The branch that `.git/HEAD` names in a reftable repo (gitrepository-layout(5)).
+const STUB: &str = ".invalid";
 
 impl Repo {
     pub fn find(cwd: &str) -> Option<Repo> {
@@ -56,9 +58,13 @@ impl Repo {
     /// The checked-out branch, or None on a detached HEAD.
     pub fn branch(&self) -> Option<String> {
         let head = fs::read_to_string(self.gitdir.join("HEAD")).ok()?;
-        head.trim()
-            .strip_prefix("ref: refs/heads/")
-            .map(str::to_string)
+        let name = head.trim().strip_prefix("ref: refs/heads/")?;
+        if name != STUB {
+            return Some(name.to_string());
+        }
+        // A reftable repo keeps HEAD as a stub for old readers: only git knows its branch.
+        let name = self.git(&["symbolic-ref", "--short", "-q", "HEAD"])?;
+        Some(name.trim().to_string()).filter(|n| !n.is_empty() && n != STUB)
     }
 
     /// The main checkout, the directory that holds the common `.git`: Claude Code keys its memory on it (ticket 11).
@@ -267,6 +273,17 @@ mod tests {
         git(&tmp, &["add", "."]);
         git(&tmp, &["commit", "-qm", "base"]);
         tmp
+    }
+
+    #[test]
+    fn a_reftable_head_stub_is_never_the_branch() {
+        let tmp = merged_fixture("reftable");
+        git(&tmp, &["switch", "-q", "-c", "feat/x"]);
+        let repo = Repo::find(tmp.to_str().unwrap()).unwrap();
+        assert_eq!(repo.branch().as_deref(), Some("feat/x"));
+        fs::write(tmp.join(".git/HEAD"), "ref: refs/heads/.invalid\n").unwrap();
+        assert_eq!(repo.branch(), None, "git that cannot read the real HEAD gives no branch");
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]
