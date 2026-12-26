@@ -1291,7 +1291,7 @@ fn condense(turns: &[(Turn, usize)], split: usize, first: usize) -> (String, boo
             }
         }
         out.push(format!("[turn {}]", first + i));
-        out.push(lines(t, true));
+        out.push(lines(t, true).0);
     }
     (out.join("\n"), marked)
 }
@@ -1310,7 +1310,7 @@ fn cut(turns: &[(Turn, usize)], split: usize, max: usize) -> Option<(String, boo
     let mut from = 0;
     while over > 0 && from < split {
         if read(&turns[from].0) {
-            over = over.saturating_sub(format!("[turn {from}]\n").len() + lines(&turns[from].0, true).len() + 1);
+            over = over.saturating_sub(format!("[turn {from}]\n").len() + lines(&turns[from].0, true).0.len() + 1);
         }
         from += 1;
     }
@@ -1335,25 +1335,36 @@ fn read(t: &Turn) -> bool {
 /// One turn's lines of the short form: its prompt, the assistant's text and one line per tool call that is not
 /// Monot's own. A wake-up prompt's own text is left out.
 pub fn short_form(t: &Turn) -> String {
-    lines(t, false)
+    lines(t, false).0
 }
 
-fn lines(t: &Turn, prose: bool) -> String {
+/// The text and the byte range of the last nonblank assistant text, without its label.
+pub(crate) fn lines(t: &Turn, prose: bool) -> (String, Option<std::ops::Range<usize>>) {
     let mut out = match (t.real, prose) {
         (false, _) if turn::is_notification(&t.ask) => vec!["[task notification]".into()],
         (false, _) => vec!["[wake-up]".into()],
         (true, false) => vec![format!("[user] {}", t.ask)],
         (true, true) => ask_lines(t),
     };
+    let mut closing = None;
     for event in &t.events {
         match event {
-            Event::Text(text) => out.push(format!("[assistant] {text}")),
+            Event::Text(text) => {
+                if !text.trim().is_empty() {
+                    closing = Some(out.len());
+                }
+                out.push(format!("[assistant] {text}"));
+            }
             Event::Tool(name, _) if name.starts_with(OWN_TOOL) => {}
             Event::Tool(name, input) => out.push(format!("[tool] {}", tool_line(name, input, prose))),
             Event::Output(..) => {}
         }
     }
-    out.join("\n")
+    let closing = closing.map(|i| {
+        let start = out[..i].iter().map(|line| line.len() + 1).sum::<usize>();
+        start + "[assistant] ".len()..start + out[i].len()
+    });
+    (out.join("\n"), closing)
 }
 
 /// A prompt in the extraction input: the person's own words as `[user]`, what they pasted as `[pasted]`, and a prompt

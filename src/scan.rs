@@ -80,6 +80,11 @@ impl Scanner {
 
     /// The text with every secret replaced by `[REDACTED:<rule-id>]`, and the ids of the rules that hit.
     pub fn redact(&self, text: &str) -> (String, Vec<String>) {
+        self.redact_range(text, None)
+    }
+
+    /// Move the byte range with the text. A boundary inside a secret goes after its replacement.
+    pub fn redact_range(&self, text: &str, mut range: Option<&mut std::ops::Range<usize>>) -> (String, Vec<String>) {
         let low = text.to_lowercase();
         let mut hits = vec![];
         for r in &self.rules {
@@ -141,9 +146,18 @@ impl Scanner {
             if !ids.iter().any(|i| i == id) {
                 ids.push(id.to_string());
             }
+            let before = out.len() + start.saturating_sub(at);
             if start >= at {
                 out += &text[at..start];
                 out += &format!("[REDACTED:{id}]");
+            }
+            if let Some(r) = &mut range {
+                for pos in [&mut r.start, &mut r.end] {
+                    if *pos > before {
+                        let removed = end.saturating_sub(start.max(at));
+                        *pos = out.len() + (*pos - before).saturating_sub(removed);
+                    }
+                }
             }
             at = at.max(end);
         }
