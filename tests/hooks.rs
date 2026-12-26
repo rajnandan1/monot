@@ -2643,6 +2643,53 @@ fn a_memory_the_session_received_reaches_dedupe_when_no_fact_looks_like_it() {
     assert!(fs::read_to_string(repo.join("tuesday-window.md")).unwrap().ends_with("\n\nPayroll runs on any day.\n"));
 }
 
+const COPIES: &str = "Replaced copies, newest first. They hold older text that can be wrong now:";
+
+#[test]
+fn recall_lists_up_to_three_replaced_copies_only_at_the_address() {
+    let w = World::new("recall-copies");
+    w.branch("feat/x");
+    let repo = w.home.join(".monot/repos").join(APP);
+    w.fillers(&repo);
+    let address = format!("{APP}/walrus");
+    let path = repo.join(".").join("walrus.md");
+    let current = "The walrus export writes UTF-8";
+    w.memory(&repo, "walrus", "decision", OLD, current, current);
+    let file = format!("{}\n\n{}", path.display(), read(&repo, "walrus"));
+    let mut m = Mcp::start(&w);
+    let rows = [
+        "1  2026-01-04T00:00:00Z  The walrus export writes format 4",
+        "2  2026-01-03T00:00:00Z  The walrus export writes format 3",
+        "3  2026-01-02T00:00:00Z  The walrus export writes format 2",
+        "4  2026-01-01T00:00:00Z  The walrus export writes format 1",
+    ];
+    let query = json!({"query": format!("{APP}/./walrus")});
+    assert_eq!(m.tool("recall", query.clone()).0, file);
+    for n in 1..=4 {
+        let stem = format!("walrus.2026-01-0{n}T000000Z");
+        let old = format!("The walrus export writes format {n}");
+        w.memory(&repo.join("replaced"), &stem, "decision", OLD, &old, &old);
+        if n == 1 || n == 3 {
+            let (list, code) = w.run(&["restore", &address], "");
+            assert_eq!(code, 0);
+            assert_eq!(list.lines().count(), n);
+            assert_eq!(m.tool("recall", query.clone()).0, format!("{file}\n{COPIES}\n{}", list.trim_end()));
+        }
+    }
+    assert_eq!(w.run(&["restore", &address], ""), (format!("{}\n", rows.join("\n")), 0));
+    let shown = rows[..3].join("\n");
+    assert_eq!(m.tool("recall", query).0, format!("{file}\n{COPIES}\n{shown}\n1 more replaced copy. Run monot restore {address} to list all."));
+    for args in [json!({"query": "walrus export"}), json!({"type": "decision"})] {
+        let text = m.tool("recall", args).0;
+        assert!(text.contains(current) && !text.contains(COPIES) && !text.contains("format 4"), "{text}");
+    }
+    let text = w.hook(&["recall"], "S", json!({"prompt": "walrus export writes UTF-8"}));
+    assert!(text.contains(current) && !text.contains(COPIES) && !text.contains("format 4"), "{text}");
+    assert!(!m.tool("forget", json!({"id": address})).1);
+    assert_eq!(m.tool("recall", json!({"query": address})).0, "No memory matches.");
+    m.close();
+}
+
 #[test]
 fn a_flag_hides_a_memory_until_reconcile_rewrites_it_from_the_note() {
     let w = World::new("flag");
@@ -2715,7 +2762,11 @@ fn a_flag_hides_a_memory_until_reconcile_rewrites_it_from_the_note() {
     assert!(fs::read_to_string(repo.join("walrus-encoding.md")).unwrap().ends_with("\n\nThe walrus export writes UTF-8 files.\n"));
     assert!(injected("S3").0, "the rewrite clears the flag");
     let mut m = Mcp::start(&w);
-    assert_eq!(m.tool("recall", json!({"query": address})).0, stored(&read(&repo, "walrus-encoding")));
+    let (list, code) = w.run(&["restore", &address], "");
+    assert_eq!(code, 0);
+    assert!(list.starts_with("1  ") && list.ends_with("  The walrus export writes UTF-16\n"), "{list}");
+    let current = stored(&read(&repo, "walrus-encoding"));
+    assert_eq!(m.tool("recall", json!({"query": address})).0, format!("{current}\n{COPIES}\n{}", list.trim_end()));
     assert!(m.tool("recall", json!({"query": "walrus export writes UTF-8", "k": 1})).0.contains("/walrus-encoding: "));
     m.close();
 }

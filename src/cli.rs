@@ -45,6 +45,40 @@ fn shown(stamp: &str) -> String {
     }
 }
 
+fn copies(path: &Path) -> (String, Vec<PathBuf>) {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let mut copies = replaced_copies(path, &stem);
+    copies.sort_by(|a, b| stamp(b, &stem).cmp(stamp(a, &stem)));
+    (stem, copies)
+}
+
+fn copy_lines(stem: &str, copies: &[PathBuf]) -> String {
+    copies
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            let description = index::parse(&fs::read_to_string(c).unwrap_or_default()).description;
+            format!("{}  {}  {description}\n", i + 1, shown(stamp(c, stem)))
+        })
+        .collect()
+}
+
+pub(crate) fn replaced_block(path: &Path, address: &str) -> String {
+    let (stem, copies) = copies(path);
+    if copies.is_empty() {
+        return String::new();
+    }
+    let shown = copies.len().min(3);
+    let lines = copy_lines(&stem, &copies[..shown]);
+    let mut block = format!("Replaced copies, newest first. They hold older text that can be wrong now:\n{}", lines.trim_end_matches('\n'));
+    let more = copies.len() - shown;
+    if more > 0 {
+        let noun = if more == 1 { "copy" } else { "copies" };
+        block.push_str(&format!("\n{more} more replaced {noun}. Run monot restore {address} to list all."));
+    }
+    block
+}
+
 /// Lists a fact's replaced copies, or puts the one `to` names back after its current text goes to `replaced/`.
 /// The index reindexes the file on its next sync, since the rewrite changes its mtime.
 pub fn restore(
@@ -69,26 +103,12 @@ pub fn restore(
         }
         Kind::Fact => {}
     }
-    let stem = path
-        .file_stem()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .into_owned();
-    let mut copies = replaced_copies(&path, &stem);
-    copies.sort_by(|a, b| stamp(b, &stem).cmp(stamp(a, &stem)));
+    let (stem, copies) = copies(&path);
     let Some(to) = to else {
         if copies.is_empty() {
             return Ok(format!("{address} has no replaced copies.\n"));
         }
-        return Ok(copies
-            .iter()
-            .enumerate()
-            .map(|(i, c)| {
-                let description =
-                    index::parse(&fs::read_to_string(c).unwrap_or_default()).description;
-                format!("{}  {}  {description}\n", i + 1, shown(stamp(c, &stem)))
-            })
-            .collect());
+        return Ok(copy_lines(&stem, &copies));
     };
     let chosen = to
         .parse::<usize>()

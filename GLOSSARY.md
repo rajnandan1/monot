@@ -283,7 +283,7 @@ The part of dedupe that rewrites each other memory of the repo that a new fact m
 _Avoid_: strike (that is a failed extraction run), update, sync
 
 **Replaced copy**:
-The old text of a fact that dedupe or a restore rewrote, kept beside it as `replaced/<stem>.<UTC second>.md`. `monot restore <address>` lists a fact's replaced copies and puts one back; the text it overwrites becomes a replaced copy too. Forget deletes them with the fact.
+The old text of a fact that dedupe or a restore rewrote, kept beside it as `replaced/<stem>.<UTC second>.md`. A `recall` of the address shows the descriptions of up to 3 replaced copies after the current text, newest first. `monot restore <address>` lists a fact's replaced copies and puts one back; the text it overwrites becomes a replaced copy too. Forget deletes them with the fact.
 _Avoid_: backup, version, history
 
 **Flag**:

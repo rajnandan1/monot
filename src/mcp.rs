@@ -174,7 +174,18 @@ impl Server {
             let status = github::Checks::open(&self.home, self.repo().as_ref()).status(address, &index::reference_text(&text), changed, usize::MAX);
             let status = if status.is_empty() { status } else { status + "\n\n" };
             self.log("recall", json!({"address": address}));
-            return Ok(format!("{warning}{status}{}\n\n{text}", path.display()));
+            let mut reply = format!("{warning}{status}{}\n\n{text}", path.display());
+            if matches!(kind, Kind::Fact) && let Some((file, _)) = file_of(address, &self.home, &self.user_home) {
+                let block = crate::cli::replaced_block(&file, address);
+                if !block.is_empty() {
+                    if !reply.ends_with('\n') {
+                        reply.push('\n');
+                    }
+                    reply.push('\n');
+                    reply.push_str(&block);
+                }
+            }
+            return Ok(reply);
         }
         let (kind, from, to) = (given(&p.kind), given(&p.from), given(&p.to));
         if kind.is_some() || from.is_some() || to.is_some() {
