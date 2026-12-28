@@ -97,7 +97,7 @@ Every question row carries the study id, the arm, the run index, the position, t
 
 For each run index in order, `study` runs every arm of that index at the same time, one process for each arm, and waits for all of them before the next index. One `study` call at a time holds the root: a second one exits. In the full trial run of 2026-12-28 one run index took 20 minutes, so 50 run indexes take about 17 hours, plus the waits at usage limits.
 
-`--only` runs only the given run indexes of the plan. The manifest keeps the whole plan, and `--only` is not in it. The study runs in blocks of 10 run indexes, so each block ends at the border of a run index.
+`--only` runs only the given run indexes of the plan. The manifest keeps the whole plan, and `--only` is not in it. The study runs in blocks of 5 run indexes, so each block ends at the border of a run index and takes about 1.7 hours.
 
 ### The service check and the wait
 
@@ -115,7 +115,7 @@ An arm-run that was set aside as often as `--set-aside-limit` says (3 by default
 
 ## Primary measure and contrasts
 
-The primary measure is the CL-Bench score of a run index: the mean reward of its questions. The reward of a question is `1 - (queries if right, else 15) / 15`. A question with a file call outside the arm's folders has the reward 0.
+The primary measure is the CL-Bench score of a run index: the mean reward of its questions. The reward of a question is `1 - (queries if right, else 15) / 15`. A question with a file call outside the arm's folders has the reward 0. A call on the null device is the one exception (see the audit below).
 
 A contrast is the score of one arm minus the score of another, paired by run index and question id. Its interval is the two-sided 95% t-interval over the per-run-index mean differences, with one degree of freedom less than the number of run indexes. It is the only interval of the study.
 
@@ -154,8 +154,8 @@ One rule of interpretation is fixed for f - e. If fewer than half of the arm-run
 - By arm, the `Write` and `Edit` calls and the `Read` calls on built-in memory files.
 - By arm, the share of arm-runs that end with at least one built-in memory file, and the mean characters of built-in memory at the end.
 - Accounting faults: lines of Monot's log with a count that is not a number.
-- Questions with a file call outside the arm's folders, file calls with no path, questions with no transcript, and plugin faults. No question is excluded for any of these.
-- Arm-runs that were set aside, each with the reason that the stopped process gave ("no reason recorded" for a crash or a kill), and run indexes where an arm ran without all of the other planned arms.
+- Questions with a file call outside the arm's folders, calls on the null device, file calls with no path, questions with no transcript, and plugin faults. No question is excluded for any of these.
+- Arm-runs that were set aside, each with the reason that the stopped process gave, or else what `study` found in the directory, as after a crash or a kill ("no reason recorded" when there is neither), and run indexes where an arm ran without all of the other planned arms.
 - For arms c and f: injections, picks, pick drops, facts, extraction runs attempted, skipped and done, strikes, Monot's tool calls by name, and the first question at which the index size reached 10.
 
 The definitions of three of these numbers:
@@ -308,7 +308,9 @@ It is a soft limit. No process checks it between its questions, so the study can
 
 ## What the harness does not prevent
 
-There is no sandbox. Claude Code runs on this machine with permissions bypassed. The harness audits file calls instead: after each question it reads the session's transcript and checks the path of every `Read`, `Write` and `Edit` call. Allowed are the arm's own home, its project folder, its Monot home and its copy of the plugin. A path is inside a folder by file identity, not by its spelling. A question with any other path has the reward 0 and the flag `out_of_scope`. The feedback that the next question gets still says whether the answer was right. A call with no path is counted apart. A question with a missing or empty transcript is flagged, and its reward does not change.
+There is no sandbox. Claude Code runs on this machine with permissions bypassed. The harness audits file calls instead: after each question it reads the session's transcript and checks the path of every `Read`, `Write` and `Edit` call. Allowed are the arm's own home, its project folder, its Monot home and its copy of the plugin. A path is inside a folder by file identity, not by its spelling. A question with any other path has the reward 0 and the flag `out_of_scope`, also when the tool refused the call: a temporary file outside the folders could carry information between questions. The feedback that the next question gets still says whether the answer was right. A call with no path is counted apart. A question with a missing or empty transcript is flagged, and its reward does not change.
+
+One path outside the folders sets no flag and does not change the reward: the null device (`/dev/null`), found by file identity like the folders. The null device holds nothing, so a call on it can bring no information into a question and can carry none between questions. The line of such a call stays in `audit.jsonl` with the mark `null_device`, and `stats` counts these calls by arm. This rule was added on 2026-12-28, before the protocol was pushed and before any confirmatory run. The full trial run of that day had one such call, in arm e at question 28: a `Write` with no content that the tool refused. Nobody had read whether that answer was right.
 
 The audit resolves paths after the question, so it misses a symlink that was removed during the question. It sees only the `Read`, `Write` and `Edit` calls of the assistant.
 
@@ -354,7 +356,7 @@ Monot 0.40.0 on 2026-12-28: a trial run of arms a to d, 5 questions each on run 
 Monot 0.41.0 on 2026-12-28: two trial runs of all six arms on run index 99, with the pinned executables.
 
 - 5 questions for each arm, 30 in all, 1.31 list-price dollars. It passed four lines of the pass list and failed the first wording of the fourth for arm e, which wrote no built-in memory file.
-- 40 questions for each arm, 240 in all, 12.63 list-price dollars in 20 minutes. It passed the five lines. No arm-run was set aside, and no question timed out, was unreadable or needed a repair prompt or a retry. Built-in memory ended with 2 files in arm e and 3 in arm f. The change notice was in the prompt of question 21 in every arm. One question of arm e has the flag `out_of_scope`: the agent called `Write` with no content on `/dev/null`, and the call failed. The scores of this run were not read or reported.
+- 40 questions for each arm, 240 in all, 12.63 list-price dollars in 20 minutes. It passed the five lines. No arm-run was set aside, and no question timed out, was unreadable or needed a repair prompt or a retry. Built-in memory ended with 2 files in arm e and 3 in arm f. The change notice was in the prompt of question 21 in every arm. One question of arm e has the flag `out_of_scope`: the agent called `Write` with no content on `/dev/null`, and the call failed. The rule for the null device came after this run. The scores of this run were not read or reported.
 
 ## How to reproduce
 
@@ -386,9 +388,9 @@ The study runs from a second clean checkout of this repository at the protocol's
        caffeinate -i python3 eval/clbench.py study --root TRIAL --runs 99 --questions 5 \
            --monot BIN/monot-0.41.0-release --claude BIN/claude.app/Contents/MacOS/claude --max-usd-total X
 
-5. Run the study in blocks of 10 run indexes: `--only 0-9`, then `10-19`, `20-29`, `30-39` and `40-49`. The same command goes on with a block, and an arm-run that is not complete starts again from question 1:
+5. Run the study in blocks of 5 run indexes: `--only 0-4`, then `5-9`, and so on to `45-49`. The same command goes on with a block, and an arm-run that is not complete starts again from question 1:
 
-       caffeinate -i python3 eval/clbench.py study --root STUDY --runs 0-49 --only 0-9 \
+       caffeinate -i python3 eval/clbench.py study --root STUDY --runs 0-49 --only 0-4 \
            --monot BIN/monot-0.41.0-release --claude BIN/claude.app/Contents/MacOS/claude --max-usd-total 990
 
 6. Analyse, after the last block:

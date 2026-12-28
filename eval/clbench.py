@@ -21,7 +21,7 @@ Nothing from the benchmark is committed: the prompts and the questions are read 
   python3 clbench.py check-port                    free: order, scoring and SQL output against CL-Bench's published run
   python3 clbench.py run --arm c --questions 10    one arm of one run; --max-usd stops it past that spend
   python3 clbench.py report RUN_DIR...             the table per arm
-  python3 clbench.py study --root DIR --runs 0-49 --only 0-9 --monot PATH --claude PATH --max-usd-total X
+  python3 clbench.py study --root DIR --runs 0-49 --only 0-4 --monot PATH --claude PATH --max-usd-total X
                                                    every arm of each run index at once; waits while the service
                                                    does not answer; a second call goes on
   python3 clbench.py stats DIR [--incomplete]      the paired contrasts of the finished study; --export FILE writes
@@ -1272,16 +1272,16 @@ def times_set_aside(out):
     return len(glob.glob(glob.escape(out) + ".failed-*"))
 
 
-def set_aside(out):
-    """Keeps a cut off arm-run whole as <name>.failed-<n> and removes its project folder."""
+def set_aside(out, why):
+    """Keeps a cut off arm-run whole as <name>.failed-<n> and removes its project folder. `why` is what the caller
+    found: it is the reason when no stopped process wrote one."""
     attempt = times_set_aside(out) + 1
     n = 1
     while os.path.exists("%s.failed-%d" % (out, n)):
         n += 1
     clean(os.path.dirname(project_folder(out, attempt)))
     if not os.path.exists(os.path.join(out, STOPPED)):
-        with open(os.path.join(out, STOPPED), "w") as fh:
-            fh.write("no reason recorded\n")  # a crash or a kill
+        note_stop(out, why, os.path.dirname(out))  # a crash or a kill: the process wrote none
     os.rename(out, "%s.failed-%d" % (out, n))
 
 
@@ -1297,7 +1297,7 @@ def clear(out, k, arm, count, study_id, digest):
     if not interrupted(out) and row_count(out) >= count:
         print("data fault in run%d-%s: %s. The study stops." % (k, arm, why), flush=True)
         sys.exit(1)
-    set_aside(out)
+    set_aside(out, why)
     print("set aside run %d arm %s: %s" % (k, arm, why), flush=True)
     return False
 
@@ -1369,11 +1369,14 @@ def observed(arm, h):
                 path = arm.home + path[1:]
             full = os.path.realpath(os.path.join(arm.folder, path))
             allow = inside(full, allowed)
-            outside += not allow
+            # The null device holds nothing: a call on it brings no information into a question or between questions.
+            null = os.path.exists(full) and os.path.samefile(full, os.devnull)
+            outside += not (allow or null)
             if MEMORY_PATH.search(full) and inside(full, [arm.home]):
                 writes += name in ("Write", "Edit")
                 reads += name == "Read"
-            fh.write(json.dumps(dict(session=h["session"], tool=name, path=path, inside=allow)) + "\n")
+            fh.write(json.dumps(dict(session=h["session"], tool=name, path=path, inside=allow,
+                                     **({"null_device": True} if null else {}))) + "\n")
     memory = [folder_size(d) for d in
               glob.glob(os.path.join(glob.escape(arm.home), ".claude", "projects", "*", "memory"))]
     out = dict(memory_files=sum(f for f, _ in memory), memory_chars=sum(c for _, c in memory),
@@ -1986,6 +1989,7 @@ def stats(root, incomplete=False):
         count = lambda key: sum(bool(h.get(key)) for h in rows)
         priced = [monot_cost(monot_log(d)) for d in dirs]
         total = lambda key: sum(h.get(key) or 0 for h in rows)
+        audits = [os.path.join(d, "audit.jsonl") for d in dirs]
         arms[arm] = dict(runs=complete, questions=len(rows), accuracy=metrics(rows)["accuracy"],
                          mean_queries=metrics(rows)["avg_queries"],
                          mean_attempts=total("query_tool_calls") / len(rows),
@@ -1995,6 +1999,8 @@ def stats(root, incomplete=False):
                          models=sorted({name for h in rows for name in h.get("models", [])}),
                          other_model=sum(bool(h.get("models")) and m["model"] not in h["models"] for h in rows),
                          timed_out=count("timed_out"), unparsed=count("unparsed"), out_of_scope=count("out_of_scope"),
+                         null_device_calls=sum(bool(e.get("null_device")) for p in audits if os.path.exists(p)
+                                               for e in read(p)),
                          unknown_paths=total("unknown_paths"), no_transcript=count("no_transcript"),
                          plugin_faults=count("plugin_fault"), memory_writes=total("memory_writes"),
                          memory_reads=total("memory_reads"), memory_files=kept("memory_files"),
@@ -2077,10 +2083,11 @@ def markdown(s):
           a["memory_writes"], a["memory_reads"], "%.2f" % a["memory_run_share"], "%.0f" % a["memory_chars_mean"]]
          for arm, a in s["arms"].items()])
     out += ["", "## Faults by arm", ""] + table_of(
-        ["Arm", "Timed out", "Unparsed", "Out of scope", "File calls with no path", "No transcript", "Plugin faults",
-         "Accounting faults", "Models of the replies", "Rows without the study's model",
+        ["Arm", "Timed out", "Unparsed", "Out of scope", "Calls on the null device", "File calls with no path",
+         "No transcript", "Plugin faults", "Accounting faults", "Models of the replies", "Rows without the study's model",
          "Run indexes that ran without all peers"],
-        [[arm, a["timed_out"], a["unparsed"], a["out_of_scope"], a["unknown_paths"], a["no_transcript"],
+        [[arm, a["timed_out"], a["unparsed"], a["out_of_scope"], a["null_device_calls"], a["unknown_paths"],
+          a["no_transcript"],
           a["plugin_faults"], a["accounting_faults"], " ".join(a["models"]), a["other_model"],
           listed(a["ran_without_peers"])]
          for arm, a in s["arms"].items()])

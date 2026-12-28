@@ -485,6 +485,8 @@ uses = [("Write", dict(file_path=os.path.join(memory, "note.md"))), ("Write", di
         ("Read", dict(file_path="~/.claude/settings.json")), ("mcp__plugin_monot_monot__history", dict())]
 if "%%s%%d" %% (arm, num) in control("outside"):
     uses.append(("Read", dict(file_path=os.path.join(here, "asked.jsonl"))))
+if "%%s%%d" %% (arm, num) in control("null"):
+    uses += [("Write", dict(file_path=os.devnull)), ("Read", dict(file_path="/dev/../dev/null"))]
 def once(name):  # a control file for one question: its text, and the file goes
     given = control("%%s-%%s%%d" %% (name, arm, num))
     if given:
@@ -993,9 +995,20 @@ class Study(unittest.TestCase):
         first, second = s["set_aside_reasons"]["b"]
         self.assertEqual((first["run"], first["directory"]), (0, "run0-b.failed-1"))
         self.assertIn("claude failed 4 times", first["reason"])
-        self.assertEqual(second["reason"], "no reason recorded")
+        self.assertEqual(second["reason"], "3 of 4 rows")  # the parent's finding: the process wrote none
         self.assertIn("| b | 0 | claude failed 4 times", clbench.markdown(s))
         self.assertNotIn(self.dir, json.dumps(s))
+
+    def test_a_set_aside_that_the_parent_finds_keeps_its_finding_as_the_reason(self):
+        self.study(arms="b")
+        found = "made up: %s/x for a@made-up.example.org" % self.root
+        with mock.patch.object(clbench, "not_done", lambda *a: found):
+            with mock.patch.object(clbench, "interrupted", lambda out: found):
+                with contextlib.redirect_stdout(io.StringIO()) as printed:
+                    clbench.clear(self.path("run0-b"), 0, "b", 4, "id", "digest")
+        self.assertIn("set aside run 0 arm b: " + found, printed.getvalue())
+        with open(self.path("run0-b.failed-1", clbench.STOPPED)) as fh:
+            self.assertEqual(fh.read(), "made up: ROOT/x for <email>\n")
 
     def test_a_reason_holds_no_home_path_root_or_address(self):
         os.makedirs(self.root)
@@ -1062,6 +1075,17 @@ class Study(unittest.TestCase):
         s = clbench.stats(self.root)
         self.assertEqual((s["arms"]["c"]["out_of_scope"], s["arms"]["c"]["accuracy"]), (1, 1.0))
         self.assertAlmostEqual(s["contrasts"]["c-b"]["difference"], (0 - 14 / 15) / 4)
+
+    def test_a_call_on_the_null_device_is_marked_and_costs_nothing(self):
+        self.control("null", "b2")
+        self.study(arms="b")
+        self.assertEqual([(h["out_of_scope"], h["reward"] > 0) for h in self.rows("run0-b")], [(False, True)] * 4)
+        audit = clbench.read(self.path("run0-b", "audit.jsonl"))
+        self.assertEqual([(x["tool"], x["inside"]) for x in audit if x.get("null_device")],
+                         [("Write", False), ("Read", False)])
+        s = clbench.stats(self.root)
+        self.assertEqual((s["arms"]["b"]["null_device_calls"], s["arms"]["b"]["out_of_scope"]), (2, 0))
+        self.assertIn("| Calls on the null device |", clbench.markdown(s))
 
     def test_a_repair_turn_is_not_paid_twice(self):
         self.control("repair", "b1")
