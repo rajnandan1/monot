@@ -60,7 +60,7 @@ Arm d is a history reference, not an upper bound on what memory can give. It dif
 - The block has a first line and a last line that mark it as history. `icl` has none.
 - A repair turn and an unreadable reply are not in the history.
 - Arm d also has Claude Code's built-in memory and system prompt, so that d differs from b only by the history. `icl` has no memory besides its context and an empty system prompt.
-- `icl` drops its oldest message when the context passes the model's input limit, as LiteLLM reports it, minus 1,024 tokens and a 500 token reserve. Its published `claude-sonnet-4.6` runs end at 51,000 to 65,000 tokens and never truncate. This study does not truncate. An estimate that rebuilds those published runs in arm d's format gives 110,000 to 145,000 characters of history at question 40. The API documents a context window of 1M tokens for the study's model.
+- `icl` drops its oldest message when the context passes the model's input limit, as LiteLLM reports it, minus 1,024 tokens and a 500 token reserve. Its published `claude-sonnet-4.6` runs end at 51,000 to 65,000 tokens and never truncate. This study does not truncate. An estimate that rebuilds those published runs in arm d's format gives 110,000 to 145,000 characters of history at question 40. In the full trial run of 2026-12-28 the whole prompt of arm d held 94,846 characters at question 40, and no call failed for its size. The API documents a context window of 1M tokens for the study's model.
 
 ### Answers that are not a plain answer
 
@@ -95,7 +95,7 @@ Every question row carries the study id, the arm, the run index, the position, t
 
 ### Schedule
 
-For each run index in order, `study` runs every arm of that index at the same time, one process for each arm, and waits for all of them before the next index. One `study` call at a time holds the root: a second one exits.
+For each run index in order, `study` runs every arm of that index at the same time, one process for each arm, and waits for all of them before the next index. One `study` call at a time holds the root: a second one exits. In the full trial run of 2026-12-28 one run index took 20 minutes, so 50 run indexes take about 17 hours, plus the waits at usage limits.
 
 `--only` runs only the given run indexes of the plan. The manifest keeps the whole plan, and `--only` is not in it. The study runs in blocks of 10 run indexes, so each block ends at the border of a run index.
 
@@ -164,7 +164,7 @@ The definitions of three of these numbers:
 - **Facts** are the memory files in the Monot home after the run, by type. A file that was replaced is not counted, so this is not every fact that extraction ever wrote.
 - The **index size** of a question is the largest one that a recall of its session logged.
 
-Monot's gate needs an index size of 10. In a trial run the index held 3 memories after 5 questions, so from a new Monot home this benchmark tests mostly extraction and picks.
+Monot's gate needs an index size of 10, and then a candidate with a score of at least 1.50. In the full trial run of 2026-12-28 the index size reached 10 at question 32 in arm c and at question 10 in arm f, and ended at 11 and 27. The gate injected nothing in arm c, where the best score was 1.04, and once in arm f. So from a new Monot home this benchmark tests mostly extraction and picks, and hardly the gate.
 
 ## Sample size
 
@@ -302,9 +302,9 @@ One process writes a run directory at a time: a lock file in the root's `locks` 
 
 ### Spend limit
 
-The study runs with `--max-usd-total 990`, in list-price dollars. It is 1.5 times the estimate of about 660. `study` sums every `claude` call of every run directory under the root, set-aside ones included, the service checks and Monot's logged calls, and stops with exit code 3 when the sum reaches the limit. It checks before a run index starts and once after the last one.
+The study runs with `--max-usd-total 990`, in list-price dollars. One run index of 40 questions cost 12.63 in the full trial run of 2026-12-28, so 50 run indexes are about 630, and the limit is about 1.6 times that. `study` sums every `claude` call of every run directory under the root, set-aside ones included, the service checks and Monot's logged calls, and stops with exit code 3 when the sum reaches the limit. It checks before a run index starts and once after the last one.
 
-It is a soft limit. No process checks it between its questions, so the study can pass it by one run index (about 13 list-price dollars), and a spend stop never cuts an arm-run. A call that times out or dies reports no cost, and a failed Monot extraction can log no tokens, so the sum misses them. A token count in Monot's log that is not a number makes Monot's cost of that arm unknown: `stats` shows none, counts the line as an accounting fault, and the sum for the limit leaves it out. The row stays. The limit is not in the manifest. `study.log` in the root holds every `study` call with its limit and commit.
+It is a soft limit. No process checks it between its questions, so the study can pass it by one run index (about 13 list-price dollars, as measured), and a spend stop never cuts an arm-run. A call that times out or dies reports no cost, and a failed Monot extraction can log no tokens, so the sum misses them. A token count in Monot's log that is not a number makes Monot's cost of that arm unknown: `stats` shows none, counts the line as an accounting fault, and the sum for the limit leaves it out. The row stays. The limit is not in the manifest. `study.log` in the root holds every `study` call with its limit and commit.
 
 ## What the harness does not prevent
 
@@ -350,6 +350,11 @@ These runs are exploratory. None of their rows counts.
 Monot 0.17.0 on 2026-12-03, with `--plugin` and `--pick-at-prompt`: 2 run indexes of 40 questions gave a score of c minus b of +0.018 and +0.008 (pull requests #86 and #87). The project set +0.03 as the smallest difference of interest. Arm c did not beat arm b. The raw files of the 0.17.0 runs no longer exist.
 
 Monot 0.40.0 on 2026-12-28: a trial run of arms a to d, 5 questions each on run index 99, 20 questions in all. Built-in memory stayed empty in all four arms. In arm d the queries fell from 4 on question 1 to 1 on question 3.
+
+Monot 0.41.0 on 2026-12-28: two trial runs of all six arms on run index 99, with the pinned executables.
+
+- 5 questions for each arm, 30 in all, 1.31 list-price dollars. It passed four lines of the pass list and failed the first wording of the fourth for arm e, which wrote no built-in memory file.
+- 40 questions for each arm, 240 in all, 12.63 list-price dollars in 20 minutes. It passed the five lines. No arm-run was set aside, and no question timed out, was unreadable or needed a repair prompt or a retry. Built-in memory ended with 2 files in arm e and 3 in arm f. The change notice was in the prompt of question 21 in every arm. One question of arm e has the flag `out_of_scope`: the agent called `Write` with no content on `/dev/null`, and the call failed. The scores of this run were not read or reported.
 
 ## How to reproduce
 
