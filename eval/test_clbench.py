@@ -434,8 +434,10 @@ if prompt == "Reply with OK":
         fh.write(json.dumps(dict(argv=args, home=os.environ["HOME"], update=os.environ.get("MONOT_UPDATE"),
                                  updater=os.environ.get("DISABLE_AUTOUPDATER"), up=not down)) + "\n")
     price = float((control("price") or ["0"])[0])
-    print(json.dumps(dict(is_error=bool(down), result="made-up limit" if down else "OK", total_cost_usd=price)))
-    sys.exit(1 if down else 0)
+    soft = down and control("soft")  # a normal result that only holds a message about a limit
+    print(json.dumps(dict(is_error=bool(down and not soft), result="made-up limit" if down else " Ok\n",
+                          total_cost_usd=price)))
+    sys.exit(1 if down and not soft else 0)
 server = json.loads(args[args.index("--mcp-config") + 1])["mcpServers"]["sql"]["env"]
 count = server["CLBENCH_COUNT"]
 out = os.path.dirname(os.path.dirname(count))
@@ -489,7 +491,18 @@ if arm in "cf":
     os.makedirs(os.path.join(mhome, "extract"), exist_ok=True)
     with open(os.path.join(mhome, "extract", sid + ".json"), "w") as fh:
         json.dump(dict(ended=True, cursor=10 ** 9, failed=False, strikes=0), fh)
-if arm in "cf" and not control("nolog"):
+def once(name):  # a control file for one question: its text, and the file goes
+    given = control("%%s-%%s%%d" %% (name, arm, num))
+    if given:
+        os.remove(os.path.join(here, "%%s-%%s%%d" %% (name, arm, num)))
+    return given
+def fail_checks(given):
+    with open(os.path.join(here, "down"), "w") as fh:
+        fh.write(given[0])
+faulty = once("faulty")  # no line in Monot's log for this question
+if faulty:
+    fail_checks(faulty)
+if arm in "cf" and not control("nolog") and not faulty:
     os.makedirs(os.path.join(mhome, "log"), exist_ok=True)
     with open(os.path.join(mhome, "log", "monot.jsonl"), "a") as fh:
         fh.write(json.dumps(dict(event="recall", session=sid, index_size=4 * num)) + "\n")
@@ -498,7 +511,13 @@ resumed = "--resume" in args
 cost = 0.02 if resumed else 0.01  # a resumed call reports the session's whole spend
 text = "no json" if not resumed and "%%s%%d" %% (arm, num) in control("repair") else \
     '{"action": "ANSWER", "content": "7"}'
-print(json.dumps(dict(result=text, total_cost_usd=cost, modelUsage={"made-up-model": {}})))
+garble = control("garble-%%s%%d" %% (arm, num))  # neither the reply nor the repair holds an answer
+if garble:
+    text = "no json"
+    if resumed:
+        fail_checks(once("garble"))
+model = "made-up-other-model" if once("fallback") else args[args.index("--model") + 1]
+print(json.dumps(dict(result=text, total_cost_usd=cost, modelUsage={model: {}})))
 """
 
 
@@ -637,7 +656,7 @@ class Study(unittest.TestCase):
             self.assertEqual({h["manifest"] for h in rows}, {digest})
             self.assertEqual({(h["memory_files"], h["memory_chars"], h["project_files"], h["out_of_scope"],
                                h["no_transcript"]) for h in rows}, {(1, 4, 1, False, False)})
-            self.assertEqual({tuple(h["models"]) for h in rows}, {("made-up-model",)})
+            self.assertEqual({(tuple(h["models"]), tuple(h["other_models"])) for h in rows}, {((clbench.MODEL,), ())})
             self.assertEqual("monot_mcp" in rows[0], arm in "cf")
         self.assertEqual(self.rows("run0-c")[0]["monot_mcp"], dict(history=1))
         self.assertEqual([h["index_size"] for h in self.rows("run0-f")], [4, 8, 12, 16])
@@ -735,7 +754,7 @@ class Study(unittest.TestCase):
     def test_an_arm_run_set_aside_three_times_is_not_started_again(self):
         self.control("fail", "b2")
         out = self.study(arms="ab", code=1)
-        self.assertIn("not started again, set aside 3 times: run0-b", out)
+        self.assertIn("not started again, set aside 3 times or more: run0-b", out)
         self.assertEqual(len(glob.glob(self.path("run0-b.failed-*"))), 3)
         self.assertEqual(len(self.rows("run0-a")), 4, "the other arms of the run index finish")
         self.assertIn("not started again", self.study(arms="ab", code=1))
@@ -755,7 +774,72 @@ class Study(unittest.TestCase):
         argv = checks[0]["argv"]
         self.assertEqual([argv[argv.index(x) + 1] for x in ("--model", "--effort", "--tools")],
                          [clbench.MODEL, clbench.EFFORT, ""])
+        self.assertEqual([(c["ok"], c["reply"]) for c in clbench.read(self.path("service.jsonl"))],
+                         [(False, "made-up limit"), (False, "made-up limit"), (True, " Ok\n")])
+
+    def test_a_normal_reply_with_a_limit_message_fails_the_service_check(self):
+        self.control("down", "2")
+        self.control("soft", "1")
+        self.assertIn("the service does not answer", self.study(arms="b"))
         self.assertEqual([c["ok"] for c in clbench.read(self.path("service.jsonl"))], [False, False, True])
+        for said, ok in (("OK", True), ("ok\n", True), ("OK.", False), ("Not OK", False), ("", False)):
+            reply = mock.Mock(stdout=json.dumps(dict(result=said)), stderr="", returncode=0)
+            with mock.patch.object(clbench.subprocess, "run", return_value=reply):
+                self.assertEqual(clbench.service_ok(self.root, self.claude), ok, said)
+
+    def test_an_unreadable_reply_during_an_outage_writes_no_row(self):
+        self.control("garble-b2", "1")
+        out = self.study(arms="b")
+        self.assertIn("q2 got no answer and the service does not answer", out)
+        self.assertIn("run 0: arm b exit 5", out)
+        self.assertEqual(len(self.rows("run0-b.failed-1")), 1)
+        self.assertEqual([h["unparsed"] for h in self.rows("run0-b")], [False] * 4)
+
+    def test_an_unreadable_reply_while_the_service_answers_stays_a_row(self):
+        self.control("garble-b2", "0")
+        self.study(arms="b")
+        self.assertEqual([h["unparsed"] for h in self.rows("run0-b")], [False, True, False, False])
+        self.assertFalse(glob.glob(self.path("*.failed-*")))
+
+    def test_a_reply_of_another_model_writes_no_row(self):
+        self.control("fallback-b2", "1")
+        out = self.study(arms="b")
+        self.assertIn("q2: a reply names made-up-other-model, not %s" % clbench.MODEL, out)
+        self.assertIn("run 0: arm b exit 5", out)
+        self.assertEqual((len(self.rows("run0-b.failed-1")), len(self.rows("run0-b"))), (1, 4))
+
+    def test_a_plugin_fault_during_an_outage_writes_no_row(self):
+        self.control("faulty-c2", "1")
+        out = self.study(arms="c")
+        self.assertIn("q2 had a plugin fault and the service does not answer", out)
+        self.assertEqual(len(self.rows("run0-c.failed-1")), 1)
+        self.assertEqual([h["plugin_fault"] for h in self.rows("run0-c")], [None] * 4)
+
+    def test_a_plugin_fault_while_the_service_answers_keeps_the_row(self):
+        self.control("faulty-c2", "0")
+        self.study(arms="c")
+        self.assertEqual([h["plugin_fault"] for h in self.rows("run0-c")], [None, "no recall line", None, None])
+
+    def test_the_study_pauses_before_a_second_try(self):
+        self.control("flaky-b2", "4")
+        with mock.patch.object(clbench, "SERVICE_WAIT", 600), mock.patch.object(clbench.time, "sleep") as nap:
+            out = self.study(arms="b")
+        self.assertIn("run 0 again in 600 s", out)
+        self.assertEqual([c.args[0] for c in nap.call_args_list].count(600), 1)
+        self.assertEqual(len(self.rows("run0-b")), 4)
+
+    def test_only_a_higher_set_aside_limit_starts_a_worn_arm_run_again(self):
+        self.control("fail", "b2")
+        more = lambda n: ("--set-aside-limit", str(n))
+        for n in (1, 2):
+            self.assertIn("set aside %d times or more: run0-b" % n, self.study(*more(n), arms="b", code=1))
+            self.assertEqual(len(glob.glob(self.path("run0-b.failed-*"))), n)
+        self.control("fail")
+        self.study(*more(3), arms="b")
+        self.assertEqual((len(self.rows("run0-b")), len(glob.glob(self.path("run0-b.failed-*")))), (4, 2))
+        self.assertEqual([e["arguments"]["set_aside_limit"] for e in clbench.read(self.path("study.log"))], [1, 2, 3])
+        with self.assertRaisesRegex(SystemExit, "--set-aside-limit is 1 or more"):
+            self.study(*more(0), arms="b")
 
     def test_a_service_that_stays_away_ends_the_study_with_code_4(self):
         self.control("down", "1000")

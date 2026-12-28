@@ -66,7 +66,7 @@ Arm d is a history reference, not an upper bound on what memory can give. It dif
 
 The rules are the same in every arm:
 
-- A reply with no answer object gets one repair prompt. When the repair gives none either, the reply is unreadable: the question is wrong, and the next prompt gets CL-Bench's time-out feedback text.
+- A reply with no answer object gets one repair prompt. When the repair gives none either, the reply is unreadable: the question is wrong, and the next prompt gets CL-Bench's time-out feedback text. In the study, the arm's process then makes the service check (below), because an outage can look like this.
 - An answer with empty content is an answer. The question is wrong, the next prompt gets the feedback for a wrong answer, and the history of arm d holds no answer line for it.
 - A `claude` call that succeeds with an empty reply is tried once more.
 
@@ -103,11 +103,15 @@ For each run index in order, `study` runs every arm of that index at the same ti
 
 The study uses a subscription plan. When the plan reaches a usage limit, the study waits until the service answers again.
 
-Before the arms of a run index start, `study` makes one minimal call with the pinned `claude`: the prompt "Reply with OK", the study's model and effort, no tools and a scratch home. While this check fails, `study` waits 600 s and checks again, for at most 12 hours, and then exits with code 4. The same command resumes the study. Each check is a line of `service.jsonl` in the study root, and its spend counts.
+Before the arms of a run index start, `study` makes one minimal call with the pinned `claude`: the prompt "Reply with OK", the study's model and effort, no tools and a scratch home. The check passes only when the call exits 0, is not an error, and its reply is "OK" after trimming, in any letter case. So a normal reply that holds a message about a limit fails it. While this check fails, `study` waits 600 s and checks again, for at most 12 hours, and then exits with code 4. The same command resumes the study. Each check is a line of `service.jsonl` in the study root, and its spend counts.
 
-A call that timed out can be a timed out question or an outage. So after a time-out the arm's process makes the same check. When the check fails, it was an outage: the question gets no row, and the process exits with code 5. When the check passes, the question is timed out.
+Three results of a question can also be what an outage looks like: a time-out, an unreadable reply, and in arms c and f a plugin fault, because a limit can stop Monot's own model call. After each of them the arm's process makes the same check. When the check fails, it was an outage: the question gets no row, and the process exits with code 5. When the check passes, the row is written as it is: timed out, unreadable or with `plugin_fault`.
 
-A `claude` call that failed after its retries also ends the process with code 5. When the arms of a run index end and every one that failed has code 5, `study` does not stop: it sets aside the interrupted arm-runs, waits for the service and starts the open arm-runs of that run index again. An arm-run that was set aside 3 times is not started a fourth time: `study` exits with code 1 and names it. Any other failure of a process ends the study.
+A question whose replies do not name the study's model also gets no row. The plan can answer with another model at a limit, and such an answer must not enter the data. The process names the models and exits with code 5.
+
+A `claude` call that failed after its retries also ends the process with code 5. When the arms of a run index end and every one that failed has code 5, `study` does not stop: it sets aside the interrupted arm-runs, waits 600 s, waits for the service and starts the open arm-runs of that run index again. The pause is there because real calls can fail while the small check passes. Any other failure of a process ends the study.
+
+An arm-run that was set aside as often as `--set-aside-limit` says (3 by default) is not started again: `study` exits with code 1 and names it. A person examines the cause and writes it down. The study continues only with a higher limit on the command line, and the results list each such call with its cause. A set-aside directory is never removed.
 
 ## Primary measure and contrasts
 
@@ -278,10 +282,11 @@ No arm-run is run again or dropped, except by the next rule.
 A question that was cut off cannot run again: what it wrote to memory stays, and its queries bought information. So the whole arm-run is set aside and runs again from question 1. These events, and no others, set aside an arm-run:
 
 1. A `claude` call for a question failed after its retries.
-2. A call timed out during an outage.
-3. At the start of a resume: a question was interrupted (its marker is still there), a file of the run ends in a broken line, the validator finds a fault in an incomplete arm-run, or state is lost: the sessions on disk do not agree with the rows, or the home, the Monot home or the project folder is gone or differs from what the last row left ("project folder lost").
+2. A question ended in a time-out, an unreadable reply or a plugin fault, and the service check then failed.
+3. The replies of a question do not name the study's model.
+4. At the start of a resume: a question was interrupted (its marker is still there), a file of the run ends in a broken line, the validator finds a fault in an incomplete arm-run, or state is lost: the sessions on disk do not agree with the rows, or the home, the Monot home or the project folder is gone or differs from what the last row left ("project folder lost").
 
-After the answer of a question exists, nothing that Monot does or fails to do removes the question or the arm-run. A failed or late extraction, a hook or job over its time, a missing queue entry or log: the row is written with `plugin_fault` and the reason, counters that cannot be read are null, and `stats` counts the faults by arm.
+After the answer of a question exists, nothing that Monot does or fails to do removes the question or the arm-run, except event 2: the fault came during an outage. A failed or late extraction, a hook or job over its time, a missing queue entry or log: the row is written with `plugin_fault` and the reason, counters that cannot be read are null, and `stats` counts the faults by arm.
 
 The harness writes a marker before each question. It checks the count file and builds the history entry, writes the row to disk, and only then removes the marker. A set-aside run directory is renamed to `<name>.failed-<n>` and kept, its project folder is removed, and the next attempt gets other paths for its home, Monot home, plugin copy and project folder. So a background job of the old attempt cannot write into the new one. A stop by the spend limit happens between questions, so that arm-run resumes where it stopped.
 
@@ -338,7 +343,7 @@ Monot 0.40.0 on 2026-12-28: a trial run of arms a to d, 5 questions each on run 
 
 ## How to reproduce
 
-The study runs from a second clean checkout of this repository at the protocol's commit. A commit or an edit in `eval/` or `plugin/` of the checkout that runs the study stops it. Run these commands in the root of that checkout. `BIN`, `STUDY` and `TRIAL` are three directories outside it, given as absolute paths. `STUDY` and `TRIAL` are new, and `X` is the list spend that you allow for the trial run, in dollars.
+The study runs from a second clean checkout of this repository at the protocol's commit. A commit or an edit in `eval/` or `plugin/` of the checkout that runs the study stops it. On macOS run `study` under `caffeinate -i`, as below, because a sleeping machine stops the study. A `study` that is killed leaves its arm processes running: wait for them or end them, then start `study` again. Run these commands in the root of that checkout. `BIN`, `STUDY` and `TRIAL` are three directories outside it, given as absolute paths. `STUDY` and `TRIAL` are new, and `X` is the list spend that you allow for the trial run, in dollars.
 
 1. Download the pinned Monot from the release page and check it. The hash must also equal the one under Fixed settings:
 
@@ -363,12 +368,12 @@ The study runs from a second clean checkout of this repository at the protocol's
 
 4. Do the trial run:
 
-       python3 eval/clbench.py study --root TRIAL --runs 99 --questions 5 \
+       caffeinate -i python3 eval/clbench.py study --root TRIAL --runs 99 --questions 5 \
            --monot BIN/monot-0.41.0-release --claude BIN/claude.app/Contents/MacOS/claude --max-usd-total X
 
 5. Run the study in blocks of 10 run indexes: `--only 0-9`, then `10-19`, `20-29`, `30-39` and `40-49`. The same command resumes a block:
 
-       python3 eval/clbench.py study --root STUDY --runs 0-49 --only 0-9 \
+       caffeinate -i python3 eval/clbench.py study --root STUDY --runs 0-49 --only 0-9 \
            --monot BIN/monot-0.41.0-release --claude BIN/claude.app/Contents/MacOS/claude --max-usd-total 990
 
 6. Analyse, after the last block:

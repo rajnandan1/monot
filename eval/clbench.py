@@ -837,6 +837,7 @@ def ask_tool(arm, t, q, num, total, feedback, notice, calls, history=""):
     """One question as one session and one prompt, with one repair prompt on `--resume`. Returns the question row."""
     sid, started, turns = str(uuid.uuid4()), time.monotonic(), 0
     used_up = dict(cost_usd=0.0, call_s=0.0, models=set())
+    other = set()  # the models of replies that do not name the study's model
     memory_dir = os.path.join(arm.projects, "memory") if "MEMORY" in t else None
     sent, found, r = [history + tool_prompt(t, q["question"], num, total, feedback, notice, memory_dir)], None, None
     for k, text in enumerate(sent):
@@ -845,6 +846,9 @@ def ask_tool(arm, t, q, num, total, feedback, notice, calls, history=""):
                                                  prompt_chars=len(text)))
         if r.get("timed_out"):
             break
+        named = r.get("modelUsage") or {}
+        if MODEL not in named:  # it can name a small model beside the study's, but not without it
+            other.update(named or ["no model"])
         found = parse_action(r.get("result"))
         found = found if found and found[0].strip().upper() == "ANSWER" else None
         if found:
@@ -858,7 +862,7 @@ def ask_tool(arm, t, q, num, total, feedback, notice, calls, history=""):
              budget_exceeded=used > BUDGET)
     h.update(correct=bool(found) and used <= BUDGET and evaluate(found[1], q), num_queries=min(used, BUDGET + 1),
              query_tool_calls=used, turns=turns, cost_usd=round(used_up["cost_usd"], 6), call_s=used_up["call_s"],
-             models=sorted(used_up["models"]))
+             models=sorted(used_up["models"]), other_models=sorted(other))
     h.update(monot_after(arm, sid))
     h["wall_s"] = round(time.monotonic() - started, 1)
     return h
@@ -1008,7 +1012,8 @@ def total_spend(root):
 
 
 def service_ok(root, claude):
-    """Whether the pinned claude answers one minimal call. Every call adds a line to ROOT/service.jsonl."""
+    """Whether the pinned claude answers one minimal call with what it was asked for. A reply that only holds a message
+    about a limit is not an answer. Every call adds a line to ROOT/service.jsonl."""
     home, folder = os.path.join(root, "service-home"), os.path.join(PROJ_ROOT, "service")
     os.makedirs(home, exist_ok=True)
     os.makedirs(folder, exist_ok=True)
@@ -1019,15 +1024,14 @@ def service_ok(root, claude):
                            env=dict(plan_env(dict(HOME=home, PATH="/usr/bin:/bin"), PROVIDER), **NO_UPDATE),
                            timeout=SERVICE_SECONDS)
         r = json.loads(p.stdout)
-        ok = p.returncode == 0 and not r.get("is_error")
         said = r.get("result")
+        ok = p.returncode == 0 and not r.get("is_error") and str(said).strip().lower() == "ok"
     except subprocess.TimeoutExpired:
         r, ok, said = {}, False, "no reply in %d s" % SERVICE_SECONDS
     except ValueError:
         r, ok, said = {}, False, (p.stdout + p.stderr)[-300:]
     with open(os.path.join(root, "service.jsonl"), "a") as fh:
-        fh.write(json.dumps(dict(at=now(), ok=ok, cost=r.get("total_cost_usd") or 0.0,
-                                 error=None if ok else str(said)[:300])) + "\n")
+        fh.write(json.dumps(dict(at=now(), ok=ok, cost=r.get("total_cost_usd") or 0.0, reply=str(said)[:300])) + "\n")
     return ok
 
 
@@ -1479,9 +1483,15 @@ def run(args, quiet=False, study=None):
                 notice = t["NOTICE"] if i == PRE else None
                 if args.plugin:
                     h = ask_tool(arm, t, q, i + 1, total, feedback, notice, calls, icl_history(t, past))
-                    if study and h["timed_out"] and not study["ok"]():
-                        service_down("run %d arm %s q%d timed out and the service does not answer" % (
-                            args.run, args.arm, i + 1))
+                    if study and h["other_models"]:  # as at a usage limit, if the plan then answers with another model
+                        service_down("run %d arm %s q%d: a reply names %s, not %s" % (
+                            args.run, args.arm, i + 1, ", ".join(h["other_models"]), MODEL))
+                    # Each of these can be what an outage looks like, and then the question gets no row.
+                    why = ("timed out" if h["timed_out"] else "got no answer" if h["unparsed"] else
+                           "had a plugin fault" if h.get("plugin_fault") else None)
+                    if study and why and not study["ok"]():
+                        service_down("run %d arm %s q%d %s and the service does not answer" % (
+                            args.run, args.arm, i + 1, why))
                     h.update(observed(arm, h))
                 else:
                     h = ask(arm, t, q, i + 1, total, feedback, notice, calls)
@@ -1634,9 +1644,11 @@ def study(args):
     """Every (run index, arm) with --plugin in DIR/run<k>-<arm>. For each run index in order, one child process per arm
     at the same time, and all of them end before the next run index. A second call resumes. Before the children start,
     the study waits until the service answers. An arm-run that cannot carry on is set aside and run again, at most
-    SET_ASIDE_LIMIT times. Before each arm-run and each question the spend is summed, so each of the processes can
+    --set-aside-limit times. Before each arm-run and each question the spend is summed, so each of the processes can
     pass the limit by one question."""
     root = os.path.abspath(args.root)
+    if args.set_aside_limit < 1:
+        sys.exit("--set-aside-limit is 1 or more")
     if not args.arms or set(args.arms) - set(ARMS) or len(set(args.arms)) != len(args.arms):
         sys.exit("--arms takes each of %s once at most" % ", ".join(ARMS))
     if args.runs != sorted(args.runs):
@@ -1661,6 +1673,7 @@ def schedule(args, root, runs):
     # harness.plan_env looks `claude` up on PATH: the pinned one comes first, and no other has to be there.
     os.environ["PATH"] = os.path.dirname(claude) + os.pathsep + os.environ.get("PATH", "")
     for k in runs:
+        again = False
         while True:  # again after children that ended for want of the service
             todo, worn = [], []
             for arm in args.arms:
@@ -1680,10 +1693,11 @@ def schedule(args, root, runs):
                             print("set aside run %d arm %s: %s" % (k, arm, why), flush=True)
                 if row_count(out) < count:
                     todo.append(arm)
-                    if times_set_aside(out) >= SET_ASIDE_LIMIT:
+                    if times_set_aside(out) >= args.set_aside_limit:
                         worn.append("run%d-%s" % (k, arm))
             if worn:
-                print("not started again, set aside %d times: %s" % (SET_ASIDE_LIMIT, ", ".join(worn)), flush=True)
+                print("not started again, set aside %d times or more: %s. Examine the cause and write it down; only a "
+                      "higher --set-aside-limit goes on." % (args.set_aside_limit, ", ".join(worn)), flush=True)
                 sys.exit(1)
             if not todo:
                 break
@@ -1691,6 +1705,9 @@ def schedule(args, root, runs):
             if used >= limit:
                 print("stopped before run %d: $%.2f spent, at --max-usd-total %.2f" % (k, used, limit))
                 sys.exit(SPEND_EXIT)
+            if again:  # the small check can pass while real calls fail: tries must not follow each other in minutes
+                print("%s: run %d again in %d s" % (now(), k, SERVICE_WAIT), flush=True)
+                time.sleep(SERVICE_WAIT)
             wait_for_service(root, claude)
             sys.stdout.flush()  # or each child prints what is still in the buffer
             # fork: a child holds the same code and settings as this process.
@@ -1706,6 +1723,7 @@ def schedule(args, root, runs):
                 codes = set(failed.values())
                 if codes != {SERVICE_EXIT}:
                     sys.exit(SPEND_EXIT if codes == {SPEND_EXIT} else 1)
+                again = True
     used = total_spend(root)
     if used >= limit:
         print("$%.2f spent, at --max-usd-total %.2f" % (used, limit))
@@ -1862,7 +1880,7 @@ def stats(root, incomplete=False):
                          score=sum(scores) / len(scores), run_scores=dict(zip(map(str, complete), scores)),
                          agent_usd=total("cost_usd"), monot_usd=sum(monot_cost(monot_log(d)) for d in dirs),
                          models=sorted({name for h in rows for name in h.get("models", [])}),
-                         other_model=sum(not any(n.startswith(m["model"]) for n in h.get("models", [])) for h in rows),
+                         other_model=sum(bool(h.get("models")) and m["model"] not in h["models"] for h in rows),
                          timed_out=count("timed_out"), unparsed=count("unparsed"), out_of_scope=count("out_of_scope"),
                          unknown_paths=total("unknown_paths"), no_transcript=count("no_transcript"),
                          plugin_faults=count("plugin_fault"), memory_writes=total("memory_writes"),
@@ -1982,6 +2000,8 @@ def parser():
     st.add_argument("--runs", type=run_range, required=True, help="the planned run indexes, as 0-4, 9 or 0,2")
     st.add_argument("--only", type=run_range, help="run only these run indexes of the plan in this call")
     st.add_argument("--arms", default="".join(ARMS))
+    st.add_argument("--set-aside-limit", type=int, default=SET_ASIDE_LIMIT,
+                    help="an arm-run that was set aside this often is not started again")
     st.add_argument("--max-usd-total", type=money, required=True, help="exit 3 at this list spend of the whole root")
     st.add_argument("--questions", type=int, default=PRE + POST)
     st.add_argument("--monot", required=True, help="absolute path of the pinned monot")
