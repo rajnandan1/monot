@@ -670,6 +670,11 @@ class Study(unittest.TestCase):
         calls = self.asked()
         self.assertEqual([c["out"][-6:-2] for c in calls], ["run0"] * 8 + ["run1"] * 8)
 
+    def test_arm_a_has_its_project_folders_under_its_own_arm_run(self):
+        self.study(arms="a", runs="0-1")
+        folders = [x["cwd"] for x in self.asked("a")]
+        self.assertEqual(len(set(folders)), 8, "no two run indexes share a folder")
+
     def test_a_resumed_arm_d_has_the_same_history(self):
         self.study(arms="d", limit="0.02", code=3)
         self.study(arms="d")
