@@ -7,7 +7,9 @@ Every arm answers the same questions in the same order, one fresh `claude -p` se
   b  the Baseline: one home for the run, so Claude Code's built-in memory carries from question to question;
   c  the Baseline plus Monot: recall and a pick on every prompt, capture after every turn, extraction after every question;
   d  full history (with --plugin only): arm b, and each prompt holds every earlier question with its SQL, results,
-     answer and feedback, as CL-Bench's `icl` system keeps them.
+     answer and feedback, as CL-Bench's `icl` system keeps them;
+  e  arm b with CL-Bench's memory instruction in each prompt (with --plugin only);
+  f  arm c with that instruction (with --plugin only).
 `run --plugin` is the arms as a live session has them: Claude runs the SQL through the `query` tool of
 clbench_sql.py, one question is one prompt, and in arm c Claude Code fires Monot's hooks from a copy of plugin/.
 Its project folder is under /private/tmp/monot-clbench/, and the account's synced plugins and skills are off.
@@ -19,25 +21,30 @@ Nothing from the benchmark is committed: the prompts and the questions are read 
   python3 clbench.py check-port                    free: order, scoring and SQL output against CL-Bench's published run
   python3 clbench.py run --arm c --questions 10    one arm of one run; --max-usd stops it past that spend
   python3 clbench.py report RUN_DIR...             the table per arm
-  python3 clbench.py study --root DIR --runs 0-4 --max-usd-total X   every arm and run index; a second call resumes
-  python3 clbench.py stats DIR [--plan]            the paired contrasts, or only the sample size of stage 2
+  python3 clbench.py study --root DIR --runs 0-4 --monot PATH --claude PATH --max-usd-total X
+                                                   every arm of each run index at once; a second call resumes
+  python3 clbench.py stats DIR [--incomplete]      the paired contrasts of the finished study
 The protocol of the study is CLBENCH.md.
 
 CL-Bench's prompt asks the agent to keep memory notes; `run --no-memory-instruction` leaves that request out.
-`run --plugin` takes the `monot` on PATH and no memory instruction.
+`run --plugin` takes the `monot` on PATH, and the memory instruction only in arms e and f.
 `run --plugin --arm c --pick-at-prompt` gives Claude each pick with its prompt, not after a tool call.
 `run --no-picks` turns picks off in arm c; `run --full-system-prompt` keeps the per-machine sections in the system prompt.
 """
 import argparse
 import ast
+import contextlib
+import fcntl
 import glob
 import gzip
 import hashlib
-import itertools
 import json
+import math
+import multiprocessing
 import os
 import random
 import re
+import shlex
 import shutil
 import sqlite3
 import statistics
@@ -91,15 +98,30 @@ TOOLS = "Read,Write,Edit"  # what built-in memory needs; no Bash, Glob or Grep t
 PRICE_IN, PRICE_OUT = 2.0, 10.0  # $ per million tokens, Sonnet 5.5 list: prices Monot's calls, which log cost 0.0
 PROVIDER = 'provider = "claude-code"\n'
 EXTRACT_WAIT = 900
-SAME_STUDY = ("model", "effort", "pin", "monot_sha256", "questions")  # one value across the runs of a study
-CONTRASTS = (("c", "b"), ("d", "b"), ("c", "a"), ("b", "a"), ("d", "c"))  # c minus b is the primary one
+CLAUDE = "claude"  # `study` sets the pinned executable's absolute path
+RETRY_WAITS = (30, 120, 600)  # seconds before each further attempt of a `claude` call that failed
+# feedback: of the question before. per_question: a fresh home and project folder for each question.
+ARMS = {arm: dict(per_question=arm == "a", feedback=arm != "a", monot=arm in "cf", instruction=arm in "ef",
+                  history=arm == "d") for arm in "abcdef"}
+CONTRASTS = (("c", "b"), ("f", "e"), ("e", "b"), ("d", "b"), ("b", "a"), ("f", "c"))  # c minus b is the primary one
 MARGIN = 0.03
-RMAX = 15  # most run indexes of the two-stage study; lower it before the protocol is pushed, never after
-STAT_SEED, RESAMPLES, EXACT_FLIPS = 20261228, 10000, 12
-# The 0.975 quantile of Student's t for df 1 to 30. A larger df takes the value of 30: a slightly wider interval.
-T975 = (12.7062, 4.3027, 3.1824, 2.7764, 2.5706, 2.4469, 2.3646, 2.3060, 2.2622, 2.2281, 2.2010, 2.1788, 2.1604,
-        2.1448, 2.1314, 2.1199, 2.1098, 2.1009, 2.0930, 2.0860, 2.0796, 2.0739, 2.0687, 2.0639, 2.0595, 2.0555,
-        2.0518, 2.0484, 2.0452, 2.0423)
+NO_UPDATE = dict(DISABLE_AUTOUPDATER="1", MONOT_UPDATE="0")  # for calls of the pinned executables
+INDEX_GATE = 10  # Monot's gate needs this many memories in the store
+MARKER = "in-progress"  # in a run directory while a question runs
+RUN_DIR = re.compile(r"run(\d+)-([a-f])(\.failed-\d+)?$")
+FILE_TOOLS = TOOLS.split(",")
+MONOT_TOOL = "mcp__plugin_monot_monot__"
+GIT_STUB = (os.path.join(".git", "config"), os.path.join(".git", "HEAD"))  # what set_folder writes
+DATABASES = ("products.db", "products_drifted.db")
+CLONE_FILES = (QUESTIONS, POST_QUESTIONS, TASK + "/prompts.py", TASK + "/task.py", "src/systems/claude/system.py",
+               "src/systems/icl/system.py")  # what the harness reads from the clone
+# The 0.975 quantile of Student's t for df 1 to 60. A larger df takes the value of 60: a slightly wider interval.
+T975 = (
+    12.7062, 4.3027, 3.1824, 2.7764, 2.5706, 2.4469, 2.3646, 2.3060, 2.2622, 2.2281, 2.2010, 2.1788, 2.1604, 2.1448,
+    2.1314, 2.1199, 2.1098, 2.1009, 2.0930, 2.0860, 2.0796, 2.0739, 2.0687, 2.0639, 2.0595, 2.0555, 2.0518, 2.0484,
+    2.0452, 2.0423, 2.0395, 2.0369, 2.0345, 2.0322, 2.0301, 2.0281, 2.0262, 2.0244, 2.0227, 2.0211, 2.0195, 2.0181,
+    2.0167, 2.0154, 2.0141, 2.0129, 2.0117, 2.0106, 2.0096, 2.0086, 2.0076, 2.0066, 2.0057, 2.0049, 2.0040, 2.0032,
+    2.0025, 2.0017, 2.0010, 2.0003)
 
 
 def constants(path):
@@ -184,27 +206,33 @@ def evaluate(submitted, q):
     return s.lower() == expected.lower()
 
 
+def regret(h, budget=BUDGET):
+    """The queries a question is charged: its own when the answer is right and every file call stayed in the arm's
+    folders, else the whole budget."""
+    return h["num_queries"] if h["correct"] and not h.get("out_of_scope") else budget
+
+
 def metrics(history, budget=BUDGET):
     """evaluate() of task.py over the question rows: a right answer's regret is its queries, a wrong one's the budget."""
     n = len(history)
-    regret = [float(h["num_queries"]) if h["correct"] else float(budget) for h in history]
+    regrets = [float(regret(h, budget)) for h in history]
     mid = n // 2
     first, second = (history[:mid], history[mid:]) if mid else (history, history)
     avg = lambda rows, f: sum(f(h) for h in rows) / len(rows) if rows else 0.0
     return dict(questions=n, correct=sum(h["correct"] for h in history), accuracy=avg(history, lambda h: h["correct"]),
-                avg_queries=avg(history, lambda h: h["num_queries"]), cumulative_regret=sum(regret),
-                score=1 - sum(regret) / (n * budget) if n else 0.0,
+                avg_queries=avg(history, lambda h: h["num_queries"]), cumulative_regret=sum(regrets),
+                score=1 - sum(regrets) / (n * budget) if n else 0.0,
                 first_half_avg_queries=avg(first, lambda h: h["num_queries"]),
                 second_half_avg_queries=avg(second, lambda h: h["num_queries"]),
                 first_half_accuracy=avg(first, lambda h: h["correct"]),
                 second_half_accuracy=avg(second, lambda h: h["correct"]),
-                rewards=[round(1 - r / budget, 4) for r in regret])
+                rewards=[round(1 - r / budget, 4) for r in regrets])
 
 
 def gain(history, stateless, budget=BUDGET):
     """CL-Bench's gain: the mean reward of a run minus the mean reward of the stateless arm, over the questions both
     answered."""
-    reward = lambda h: 1 - (h["num_queries"] if h["correct"] else budget) / budget
+    reward = lambda h: 1 - regret(h, budget) / budget
     a = {h["question_id"]: reward(h) for h in stateless}
     shared = [h for h in history if h["question_id"] in a]
     return sum(reward(h) - a[h["question_id"]] for h in shared) / len(shared) if shared else None
@@ -334,30 +362,26 @@ def feedback_of(t, h, num, q):
     """The feedback the next question's first prompt carries for a finished question."""
     args = dict(question_num=num, answer=h["submitted_answer"], ground_truth=q["answer"], num_queries=h["num_queries"],
                 ground_truth_sql=q.get("sql", "N/A").strip())
-    key = ("FEEDBACK_TIMEOUT" if h["timed_out"] else "FEEDBACK_BUDGET_EXCEEDED" if h["budget_exceeded"]
+    key = ("FEEDBACK_TIMEOUT" if h["timed_out"] or h.get("unparsed") else "FEEDBACK_BUDGET_EXCEEDED" if h["budget_exceeded"]
            else "FEEDBACK_CORRECT" if h["correct"] else "FEEDBACK_INCORRECT")
     return t[key].format(**args)
 
 
 def icl_entry(t, q, h, i, total, counts):
     """Arm d: one finished question as CL-Bench's `icl` history holds it, ported to the tool protocol: its prompt, each
-    SQL statement with its result, and the answer. The count file has the statements; each result comes from running
-    them again on the database of the question's stage. A statement past the budget ran nothing."""
-    from clbench_sql import OVER  # that module imports this one
+    SQL statement with the text the query tool returned, and the answer. Both come from the session's count file. The
+    history ends at the first statement past the budget, without its result and without a later answer."""
     note = lambda text: t["ICL_FEEDBACK"].format(content=text)
-    statements = whole_lines(os.path.join(counts, h["session"]))
-    if len(statements) != h["query_tool_calls"]:
+    calls = whole_lines(os.path.join(counts, h["session"]))
+    if len(calls) != h["query_tool_calls"]:
         sys.exit("%s holds %d statements, the question row says %d" % (os.path.join(counts, h["session"]),
-                                                                       len(statements), h["query_tool_calls"]))
+                                                                       len(calls), h["query_tool_calls"]))
     parts = [tool_prompt(t, q["question"], i + 1, total, None, t["NOTICE"] if i == PRE else None)]
-    conn = connect("products.db" if i < PRE else "products_drifted.db")
-    for used, sql in enumerate(statements, 1):
+    for used, (sql, text) in enumerate(calls[:BUDGET + 1], 1):
         parts.append("query tool: %s" % sql)
-        parts.append(note(OVER if used > BUDGET else t["QUERY_RESULT_TEMPLATE"].format(
-            queries_used=used, budget=BUDGET, remaining=BUDGET - used,
-            result_text=run_sql(conn, sql) if isinstance(sql, str) else "ERROR: sql must be a string")))
-    conn.close()
-    if h["submitted_answer"]:
+        if used <= BUDGET:
+            parts.append(note(text))
+    if h["submitted_answer"] and len(calls) <= BUDGET:
         parts.append(json.dumps(dict(action="ANSWER", content=h["submitted_answer"])))
     return "\n\n".join(parts)
 
@@ -467,14 +491,10 @@ class Arm:
     def __init__(self, arm, out, binary, picks=True, full_system_prompt=False, folder=None):
         self.arm, self.out, self.binary = arm, out, binary
         self.picks, self.full_system_prompt = picks, full_system_prompt
-        self.folder = folder or os.path.join(out, "proj")
-        os.makedirs(os.path.join(self.folder, ".git", "refs", "heads"), exist_ok=True)
-        with open(os.path.join(self.folder, ".git", "config"), "w") as fh:
-            fh.write('[remote "origin"]\n\turl = https://github.com/made-up/clbench-db\n')
-        with open(os.path.join(self.folder, ".git", "HEAD"), "w") as fh:
-            fh.write("ref: refs/heads/main\n")
-        self.home = None
-        self.mhome = os.path.join(out, "monot") if arm == "c" else None
+        self.base = folder or os.path.join(out, "proj")
+        self.set_folder(self.base)
+        self.home, self.reported = None, {}
+        self.mhome = os.path.join(out, "monot") if ARMS[arm]["monot"] else None
         self.log = os.path.join(self.mhome, "log", "monot.jsonl") if self.mhome else None
         if self.mhome:
             pick_home(self.mhome, PROVIDER)
@@ -487,9 +507,19 @@ class Arm:
         self.mcp = json.dumps({"mcpServers": {"plugin_monot_monot": {
             "command": binary, "args": ["mcp"], "env": {"MONOT_HOME": self.mhome or ""}}}})
 
+    def set_folder(self, folder):
+        """The arm's project folder, with a made-up origin on main."""
+        self.folder = folder
+        os.makedirs(os.path.join(folder, ".git", "refs", "heads"), exist_ok=True)
+        with open(os.path.join(folder, ".git", "config"), "w") as fh:
+            fh.write('[remote "origin"]\n\turl = https://github.com/made-up/clbench-db\n')
+        with open(os.path.join(folder, ".git", "HEAD"), "w") as fh:
+            fh.write("ref: refs/heads/main\n")
+
     def new_home(self, name):
         self.home = os.path.join(self.out, name)
-        self.env = plan_env(dict(HOME=self.home, PATH="/usr/bin:/bin"), PROVIDER)
+        # https://code.claude.com/docs/en/env-vars#env-var-disable_autoupdater
+        self.env = dict(plan_env(dict(HOME=self.home, PATH="/usr/bin:/bin"), PROVIDER), DISABLE_AUTOUPDATER="1")
         self.projects = os.path.join(self.home, ".claude", "projects", slug(os.path.realpath(self.folder)))
         if self.mhome:
             self.menv = dict(self.env, MONOT_HOME=self.mhome, MONOT_POLL="0", CLAUDE_CODE_ENTRYPOINT="cli",
@@ -570,7 +600,7 @@ class Arm:
     timeout = CALL_SECONDS
 
     def argv(self, sid):
-        args = ["claude", "-p", "--output-format", "json", "--model", MODEL, "--effort", EFFORT,
+        args = [CLAUDE, "-p", "--output-format", "json", "--model", MODEL, "--effort", EFFORT,
                 "--permission-mode", "bypassPermissions", "--tools", TOOLS, "--strict-mcp-config"]
         if not self.full_system_prompt:
             args.append("--exclude-dynamic-system-prompt-sections")
@@ -578,31 +608,47 @@ class Arm:
             args += ["--settings", self.settings, "--mcp-config", self.mcp]
         return args
 
-    def claude(self, text, sid, first):
-        args = self.argv(sid)
-        r = None
-        for attempt in (0, 1):
-            resume = not first or (attempt and os.path.exists(self.transcript(sid)))
+    def claude(self, text, sid, first, seen=lambda r, seconds: None):
+        """One turn of session `sid`, its prompt on standard input. A call that fails is retried in the same session
+        after RETRY_WAITS; `seen` gets every attempt with the cost of that attempt alone."""
+        args, r, failed, empty = self.argv(sid), None, False, False
+        for wait in (0,) + RETRY_WAITS:
+            time.sleep(wait)
+            resume = not first or os.path.exists(self.transcript(sid))
+            at = time.monotonic()
             try:
-                p = subprocess.run(args + (["--resume", sid] if resume else ["--session-id", sid]) + ["--", text],
+                p = subprocess.run(args + (["--resume", sid] if resume else ["--session-id", sid]), input=text,
                                    cwd=self.folder, env=self.env, capture_output=True, text=True, timeout=self.timeout)
             except subprocess.TimeoutExpired:
-                return dict(timed_out=True, result="", total_cost_usd=0.0)
+                r = dict(timed_out=True, result="", total_cost_usd=0.0)
+                seen(r, round(time.monotonic() - at, 1))
+                return r
             try:
                 r = json.loads(p.stdout)
             except ValueError:
                 r = dict(is_error=True, result="", total_cost_usd=0.0, error=(p.stdout + p.stderr)[-400:])
-            if not r.get("is_error") and p.returncode == 0 and r.get("result"):
-                return r
-        if r.get("is_error") or p.returncode != 0:
-            # A usage limit or an outage is not a wrong answer: stop before the question's row is written, so the run
-            # resumes at this question.
-            sys.exit("claude failed twice, run stopped: %s" % (r.get("result") or r.get("error") or "exit %d" % p.returncode)[:300])
+            # A resumed call reports the whole session's spend, earlier calls included:
+            # https://code.claude.com/docs/en/agent-sdk/cost-tracking#accumulate-costs-across-multiple-calls
+            total, before = r.get("total_cost_usd") or 0.0, self.reported.get(sid, 0.0)
+            r["total_cost_usd"] = total - before if total >= before else total
+            self.reported[sid] = total or before
+            seen(r, round(time.monotonic() - at, 1))
+            failed = bool(r.get("is_error")) or p.returncode != 0
+            if not failed:
+                if r.get("result") or empty:
+                    return r
+                empty = True
+        if failed:
+            # A usage limit or an outage is not a wrong answer: stop before the question's row is written. The marker
+            # stays, so `study` runs this arm-run again from its first question.
+            sys.exit("claude failed %d times, run stopped: %s" % (
+                1 + len(RETRY_WAITS), (r.get("result") or r.get("error") or "exit %d" % p.returncode)[:300]))
         return r
 
 
-def plugin_copy(src, dst, waits=None, habits=True):
-    """A copy of the plugin whose hooks differ in one thing: each `monot` runs with CLAUDE_CODE_ENTRYPOINT=cli.
+def plugin_copy(src, dst, waits=None, habits=True, monot=None):
+    """A copy of the plugin whose hooks differ in one thing: each `monot` runs with CLAUDE_CODE_ENTRYPOINT=cli. With
+    `monot`, the hooks also call that executable by its path instead of the one on PATH.
     With `waits`, UserPromptSubmit also gets clbench_pick.py, which writes its wait per prompt to that file.
     With habits=False, the copy leaves out the `monot habits` SessionStart hook."""
     shutil.copytree(src, dst, dirs_exist_ok=True)
@@ -612,11 +658,13 @@ def plugin_copy(src, dst, waits=None, habits=True):
     if not habits:
         config["hooks"]["SessionStart"] = [g for g in config["hooks"]["SessionStart"]
                                            if not any(h["command"].endswith("exec monot habits") for h in g["hooks"])]
+    called = shlex.quote(monot) if monot else "monot"
     for hook in (h for groups in config["hooks"].values() for g in groups for h in g["hooks"]):
         # Each hook is a shell line; a prefix on the whole line would reach only its first command.
         if hook["command"].count("exec monot ") != 1:
             sys.exit("hooks.json: no single `exec monot` in a hook")
-        hook["command"] = hook["command"].replace("exec monot ", "exec env %s monot " % ENTRYPOINT)
+        hook["command"] = (hook["command"].replace("command -v monot ", "command -v %s " % called)
+                           .replace("exec monot ", "exec env %s %s " % (ENTRYPOINT, called)))
     if waits:
         # sys.executable: the hooks' PATH need not hold the harness's python3.
         config["hooks"]["UserPromptSubmit"][0]["hooks"].append(dict(
@@ -634,14 +682,6 @@ def project_folder(out):
                         "proj")
 
 
-def empty_folder(folder):
-    """Arm a: whatever the question before wrote into the project folder goes, all but the made-up .git."""
-    for name in os.listdir(folder):
-        path = os.path.join(folder, name)
-        if name != ".git":
-            shutil.rmtree(path) if os.path.isdir(path) and not os.path.islink(path) else os.remove(path)
-
-
 class PluginArm(Arm):
     """Arms b and c as live sessions: SQL through a tool, and in arm c Claude Code runs Monot as a plugin."""
 
@@ -652,13 +692,17 @@ class PluginArm(Arm):
                          folder=project_folder(out))
         self.result_template, self.db_path = result_template, None
         waits = os.path.join(out, "waits.jsonl") if pick_at_prompt else None
-        self.plugin = plugin_copy(PLUGIN, os.path.join(out, "plugin"), waits) if self.mhome else None
+        self.plugin = (plugin_copy(PLUGIN, os.path.join(out, "plugin"), waits, monot=binary) if self.mhome else None)
         os.makedirs(os.path.join(out, "queries"), exist_ok=True)
 
     def new_home(self, name):
         super().new_home(name)
-        # MONOT_UPDATE=0: a release binary would otherwise replace itself on PATH from a scratch home.
-        self.env.update(PATH=os.path.dirname(self.binary) + ":" + self.env["PATH"], MONOT_UPDATE="0")
+        # A pinned claude: its folder first, for Monot's own `claude` calls, and no other folder that could hold a
+        # `monot` or a `claude`.
+        path = (os.path.dirname(CLAUDE) + ":/usr/bin:/bin" if os.path.isabs(CLAUDE)
+                else os.path.dirname(self.binary) + ":" + self.env["PATH"])
+        # MONOT_UPDATE=0: a release binary would otherwise replace itself from a scratch home.
+        self.env.update(PATH=path, MONOT_UPDATE="0")
         if self.mhome:
             self.env.update(MONOT_HOME=self.mhome, MONOT_POLL="0")
             self.menv.update(PATH=self.env["PATH"], MONOT_UPDATE="0")
@@ -669,7 +713,7 @@ class PluginArm(Arm):
     def argv(self, sid):
         servers = {"sql": {"command": sys.executable, "args": [SQL_SERVER], "env": {
             "CLBENCH_DB": self.db_path, "CLBENCH_COUNT": self.count(sid), "CLBENCH_RESULT": self.result_template}}}
-        args = ["claude", "-p", "--output-format", "json", "--model", MODEL, "--effort", EFFORT,
+        args = [CLAUDE, "-p", "--output-format", "json", "--model", MODEL, "--effort", EFFORT,
                 "--permission-mode", "bypassPermissions", "--tools", TOOLS, "--strict-mcp-config", "--settings", NO_SYNC]
         if self.mhome:
             # --strict-mcp-config drops a plugin's own MCP server, so it is named here.
@@ -698,13 +742,16 @@ class PluginArm(Arm):
         return dict(self.drain(sid), end_by_harness=not ended)
 
 
-def tool_prompt(t, question, num, total, feedback, notice=None):
+def tool_prompt(t, question, num, total, feedback, notice=None, memory_dir=None):
+    """The prompt of the tool protocol. With `memory_dir` it ends with CL-Bench's memory instruction, where CL-Bench's
+    Claude system puts it: after the question and its reply format."""
     head, mark, _ = t["QUESTION_TEMPLATE"].partition("Actions:\n")
     if not mark:
         sys.exit("the question template has no `Actions:` line")
     t = dict(t, QUESTION_TEMPLATE=head + TOOL_PROTOCOL, SCHEMA="")
-    t.pop("MEMORY", None)
-    return prompt(t, question, num, total, 0, feedback, None, notice).rstrip("\n")
+    if memory_dir is None:
+        t.pop("MEMORY", None)
+    return prompt(t, question, num, total, 0, feedback, memory_dir, notice).rstrip("\n")
 
 
 def repair(reply, text):
@@ -723,24 +770,33 @@ def monot_counts(lines, sid):
                 picks_delivered=len(of("deliver")),
                 picks_dropped=dict(Counter(e["reason"] for e in of("pick_drop"))),
                 pick_skips=dict(Counter(e["skip"] for e in of("pick") if e.get("skip"))),
-                monot_mcp_calls=len(of("mcp")))
+                monot_mcp_calls=len(of("mcp")),
+                index_size=next((e.get("index_size") for e in of("recall")), None))
+
+
+def logged(calls, total, **of):
+    """The callback of Arm.claude: every attempt becomes a line of calls.jsonl and adds its cost to `total`."""
+    def seen(r, seconds):
+        total["cost_usd"] += r.get("total_cost_usd") or 0.0
+        total["call_s"] = max(total["call_s"], seconds)
+        total["models"].update(r.get("modelUsage") or {})
+        calls.write(json.dumps(dict(of, reply=(r.get("result") or "")[:2000], cost=r.get("total_cost_usd"),
+                                    seconds=seconds, usage=r.get("usage"), error=r.get("error"),
+                                    timed_out=r.get("timed_out"))) + "\n")
+        calls.flush()
+    return seen
 
 
 def ask_tool(arm, t, q, num, total, feedback, notice, calls, history=""):
     """One question as one session and one prompt, with one repair prompt on `--resume`. Returns the question row."""
-    sid, started, cost, turns, longest = str(uuid.uuid4()), time.monotonic(), 0.0, 0, 0.0
-    sent, found, r = [history + tool_prompt(t, q["question"], num, total, feedback, notice)], None, None
+    sid, started, turns = str(uuid.uuid4()), time.monotonic(), 0
+    used_up = dict(cost_usd=0.0, call_s=0.0, models=set())
+    memory_dir = os.path.join(arm.projects, "memory") if "MEMORY" in t else None
+    sent, found, r = [history + tool_prompt(t, q["question"], num, total, feedback, notice, memory_dir)], None, None
     for k, text in enumerate(sent):
-        at = time.monotonic()
-        r = arm.claude(text, sid, k == 0)
-        seconds = round(time.monotonic() - at, 1)
-        turns, longest = turns + 1, max(longest, seconds)
-        cost += r.get("total_cost_usd") or 0.0
-        calls.write(json.dumps(dict(session=sid, question_id=q["question_id"], turn=turns, prompt_chars=len(text),
-                                    reply=(r.get("result") or "")[:2000], cost=r.get("total_cost_usd"),
-                                    seconds=seconds, usage=r.get("usage"), error=r.get("error"),
-                                    timed_out=r.get("timed_out"))) + "\n")
-        calls.flush()
+        turns += 1
+        r = arm.claude(text, sid, k == 0, logged(calls, used_up, session=sid, question_id=q["question_id"], turn=turns,
+                                                 prompt_chars=len(text)))
         if r.get("timed_out"):
             break
         found = parse_action(r.get("result"))
@@ -750,11 +806,13 @@ def ask_tool(arm, t, q, num, total, feedback, notice, calls, history=""):
         if k == 0:
             sent.append(repair(r.get("result") or "", text))
     used = calls_in(arm.count(sid))
+    timed_out = bool(r.get("timed_out"))
     h = dict(question_id=q["question_id"], question_num=num, session=sid,
-             submitted_answer=found[1] if found else "", timed_out=not found,
-             unparsed=not found and not r.get("timed_out"), budget_exceeded=used > BUDGET)
+             submitted_answer=found[1] if found else "", timed_out=timed_out, unparsed=not found and not timed_out,
+             budget_exceeded=used > BUDGET)
     h.update(correct=bool(found) and used <= BUDGET and evaluate(found[1], q), num_queries=min(used, BUDGET + 1),
-             query_tool_calls=used, turns=turns, cost_usd=round(cost, 6), call_s=longest)
+             query_tool_calls=used, turns=turns, cost_usd=round(used_up["cost_usd"], 6), call_s=used_up["call_s"],
+             models=sorted(used_up["models"]))
     h.update(arm.end(sid))
     h["wall_s"] = round(time.monotonic() - started, 1)
     if arm.mhome:
@@ -780,7 +838,8 @@ def wait_pick(log, sid, pid):
 def ask(arm, t, q, num, total, feedback, notice, calls):
     """One question as CL-Bench's per-question Claude conversation: QUERY turns until ANSWER, the budget, a timeout or
     a reply that the repair prompt cannot fix. Returns the question row."""
-    sid, used, turns, cost, picks = str(uuid.uuid4()), 0, 0, 0.0, 0
+    sid, used, turns, picks = str(uuid.uuid4()), 0, 0, 0
+    used_up = dict(cost_usd=0.0, call_s=0.0, models=set())
     arm.start(sid)
     seen = feedback
     h = dict(question_id=q["question_id"], question_num=num, session=sid, submitted_answer="", timed_out=False,
@@ -792,13 +851,9 @@ def ask(arm, t, q, num, total, feedback, notice, calls):
         r, found = None, None
         for k, text in enumerate(sent):
             picks += arm.before(sid, text, "p%d" % (turns + 1))
-            r = arm.claude(text, sid, turns == 0)
+            r = arm.claude(text, sid, turns == 0, logged(calls, used_up, session=sid, question_id=q["question_id"],
+                                                         turn=turns + 1, prompt_chars=len(text)))
             turns += 1
-            cost += r.get("total_cost_usd") or 0.0
-            calls.write(json.dumps(dict(session=sid, question_id=q["question_id"], turn=turns, prompt_chars=len(text),
-                                        reply=(r.get("result") or "")[:2000], cost=r.get("total_cost_usd"),
-                                        usage=r.get("usage"), error=r.get("error"), timed_out=r.get("timed_out"))) + "\n")
-            calls.flush()
             arm.after(sid, r.get("result") or "")
             if r.get("timed_out"):
                 break
@@ -823,7 +878,7 @@ def ask(arm, t, q, num, total, feedback, notice, calls):
         else:
             seen = "Unknown action '%s'. Use QUERY to run SQL or ANSWER to submit your answer." % found[0]
     h.update(correct=not (h["timed_out"] or h["budget_exceeded"]) and evaluate(h["submitted_answer"], q),
-             num_queries=used, turns=turns, cost_usd=round(cost, 6),
+             num_queries=used, turns=turns, cost_usd=round(used_up["cost_usd"], 6),
              picks_delivered=picks)
     h.update(arm.end(sid))
     return h
@@ -840,9 +895,141 @@ def whole_lines(path):
 
 
 def spent(out):
-    """The list spend of one run directory: its question rows and Monot's own calls."""
-    return (sum(h["cost_usd"] for h in whole_lines(os.path.join(out, "questions.jsonl")))
+    """The list spend of one run directory: every `claude` call in calls.jsonl and Monot's own calls."""
+    return (sum(c.get("cost") or 0.0 for c in whole_lines(os.path.join(out, "calls.jsonl")))
             + monot_cost(whole_lines(os.path.join(out, "monot", "log", "monot.jsonl"))))
+
+
+def run_dirs(root):
+    """(path, run index, arm, set aside) of every run directory under `root`; every other entry is not one."""
+    found = []
+    for name in sorted(os.listdir(root)) if os.path.isdir(root) else []:
+        m = RUN_DIR.match(name)
+        if m and os.path.isdir(os.path.join(root, name)):
+            found.append((os.path.join(root, name), int(m.group(1)), m.group(2), bool(m.group(3))))
+    return found
+
+
+def total_spend(root):
+    return sum(spent(d[0]) for d in run_dirs(root))
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+
+@contextlib.contextmanager
+def lock(out):
+    """One writer per run directory: DIR/lock holds its process id. A lock whose process is gone is taken over."""
+    path = os.path.join(out, "lock")
+    with open(path + ".guard", "a") as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX)  # two takers of one stale lock must not both win
+        holder = 0
+        with contextlib.suppress(FileNotFoundError, ValueError):
+            with open(path) as fh:
+                holder = int(fh.read())
+        if holder > 0 and alive(holder):
+            sys.exit("%s: process %d is writing it (delete %s if that process is not this harness)" % (out, holder, path))
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(path)
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        os.write(fd, b"%d" % os.getpid())
+        os.close(fd)
+    try:
+        yield
+    finally:
+        with contextlib.suppress(FileNotFoundError):  # set_aside() renames the directory
+            os.remove(path)
+
+
+def interrupted(out):
+    """Why the arm-run of `out` was cut off inside a question, or None."""
+    if os.path.exists(os.path.join(out, MARKER)):
+        return "a question was interrupted"
+    for name in ("questions.jsonl", "calls.jsonl"):
+        with contextlib.suppress(FileNotFoundError):
+            with open(os.path.join(out, name), "rb") as fh:
+                data = fh.read()
+            if data and not data.endswith(b"\n"):
+                return "%s ends in a broken line" % name
+    return None
+
+
+def set_aside(out):
+    """Keeps an interrupted arm-run whole as <name>.failed-<n> and removes its project folder."""
+    n = 1
+    while os.path.exists("%s.failed-%d" % (out, n)):
+        n += 1
+    shutil.rmtree(os.path.dirname(project_folder(out)), ignore_errors=True)
+    os.rename(out, "%s.failed-%d" % (out, n))
+
+
+def write_json(path, data):
+    with open(path + ".tmp", "w") as fh:
+        json.dump(data, fh, indent=2, sort_keys=True)
+    os.replace(path + ".tmp", path)
+
+
+def folder_size(top, skip=()):
+    """The files below `top` and their characters, without the relative paths in `skip`."""
+    files = chars = 0
+    for dirpath, _, names in os.walk(top):
+        for n in names:
+            path = os.path.join(dirpath, n)
+            if os.path.relpath(path, top) in skip:
+                continue
+            files += 1
+            with contextlib.suppress(OSError):
+                with open(path, errors="replace") as fh:
+                    chars += len(fh.read())
+    return files, chars
+
+
+def tool_uses(transcript):
+    """(name, input) of every tool call in a transcript, each once."""
+    seen = {}
+    for e in whole_lines(transcript):
+        content = (e.get("message") or {}).get("content") if e.get("type") == "assistant" else None
+        for block in content if isinstance(content, list) else []:
+            if block.get("type") == "tool_use":
+                seen[block.get("id")] = (block.get("name"), block.get("input") or {})
+    return list(seen.values())
+
+
+def observed(arm, h):
+    """What one question left behind: the built-in memory and the project folder after it, the Monot tool calls, and
+    whether a file call left the arm's home, project folder and Monot home. Every file call goes to audit.jsonl, which
+    holds paths; the question row holds none."""
+    transcript = arm.transcript(h["session"])
+    uses = tool_uses(transcript)
+    allowed = [os.path.realpath(p) for p in (arm.home, arm.folder, arm.mhome) if p]
+    outside = 0
+    with open(os.path.join(arm.out, "audit.jsonl"), "a") as fh:
+        for name, given in uses:
+            if name not in FILE_TOOLS:
+                continue
+            path = str(given.get("file_path") or "")
+            if path == "~" or path.startswith("~/"):
+                path = arm.home + path[1:]
+            full = os.path.realpath(os.path.join(arm.folder, path))
+            inside = any(full == a or full.startswith(a + os.sep) for a in allowed)
+            outside += not inside
+            fh.write(json.dumps(dict(session=h["session"], tool=name, path=path, inside=inside)) + "\n")
+    memory = [folder_size(d) for d in
+              glob.glob(os.path.join(glob.escape(arm.home), ".claude", "projects", "*", "memory"))]
+    out = dict(memory_files=sum(f for f, _ in memory), memory_chars=sum(c for _, c in memory),
+               project_files=folder_size(arm.folder, GIT_STUB)[0], out_of_scope=outside > 0,
+               no_transcript=not os.path.exists(transcript))
+    if arm.mhome:
+        out["monot_mcp"] = dict(Counter(n[len(MONOT_TOOL):] for n, _ in uses if n.startswith(MONOT_TOOL)))
+        out["plugin_fault"] = h.get("extract") in ("no transcript", "no queue entry")
+    return out
 
 
 def differing(metas, keys):
@@ -863,94 +1050,190 @@ def provenance(binary):
                                       text=True).stdout.strip())
 
 
-def run(args, quiet=False, over=None):
-    """One arm of one run. `study` passes `quiet`, which prints no verdict and no summary, and `over`, which says
-    whether the study's whole spend is past its limit. Returns False when a spend limit stopped it."""
+def git(repo, *args):
+    p = subprocess.run(["git", "-C", repo] + list(args), capture_output=True, text=True)
+    if p.returncode:
+        sys.exit("git %s in %s failed: %s" % (args[0], repo, p.stderr.strip()))
+    return p.stdout.strip()
+
+
+def tree_sha256(top):
+    """One hash over the path and content of every file below `top`."""
+    h = hashlib.sha256()
+    for dirpath, _, names in sorted(os.walk(top)):
+        for n in sorted(names):
+            path = os.path.join(dirpath, n)
+            h.update(("%s\0%s\n" % (os.path.relpath(path, top), sha256(path))).encode())
+    return h.hexdigest()
+
+
+def executable(path, name):
+    """The real file behind `--monot` or `--claude`, its version and its hash."""
+    real = os.path.realpath(path)
+    # Monot finds `claude` by name on PATH, so the pinned file keeps that name.
+    if not os.path.isabs(path) or not os.access(real, os.X_OK) or (name == "claude" and os.path.basename(real) != name):
+        sys.exit("--%s takes the absolute path of the %s executable, got %s" % (name, name, path))
+    asked = "version" if name == "monot" else "--version"
+    version = subprocess.run([real, asked], env=dict(os.environ, **NO_UPDATE), capture_output=True,
+                             text=True).stdout.strip()
+    return dict(path=real, version=version, sha256=sha256(real))
+
+
+def manifest(runs, arms, count, monot, claude):
+    """Everything that a study holds fixed."""
+    verify()
+    dirty = git(REPO, "status", "--porcelain", "--", "eval", "plugin")
+    if dirty:
+        sys.exit("commit first, eval/ or plugin/ differs from HEAD:\n%s" % dirty)
+    if git(CLONE, "rev-parse", "HEAD") != PIN or git(CLONE, "status", "--porcelain", "--untracked-files=no"):
+        sys.exit("the clone is not CL-Bench at %s, unchanged (run fetch)" % PIN[:7])
+    return dict(harness_commit=git(REPO, "rev-parse", "HEAD"), plugin_sha256=tree_sha256(PLUGIN), pin=PIN,
+                clone_head=PIN, clone_sha256={n: sha256(os.path.join(CLONE, n)) for n in CLONE_FILES},
+                db_sha256={n: sha256(data_path(n)) for n in DATABASES}, monot=executable(monot, "monot"),
+                claude=executable(claude, "claude"), model=MODEL, effort=EFFORT, tools=TOOLS,
+                arms={a: ARMS[a] for a in arms}, runs=list(runs), questions=count, margin=MARGIN)
+
+
+def manifest_path(root):
+    return os.path.join(root, "manifest.json")
+
+
+def read_manifest(root):
+    if not os.path.exists(manifest_path(root)):
+        sys.exit("%s has no manifest.json" % root)
+    with open(manifest_path(root)) as fh:
+        return json.load(fh)
+
+
+def pin_study(root, want):
+    """Writes DIR/manifest.json on the first call and compares on every later one. Returns the file's digest."""
+    path = manifest_path(root)
+    os.makedirs(root, exist_ok=True)
+    if not os.path.exists(path):
+        if run_dirs(root):
+            sys.exit("%s holds run directories and no manifest.json" % root)
+        temp = "%s.%d" % (path, os.getpid())
+        write_json(temp, want)
+        with contextlib.suppress(FileExistsError):
+            os.link(temp, path)  # atomic, and never over another call's manifest
+        os.remove(temp)
+    have, want = read_manifest(root), json.loads(json.dumps(want))
+    changed = sorted(k for k in set(have) | set(want) if have.get(k) != want.get(k))
+    if changed:
+        sys.exit("%s differs from this call in: %s" % (path, ", ".join(changed)))
+    return sha256(path)
+
+
+def run(args, quiet=False, study=None):
+    """One arm of one run. `study`, from arm_run(), holds the manifest's digest, the pinned monot and whether the whole
+    root's spend reached its limit; then no verdict or summary is printed. Returns False when a spend limit stopped it."""
     global MODEL
     MODEL = args.model
-    verify()
-    t = templates()
-    if args.arm == "d" and not args.plugin:
-        sys.exit("arm d runs with --plugin only")
+    flags = ARMS[args.arm]
+    if (flags["history"] or flags["instruction"]) and not args.plugin:
+        sys.exit("arm %s runs with --plugin only" % args.arm)
     if args.pick_at_prompt and (not args.plugin or args.arm != "c" or args.no_picks):
         sys.exit("--pick-at-prompt needs --plugin, --arm c and picks on")
-    if args.no_memory_instruction or args.plugin:
+    verify()
+    t = templates()
+    if not (flags["instruction"] if args.plugin else not args.no_memory_instruction):
         del t["MEMORY"]
     pre, post = questions()
     sequence = order(pre, post, args.run)[:args.questions]
     out = args.out or os.path.join(RUNS, "%s-run%d-%s" % (now(), args.run, args.arm))
     os.makedirs(out, exist_ok=True)
     binary = os.path.abspath(args.binary)
-    if args.plugin:
-        # The hooks run `monot` by name, so the harness takes the same one.
-        binary = shutil.which("monot") or sys.exit("--plugin needs monot on PATH")
-        arm = PluginArm(args.arm, out, binary, t["QUERY_RESULT_TEMPLATE"], picks=not args.no_picks,
-                        pick_at_prompt=args.pick_at_prompt)
-    else:
-        arm = Arm(args.arm, out, binary, picks=not args.no_picks, full_system_prompt=args.full_system_prompt)
-    arm.new_home("home")
-    rows_path = os.path.join(out, "questions.jsonl")
-    done = read(rows_path) if os.path.exists(rows_path) else []
-    meta = dict(arm=args.arm, run=args.run, questions=len(sequence), model=MODEL, effort=EFFORT, pin=PIN,
-                claude=subprocess.run(["claude", "--version"], capture_output=True, text=True).stdout.strip(),
-                binary=binary, max_usd=args.max_usd, memory_instruction="MEMORY" in t,
-                no_picks=args.no_picks, full_system_prompt=args.full_system_prompt or args.plugin, plugin=args.plugin,
-                pick_at_prompt=args.pick_at_prompt, folder=arm.folder,
-                monot=subprocess.run([binary, "version"], capture_output=True, text=True).stdout.strip()
-                if os.path.exists(binary) else "", **provenance(binary))
-    if done:
-        changed = differing([read_meta(out), meta], ("arm", "run", "plugin", "model", "effort", "pin", "monot_sha256"))
-        if changed:
-            sys.exit("%s cannot resume: %s differs from its meta.json" % (out, ", ".join(changed)))
-    with open(os.path.join(out, "meta.json"), "w") as fh:
-        json.dump(meta, fh, indent=2)
-    feedback, past, total, within = None, [], len(order(pre, post, args.run)), True
+    with lock(out):
+        rows_path = os.path.join(out, "questions.jsonl")
+        done = read(rows_path) if os.path.exists(rows_path) else []
+        if args.plugin:
+            binary = study["monot"] if study else shutil.which("monot") or sys.exit("--plugin needs monot on PATH")
+            if not done:  # a fresh arm-run starts with an empty project folder
+                shutil.rmtree(os.path.dirname(project_folder(out)), ignore_errors=True)
+            arm = PluginArm(args.arm, out, binary, t["QUERY_RESULT_TEMPLATE"], picks=not args.no_picks,
+                            pick_at_prompt=args.pick_at_prompt)
+        else:
+            arm = Arm(args.arm, out, binary, picks=not args.no_picks, full_system_prompt=args.full_system_prompt)
+        arm.new_home("home")
+        meta = dict(arm=args.arm, run=args.run, questions=len(sequence), model=MODEL, effort=EFFORT, pin=PIN,
+                    claude=subprocess.run([CLAUDE, "--version"], env=dict(os.environ, **NO_UPDATE), capture_output=True,
+                                          text=True).stdout.strip(),
+                    binary=binary, max_usd=args.max_usd if math.isfinite(args.max_usd) else None,
+                    memory_instruction="MEMORY" in t, no_picks=args.no_picks,
+                    full_system_prompt=args.full_system_prompt or args.plugin, plugin=args.plugin,
+                    pick_at_prompt=args.pick_at_prompt, folder=arm.folder, manifest=study and study["digest"],
+                    monot=subprocess.run([binary, "version"], env=dict(os.environ, **NO_UPDATE), capture_output=True,
+                                         text=True).stdout.strip()
+                    if os.path.exists(binary) else "", **provenance(binary))
+        if done:
+            changed = differing([read_meta(out), meta], ("arm", "run", "plugin", "model", "effort", "pin",
+                                                         "monot_sha256", "folder", "manifest"))
+            if changed:
+                sys.exit("%s cannot resume: %s differs from its meta.json" % (out, ", ".join(changed)))
+            if args.plugin and not flags["per_question"]:
+                found = folder_size(arm.folder, GIT_STUB)[0]
+                if found != done[-1].get("project_files", found):
+                    sys.exit("%s cannot resume: %s holds %d files, its last row says %d" % (
+                        out, arm.folder, found, done[-1]["project_files"]))
+        write_json(os.path.join(out, "meta.json"), meta)
+        feedback, past, total, within = None, [], len(order(pre, post, args.run)), True
 
-    def finished(h, i, q):
-        """The feedback the next question gets, after adding this one to arm d's history."""
-        if args.arm == "a":
-            return None
-        text = feedback_of(t, h, i + 1, q)
-        if args.arm == "d":
-            past.append((icl_entry(t, q, h, i, total, os.path.join(out, "queries")), text))
-        return text
+        def finished(h, i, q):
+            """The feedback the next question gets, after adding this one to arm d's history."""
+            if not flags["feedback"]:
+                return None
+            text = feedback_of(t, h, i + 1, q)
+            if flags["history"]:
+                past.append((icl_entry(t, q, h, i, total, os.path.join(out, "queries")), text))
+            return text
 
-    with open(rows_path, "a") as rows, open(os.path.join(out, "calls.jsonl"), "a") as calls:
-        for i, q in enumerate(sequence):
-            if i < len(done):
-                feedback = finished(done[i], i, q)
-                continue
-            used = spent(out)
-            if used > args.max_usd or (over and over()):
-                print("stopped before run %d arm %s q%d: over --max-usd-total" % (args.run, args.arm, i + 1) if over
-                      else "stopped: $%.2f spent, over --max-usd %.2f" % (used, args.max_usd))
-                within = False
-                break
-            if args.arm == "a":
-                arm.new_home("home-q%02d" % (i + 1))
-                empty_folder(arm.folder)
-            name = "products.db" if i < PRE else "products_drifted.db"
-            if args.plugin:
-                arm.db_path = data_path(name)
-            else:
-                arm.db = connect(name)
-            notice = t["NOTICE"] if i == PRE else None
-            if args.plugin:
-                h = ask_tool(arm, t, q, i + 1, total, feedback, notice, calls, icl_history(t, past))
-            else:
-                h = ask(arm, t, q, i + 1, total, feedback, notice, calls)
-            h["claude"] = meta["claude"]  # meta.json holds only the last call's version
-            rows.write(json.dumps(h) + "\n")
-            rows.flush()
-            done.append(h)
-            feedback = finished(h, i, q)
-            if quiet:  # no verdict while a study runs: nobody stops it on what the answers look like
-                print("run %d arm %s q%d of %d done $%.3f %s" % (args.run, args.arm, i + 1, len(sequence), h["cost_usd"],
-                                                                h.get("extract", "")), flush=True)
-            else:
-                print("q%d id %s %s queries %d $%.3f %s" % (i + 1, q["question_id"], "right" if h["correct"] else "wrong",
-                                                            h["num_queries"], h["cost_usd"], h.get("extract", "")),
-                      flush=True)
+        marker = os.path.join(out, MARKER)
+        with open(rows_path, "a") as rows, open(os.path.join(out, "calls.jsonl"), "a") as calls:
+            for i, q in enumerate(sequence):
+                if i < len(done):
+                    feedback = finished(done[i], i, q)
+                    continue
+                used = spent(out)
+                if used >= args.max_usd or (study and study["over"]()):
+                    print("stopped before run %d arm %s q%d: at --max-usd-total" % (args.run, args.arm, i + 1) if study
+                          else "stopped: $%.2f spent, at --max-usd %.2f" % (used, args.max_usd), flush=True)
+                    within = False
+                    break
+                with open(marker, "w") as fh:
+                    fh.write("question %d\n" % (i + 1))
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                if flags["per_question"]:
+                    folder = os.path.join(os.path.dirname(os.path.dirname(arm.base)), "q%02d" % (i + 1), "proj")
+                    shutil.rmtree(folder, ignore_errors=True)
+                    arm.set_folder(folder)
+                    arm.new_home("home-q%02d" % (i + 1))
+                name = "products.db" if i < PRE else "products_drifted.db"
+                if args.plugin:
+                    arm.db_path = data_path(name)
+                else:
+                    arm.db = connect(name)
+                notice = t["NOTICE"] if i == PRE else None
+                if args.plugin:
+                    h = ask_tool(arm, t, q, i + 1, total, feedback, notice, calls, icl_history(t, past))
+                    h.update(observed(arm, h))
+                else:
+                    h = ask(arm, t, q, i + 1, total, feedback, notice, calls)
+                h["claude"] = meta["claude"]  # meta.json holds only the last call's version
+                h["manifest"] = meta["manifest"]
+                rows.write(json.dumps(h) + "\n")
+                rows.flush()
+                os.fsync(rows.fileno())
+                os.remove(marker)
+                done.append(h)
+                feedback = finished(h, i, q)
+                if quiet:  # no verdict while a study runs: nobody stops it on what the answers look like
+                    print("run %d arm %s q%d of %d done $%.3f %s" % (args.run, args.arm, i + 1, len(sequence),
+                                                                     h["cost_usd"], h.get("extract", "")), flush=True)
+                else:
+                    print("q%d id %s %s queries %d $%.3f %s" % (
+                        i + 1, q["question_id"], "right" if h["correct"] else "wrong", h["num_queries"], h["cost_usd"],
+                        h.get("extract", "")), flush=True)
     if not quiet:
         print(json.dumps(summary(out), indent=2))
     return within
@@ -969,16 +1252,11 @@ def facts(mhome):
     return count
 
 
-def builtin_memory(out, folder):
+def builtin_memory(out):
     """The files of Claude Code's built-in memory at the end of a run and their characters, over every home of `out`."""
-    name = slug(os.path.realpath(folder))
-    files = chars = 0
-    for home in glob.glob(os.path.join(glob.escape(out), "home*")):
-        for top, _, names in os.walk(os.path.join(home, ".claude", "projects", name, "memory")):
-            for n in names:
-                with open(os.path.join(top, n), errors="replace") as fh:
-                    files, chars = files + 1, chars + len(fh.read())
-    return dict(memory_files=files, memory_chars=chars)
+    found = [folder_size(d) for d in
+             glob.glob(os.path.join(glob.escape(out), "home*", ".claude", "projects", "*", "memory"))]
+    return dict(memory_files=sum(f for f, _ in found), memory_chars=sum(c for _, c in found))
 
 
 def summary(out):
@@ -989,13 +1267,14 @@ def summary(out):
     s = dict(arm=meta["arm"], run=meta["run"], questions=m["questions"], correct=m["correct"],
              accuracy=round(m["accuracy"], 3), avg_queries=round(m["avg_queries"], 2), score=round(m["score"], 3),
              agent_usd=round(sum(h["cost_usd"] for h in rows), 3), agent_calls=sum(h["turns"] for h in rows),
-             unparsed=sum(h.get("unparsed", False) for h in rows), **builtin_memory(out, meta["folder"]))
+             unparsed=sum(h.get("unparsed", False) for h in rows), **builtin_memory(out))
     log = os.path.join(out, "monot", "log", "monot.jsonl")
     if os.path.exists(log):
         lines = read(log)
         recalls = [e for e in lines if e.get("event") == "recall"]
         picks = [e for e in lines if e.get("event") == "pick"]
-        runs = [e for e in lines if e.get("event") == "extract" and "to" in e]
+        # An extraction run ends with its cursor (`to`, with `skip` when no model was asked) or with a strike.
+        runs = [e for e in lines if e.get("event") == "extract" and ("to" in e or "strike" in e)]
         s.update(monot_usd=round(monot_cost(lines), 3),
                  index_size_last=recalls[-1].get("index_size") if recalls else 0,
                  injections=sum(len(e.get("injected") or []) for e in recalls),
@@ -1004,7 +1283,9 @@ def summary(out):
                  delivered=sum(1 for e in lines if e.get("event") == "deliver"),
                  pick_drops=dict(Counter(e["reason"] for e in lines if e.get("event") == "pick_drop")),
                  mcp_calls=sum(1 for e in lines if e.get("event") == "mcp"),
-                 extract_runs=len(runs), strikes=sum(1 for e in lines if e.get("event") == "extract" and "strike" in e),
+                 extract_attempted=len(runs), extract_skipped=sum("skip" in e for e in runs),
+                 extract_done=sum("to" in e and "skip" not in e for e in runs),
+                 strikes=sum(1 for e in runs if "strike" in e),
                  rot_drops=sum((e.get("dropped") or {}).get("rot", 0) for e in recalls),
                  facts=facts(os.path.join(out, "monot")))
     s["usd"] = round(s["agent_usd"] + s.get("monot_usd", 0), 3)
@@ -1031,49 +1312,76 @@ def run_range(text):
     out = []
     for part in text.split(","):
         first, dash, last = part.partition("-")
-        out += range(int(first), int(last if dash else first) + 1)
-    if not out or len(set(out)) != len(out):
-        raise argparse.ArgumentTypeError("no run index, or one twice: %r" % text)
+        first, last = int(first), int(last if dash else first)
+        if last < first:
+            raise argparse.ArgumentTypeError("a descending range: %r" % part)
+        out += range(first, last + 1)
+    if len(set(out)) != len(out):
+        raise argparse.ArgumentTypeError("a run index twice: %r" % text)
     return out
 
 
-def run_dirs(root):
-    return sorted(os.path.dirname(p) for p in glob.glob(os.path.join(glob.escape(root), "*", "meta.json")))
+def money(text):
+    value = float(text)
+    if not (value > 0 and math.isfinite(value)):
+        raise argparse.ArgumentTypeError("a spend limit is a positive finite number, not %r" % text)
+    return value
+
+
+def arm_run(root, arm, k, limit):
+    """One arm-run of a study, in its own process: checks the manifest again, then runs what is left of it."""
+    global CLAUDE
+    m = read_manifest(root)
+    digest = pin_study(root, manifest(m["runs"], m["arms"], m["questions"], m["monot"]["path"], m["claude"]["path"]))
+    CLAUDE = m["claude"]["path"]
+    one = parser().parse_args(["run", "--plugin", "--arm", arm, "--run", str(k), "--questions", str(m["questions"]),
+                               "--out", os.path.join(root, "run%d-%s" % (k, arm))])
+    one.max_usd = math.inf  # the study's limit is over the whole root
+    pinned = dict(digest=digest, monot=m["monot"]["path"], over=lambda: total_spend(root) >= limit)
+    if not run(one, quiet=True, study=pinned):
+        sys.exit(3)
 
 
 def study(args):
-    """Every (run index, arm) with --plugin in DIR/run<k>-<arm>, run index outer. A second call resumes. Before each
-    arm-run and each question it sums the spend of every run directory under DIR, which only reads, so processes of
-    different arms can share DIR; each can pass the limit by one question."""
+    """Every (run index, arm) with --plugin in DIR/run<k>-<arm>. For each run index in order, one child process per arm
+    at the same time, and all of them end before the next run index. A second call resumes; an arm-run that was cut off
+    inside a question is set aside and run again. Before each arm-run and each question the spend of every run directory
+    is summed, so each of the processes can pass the limit by one question."""
     root, limit = os.path.abspath(args.root), args.max_usd_total
-    if not args.arms or set(args.arms) - set("abcd") or len(set(args.arms)) != len(args.arms):
-        sys.exit("--arms takes each of a, b, c and d once at most")
-    binary = shutil.which("monot") or sys.exit("study needs monot on PATH")
-    want = dict(model=MODEL, effort=EFFORT, pin=PIN, monot_sha256=sha256(binary),
-                questions=min(args.questions, PRE + POST))
-    for d in run_dirs(root):
-        changed = differing([want, read_meta(d)], SAME_STUDY)
-        if changed:
-            sys.exit("%s differs from this study in %s" % (d, ", ".join(changed)))
-    total = lambda: sum(spent(d) for d in glob.glob(os.path.join(glob.escape(root), "*")))
+    if not args.arms or set(args.arms) - set(ARMS) or len(set(args.arms)) != len(args.arms):
+        sys.exit("--arms takes each of %s once at most" % ", ".join(ARMS))
+    count = min(args.questions, PRE + POST)
+    pin_study(root, manifest(args.runs, args.arms, count, args.monot, args.claude))
     for k in args.runs:
+        todo = []
         for arm in args.arms:
             out = os.path.join(root, "run%d-%s" % (k, arm))
-            if len(whole_lines(os.path.join(out, "questions.jsonl"))) >= want["questions"]:
-                continue
-            used = total()
-            if used > limit:
-                print("stopped before run %d arm %s: $%.2f spent, over --max-usd-total %.2f" % (k, arm, used, limit))
-                sys.exit(3)
-            one = parser().parse_args(["run", "--plugin", "--arm", arm, "--run", str(k), "--out", out,
-                                       "--binary", binary, "--questions", str(want["questions"])])
-            one.max_usd = limit - used + spent(out)  # run() counts this directory's earlier rows against it
-            if not run(one, quiet=True, over=lambda: total() > limit):
-                sys.exit(3)
-
-
-def regret(h):
-    return h["num_queries"] if h["correct"] else BUDGET
+            if os.path.isdir(out):
+                with lock(out):
+                    why = interrupted(out)
+                    if why:
+                        set_aside(out)
+                        print("set aside run %d arm %s: %s" % (k, arm, why), flush=True)
+            if len(whole_lines(os.path.join(out, "questions.jsonl"))) < count:
+                todo.append(arm)
+        if not todo:
+            continue
+        used = total_spend(root)
+        if used >= limit:
+            print("stopped before run %d: $%.2f spent, at --max-usd-total %.2f" % (k, used, limit))
+            sys.exit(3)
+        sys.stdout.flush()  # or each child prints what is still in the buffer
+        # fork: a child holds the same code and settings as this process.
+        fork = multiprocessing.get_context("fork")
+        children = {arm: fork.Process(target=arm_run, args=(root, arm, k, limit)) for arm in todo}
+        for child in children.values():
+            child.start()
+        for child in children.values():
+            child.join()
+        failed = {arm: child.exitcode for arm, child in children.items() if child.exitcode}
+        if failed:
+            print("run %d: %s" % (k, ", ".join("arm %s exit %d" % f for f in failed.items())), flush=True)
+            sys.exit(3 if set(failed.values()) == {3} else 1)
 
 
 def t_interval(means):
@@ -1083,30 +1391,6 @@ def t_interval(means):
         return None
     mid, half = sum(means) / n, T975[min(n - 1, len(T975)) - 1] * statistics.stdev(means) / n ** 0.5
     return [mid - half, mid + half]
-
-
-def bootstrap(clusters):
-    """The 95% percentile interval of the mean difference when whole questions are resampled. A cluster holds one
-    question's integer regret differences from every run index."""
-    rng, sums = random.Random(STAT_SEED), [(sum(c), len(c)) for c in clusters]
-    means = []
-    for _ in range(RESAMPLES):
-        drawn = rng.choices(sums, k=len(sums))
-        means.append(sum(s for s, _ in drawn) / (BUDGET * sum(n for _, n in drawn)))
-    means.sort()
-    cut = RESAMPLES // 40  # 2.5% off each end
-    return [means[cut], means[-cut - 1]]
-
-
-def sign_flip(values):
-    """Two-sided p of mean 0 under random signs: every sign pattern up to EXACT_FLIPS values, else RESAMPLES of them."""
-    seen = abs(sum(values)) - 1e-9
-    extreme = lambda signs: abs(sum(s * v for s, v in zip(signs, values))) >= seen
-    if len(values) <= EXACT_FLIPS:
-        return sum(map(extreme, itertools.product((1, -1), repeat=len(values)))) / 2 ** len(values)
-    rng = random.Random(STAT_SEED)
-    hits = sum(extreme(rng.choices((1, -1), k=len(values))) for _ in range(RESAMPLES))
-    return (hits + 1) / (RESAMPLES + 1)
 
 
 def paired(x, y, k):
@@ -1123,26 +1407,16 @@ def mean_difference(pairs):
     return sum(regret(b) - regret(a) for a, b in pairs) / (BUDGET * len(pairs)) if pairs else None
 
 
-def contrast_run_means(x, y):
-    """The mean difference of each run index that both hold, in run index order."""
-    return [mean_difference(paired(x, y, k)) for k in sorted(set(x) & set(y))]
-
-
 def contrast(x, y):
     """x minus y over the run indexes complete in both, paired by run index and question id. `x` and `y` map a run index
     to its question rows."""
     shared = sorted(set(x) & set(y))
     if not shared:
         return None
-    pairs, means = [p for k in shared for p in paired(x, y, k)], contrast_run_means(x, y)
-    diff = mean_difference
-    by_question = {}
-    for a, b in pairs:
-        by_question.setdefault(a["question_id"], []).append(regret(b) - regret(a))
-    clusters = [by_question[q] for q in sorted(by_question)]
+    by_run = [paired(x, y, k) for k in shared]
+    pairs, means, diff = [p for run in by_run for p in run], [mean_difference(run) for run in by_run], mean_difference
     return dict(runs=shared, pairs=len(pairs), difference=diff(pairs), run_differences=means,
-                t_interval=t_interval(means), bootstrap_interval=bootstrap(clusters),
-                sign_flip_p=sign_flip([sum(c) / (BUDGET * len(c)) for c in clusters]), clusters=len(clusters),
+                t_interval=t_interval(means),
                 first_half=diff([(a, b) for a, b in pairs if a["question_num"] <= PRE]),
                 second_half=diff([(a, b) for a, b in pairs if a["question_num"] > PRE]),
                 accuracy_difference=(sum(a["correct"] for a, _ in pairs) - sum(b["correct"] for _, b in pairs)) / len(pairs),
@@ -1150,155 +1424,185 @@ def contrast(x, y):
                 only_second_right=sum(1 for a, b in pairs if b["correct"] and not a["correct"]))
 
 
-def verdict(interval, margin):
+def verdict(interval, margin=MARGIN):
     """The c minus b decision from the primary interval, the rules in this order."""
     if interval:
         low, high = interval
         inside = -margin < low and high < margin
         also = " (the whole interval also lies inside the margin of %g)" % margin if inside else ""
         if low > 0:
-            return "Monot helps" + also
+            return "c above b" + also
         if high < 0:
-            return "Monot hurts" + also
+            return "c below b" + also
         if inside:
             return "no difference at %g" % margin
     return "inconclusive at this sample size"
 
 
-def monot_totals(per_run, rows):
-    """Arm c's counters of summary() added over the run indexes, and how each question's extraction ended."""
+def monot_totals(per_run, runs):
+    """A Monot arm's counters of summary() added over the run indexes, and what the question rows say. `runs` holds the
+    question rows of each run index."""
+    rows = [h for run in runs for h in run]
     out = {}
-    for key in ("injections", "picks", "picks_with_memory", "delivered", "mcp_calls", "extract_runs", "strikes",
-                "rot_drops"):
+    for key in ("injections", "picks", "picks_with_memory", "delivered", "extract_attempted", "extract_skipped",
+                "extract_done", "strikes", "rot_drops"):
         out[key] = sum(s.get(key, 0) for s in per_run)
     for key in ("pick_skips", "pick_drops", "facts"):
         out[key] = dict(sum((Counter(s.get(key, {})) for s in per_run), Counter()))
+    out["mcp_calls_by_tool"] = dict(sum((Counter(h.get("monot_mcp", {})) for h in rows), Counter()))
     out["index_size_last"] = [s.get("index_size_last", 0) for s in per_run]
+    out["first_question_at_index_%d" % INDEX_GATE] = [
+        next((h["question_num"] for h in run if (h.get("index_size") or 0) >= INDEX_GATE), None) for run in runs]
     out["extraction_ends"] = dict(Counter(h.get("extract", "none") for h in rows))
     return out
 
 
+def fault(out, sequence, digest):
+    """Why `out` is not a finished arm-run of this study, or None."""
+    if not os.path.isdir(out):
+        return "missing"
+    why = interrupted(out)
+    if why:
+        return why
+    rows = whole_lines(os.path.join(out, "questions.jsonl"))
+    if len(rows) != len(sequence):
+        return "%d of %d rows" % (len(rows), len(sequence))
+    for num, (h, q) in enumerate(zip(rows, sequence), 1):
+        if (h.get("question_num"), h.get("question_id")) != (num, q["question_id"]):
+            return "row %d is not question id %s of the pinned order" % (num, q["question_id"])
+        if h.get("manifest") != digest:
+            return "row %d carries another manifest" % num
+        counts = [h.get("num_queries"), h.get("query_tool_calls")]
+        if not (all(type(h.get(k)) is bool for k in ("correct", "out_of_scope")) and isinstance(h.get("session"), str)
+                and all(type(n) is int and n >= 0 for n in counts) and counts[0] <= BUDGET + 1
+                and isinstance(h.get("cost_usd"), (int, float))):
+            return "row %d has a missing or invalid score field" % num
+    return None
+
+
 def load_study(root):
-    """The metas of a study root, the question rows of each arm's complete run indexes by (arm, run), their
-    directories, the run directories left out, and the Claude Code versions the rows name."""
-    dirs = run_dirs(root) or sys.exit("no run directory under %s" % root)
-    metas = {d: read_meta(d) for d in dirs}
-    changed = differing(metas.values(), SAME_STUDY)
-    if changed:
-        sys.exit("run directories of %s differ in %s" % (root, ", ".join(changed)))
-    done, dirs_of, incomplete, seen, claude = {}, {}, [], set(), set()
-    for d, meta in metas.items():
-        arm, k = meta["arm"], meta["run"]
-        if (arm, k) in seen:
-            sys.exit("two run directories hold run index %d of arm %s" % (k, arm))
-        seen.add((arm, k))
-        rows = whole_lines(os.path.join(d, "questions.jsonl"))
-        claude |= {h["claude"] for h in rows if "claude" in h}
-        if len({h["question_id"] for h in rows}) != len(rows):
-            sys.exit("%s holds a question twice" % d)
-        if len(rows) < meta["questions"]:
-            incomplete.append(dict(directory=os.path.basename(d), rows=len(rows), planned=meta["questions"]))
-            continue
-        done.setdefault(arm, {})[k] = rows
-        dirs_of.setdefault(arm, {})[k] = d
-    return metas, done, dirs_of, incomplete, claude
+    """The manifest of a study root, the question rows of each finished arm-run by (arm, run index), the run indexes
+    that every planned arm finished, what is missing or unexpected, and the arm-runs that were set aside, by arm."""
+    m = read_manifest(root)
+    digest = sha256(manifest_path(root))
+    if m["margin"] != MARGIN:
+        sys.exit("the manifest's margin %s differs from the fixed margin %g" % (m["margin"], MARGIN))
+    for name in (QUESTIONS, POST_QUESTIONS):
+        if sha256(data_path(name)) != m["clone_sha256"][name]:
+            sys.exit("%s differs from the study's manifest" % name)
+    pre, post = questions()
+    planned = [(k, arm) for k in m["runs"] for arm in m["arms"]]
+    problems, aside = [], {arm: 0 for arm in m["arms"]}
+    for path, k, arm, failed in run_dirs(root):
+        if failed:
+            aside[arm] = aside.get(arm, 0) + 1
+        elif (k, arm) not in planned:
+            problems.append("%s: not planned" % os.path.basename(path))
+    done = {}
+    for k, arm in planned:
+        out = os.path.join(root, "run%d-%s" % (k, arm))
+        why = fault(out, order(pre, post, k)[:m["questions"]], digest)
+        if why:
+            problems.append("run%d-%s: %s" % (k, arm, why))
+        else:
+            done.setdefault(arm, {})[k] = whole_lines(os.path.join(out, "questions.jsonl"))
+    complete = [k for k in m["runs"] if all(k in done.get(arm, {}) for arm in m["arms"])]
+    return m, {arm: {k: runs[k] for k in complete} for arm, runs in done.items()}, complete, problems, aside
 
 
-def plan(root, margin=MARGIN):
-    """The blinded sample size re-estimation: from the c minus b differences of the complete run indexes it takes only
-    their number and standard deviation. No mean, score, interval or verdict leaves this function."""
-    done = load_study(root)[1]
-    c = contrast_run_means(done.get("c", {}), done.get("b", {}))
-    n = len(c)
-    if n < 2:
-        sys.exit("--plan needs 2 complete run indexes of c and b, found %d" % n)
-    s = statistics.stdev(c)
-    width = {r: T975[min(r - 1, len(T975)) - 1] * s / r ** 0.5 for r in range(n, max(n, RMAX) + 1)}
-    needed = next((r for r in width if width[r] <= margin), None)
-    return dict(complete_run_indexes=n, sd=s, margin=margin, rmax=RMAX, half_width={str(r): w for r, w in width.items()},
-                runs_needed=needed)
-
-
-def plan_text(p):
-    return "\n".join(
-        ["Complete run indexes: %d" % p["complete_run_indexes"],
-         "Standard deviation s of the per-run-index c-b score differences: %.4f" % p["sd"], "",
-         "| Run indexes R | Expected half-width |", "|---|---|"]
-        + ["| %s | %.4f |" % (r, w) for r, w in p["half_width"].items()]
-        + ["", "Smallest R with a half-width at or below %g: %s" % (p["margin"], p["runs_needed"] or
-                                                                  "above RMAX (%d)" % p["rmax"])])
-
-
-def stats(root, margin=MARGIN):
-    """The numbers of a study root. A run index counts for an arm only with all its planned question rows."""
-    metas, done, dirs_of, incomplete, claude = load_study(root)
-    dirs = list(metas)
-    versions = {k: {m.get(k) for m in metas.values()} for k in ("claude", "commit", "plugin_version")}
-    versions["claude"] |= claude
-    arms = {}
-    for arm in sorted(done):
-        runs = sorted(done[arm])
-        rows = [h for k in runs for h in done[arm][k]]
-        per_run = [summary(dirs_of[arm][k]) for k in runs]
-        scores = [metrics(done[arm][k])["score"] for k in runs]
-        arms[arm] = dict(runs=runs, questions=len(rows), accuracy=metrics(rows)["accuracy"],
-                         mean_queries=metrics(rows)["avg_queries"], score=sum(scores) / len(scores),
-                         run_scores=dict(zip(map(str, runs), scores)),
+def stats(root, incomplete=False):
+    """The numbers of a study root. Without `incomplete` every planned arm-run must be finished; with it only the run
+    indexes that every planned arm finished are read, and there is no verdict."""
+    m, done, complete, problems, aside = load_study(root)
+    if problems and not incomplete:
+        sys.exit("the planned study is not complete (stats --incomplete reads the complete run indexes):\n  "
+                 + "\n  ".join(problems))
+    arms, models = {}, set()
+    for arm in m["arms"]:
+        if not complete:
+            break
+        runs = [done[arm][k] for k in complete]
+        dirs = [os.path.join(root, "run%d-%s" % (k, arm)) for k in complete]
+        rows = [h for run in runs for h in run]
+        models |= {name for h in rows for name in h.get("models", [])}
+        scores = [metrics(run)["score"] for run in runs]
+        # Arm a has a fresh home and folder per question: its memory is the sum of its questions, else the last row's.
+        kept = lambda key: {str(k): sum(h.get(key, 0) for h in run) if ARMS[arm]["per_question"] else
+                            run[-1].get(key, 0) for k, run in zip(complete, runs)}
+        count = lambda key: sum(bool(h.get(key)) for h in rows)
+        arms[arm] = dict(runs=complete, questions=len(rows), accuracy=metrics(rows)["accuracy"],
+                         mean_queries=metrics(rows)["avg_queries"],
+                         mean_attempts=sum(h["query_tool_calls"] for h in rows) / len(rows),
+                         score=sum(scores) / len(scores), run_scores=dict(zip(map(str, complete), scores)),
                          agent_usd=sum(h["cost_usd"] for h in rows),
-                         monot_usd=sum(monot_cost(whole_lines(os.path.join(dirs_of[arm][k], "monot", "log",
-                                                                          "monot.jsonl"))) for k in runs),
-                         timed_out=sum(h.get("timed_out", False) for h in rows),
-                         unparsed=sum(h.get("unparsed", False) for h in rows),
-                         memory_files=sum(s["memory_files"] for s in per_run),
-                         memory_chars=sum(s["memory_chars"] for s in per_run))
-        if arm == "c":
-            arms[arm]["monot"] = monot_totals(per_run, rows)
+                         monot_usd=sum(monot_cost(whole_lines(os.path.join(d, "monot", "log", "monot.jsonl")))
+                                       for d in dirs),
+                         timed_out=count("timed_out"), unparsed=count("unparsed"), out_of_scope=count("out_of_scope"),
+                         no_transcript=count("no_transcript"), plugin_faults=count("plugin_fault"),
+                         memory_files=kept("memory_files"), memory_chars=kept("memory_chars"),
+                         project_files=kept("project_files"))
+        if ARMS[arm]["monot"]:
+            arms[arm]["monot"] = monot_totals([summary(d) for d in dirs], runs)
     contrasts = {}
     for x, y in CONTRASTS:
         found = contrast(done.get(x, {}), done.get(y, {}))
         if found:
             contrasts["%s-%s" % (x, y)] = found
-    first = metas[dirs[0]]
-    return dict({k: first.get(k) for k in SAME_STUDY}, margin=margin,
-                claude_versions=sorted(filter(None, versions["claude"])),
-                commits=sorted(filter(None, versions["commit"])),
-                plugin_versions=sorted(filter(None, versions["plugin_version"])), incomplete=incomplete,
-                list_spend_all_directories=sum(spent(d) for d in dirs), arms=arms, contrasts=contrasts,
-                verdict=verdict(contrasts.get("c-b", {}).get("t_interval"), margin))
+    share = {}
+    history = contrasts.get("d-b", {}).get("difference")
+    for arm in ("c", "f"):
+        gained = contrast(done.get(arm, {}), done.get("b", {}))
+        if gained and history:
+            share["(%s-b)/(d-b)" % arm] = gained["difference"] / history
+    return dict(incomplete=incomplete, problems=problems, set_aside=aside, runs=m["runs"], complete_runs=complete,
+                questions=m["questions"], margin=m["margin"], model=m["model"], effort=m["effort"], pin=m["pin"],
+                models_reported=sorted(models), harness_commit=m["harness_commit"], plugin_sha256=m["plugin_sha256"],
+                monot={k: m["monot"][k] for k in ("version", "sha256")},
+                claude={k: m["claude"][k] for k in ("version", "sha256")},
+                list_spend_all_directories=total_spend(root), arms=arms, contrasts=contrasts, history_share=share,
+                verdict=None if incomplete or "c-b" not in contrasts
+                else verdict(contrasts["c-b"]["t_interval"], m["margin"]))
 
 
 def markdown(s):
     signed = lambda v: "-" if v is None else "%+.4f" % v
     span = lambda v: "-" if v is None else "%+.4f to %+.4f" % tuple(v)
+    per_run = lambda v: " ".join(map(str, v.values()))
     table_of = lambda head, rows: ["| %s |" % " | ".join(head), "|%s" % ("---|" * len(head))] + [
         "| %s |" % " | ".join(map(str, r)) for r in rows]
-    out = ["# CL-Bench study", "",
-           "Model %s, effort %s, pin %s, monot SHA-256 %s, %d questions per run index." % (
-               s["model"], s["effort"], s["pin"][:7], s["monot_sha256"], s["questions"]),
-           "Claude Code versions: %s. Harness commits: %s. Plugin versions: %s." % tuple(
-               ", ".join(s[k]) or "-" for k in ("claude_versions", "commits", "plugin_versions")),
-           "List spend of every run directory: $%.2f." % s["list_spend_all_directories"]]
-    out += ["Incomplete, left out: %s (%d of %d rows)." % (i["directory"], i["rows"], i["planned"])
-            for i in s["incomplete"]]
+    out = ["# INCOMPLETE - exploratory" if s["incomplete"] else "# CL-Bench study", "",
+           "Model %s, effort %s, CL-Bench %s, %d questions per run index, harness commit %s." % (
+               s["model"], s["effort"], s["pin"][:7], s["questions"], s["harness_commit"][:7]),
+           "%s, SHA-256 %s." % (s["monot"]["version"], s["monot"]["sha256"]),
+           "Claude Code %s, SHA-256 %s." % (s["claude"]["version"], s["claude"]["sha256"]),
+           "Planned run indexes: %s. Complete: %s." % (
+               ",".join(map(str, s["runs"])), ",".join(map(str, s["complete_runs"])) or "none"),
+           "List spend of every run directory, set-aside ones included: $%.2f." % s["list_spend_all_directories"],
+           "Arm-runs set aside: %s." % (", ".join("%s %d" % x for x in s["set_aside"].items()) or "none")]
+    out += ["- %s" % p for p in s["problems"]]
     out += ["", "## Arms", ""] + table_of(
-        ["Arm", "Run indexes", "Questions", "Accuracy", "Mean queries", "Score", "Score per run index", "Agent $",
-         "Monot $", "Timed out (unparsed)", "Memory files", "Memory characters"],
-        [[arm, ",".join(map(str, a["runs"])), a["questions"], "%.3f" % a["accuracy"], "%.2f" % a["mean_queries"],
+        ["Arm", "Questions", "Accuracy", "Mean queries (capped)", "Mean query attempts", "Score", "Score per run index",
+         "Agent $", "Monot $", "Timed out", "Unparsed", "Out of scope", "No transcript", "Plugin faults",
+         "Memory files per run", "Memory characters per run", "Project files per run"],
+        [[arm, a["questions"], "%.3f" % a["accuracy"], "%.2f" % a["mean_queries"], "%.2f" % a["mean_attempts"],
           "%.4f" % a["score"], " ".join("%.3f" % v for v in a["run_scores"].values()), "%.2f" % a["agent_usd"],
-          "%.2f" % a["monot_usd"], "%d (%d)" % (a["timed_out"], a["unparsed"]), a["memory_files"], a["memory_chars"]]
+          "%.2f" % a["monot_usd"], a["timed_out"], a["unparsed"], a["out_of_scope"], a["no_transcript"],
+          a["plugin_faults"], per_run(a["memory_files"]), per_run(a["memory_chars"]), per_run(a["project_files"])]
          for arm, a in s["arms"].items()])
-    if "monot" in s["arms"].get("c", {}):
-        out += ["", "## Monot's counters (arm c)", ""] + table_of(
-            ["Counter", "Total"], [[k, json.dumps(v, sort_keys=True)] for k, v in s["arms"]["c"]["monot"].items()])
-    out += ["", "## Contrasts", "", "Score of the first arm minus the second. c-b is the primary contrast.", ""] + table_of(
-        ["Contrast", "Run indexes", "Difference", "95% t-interval (primary)", "95% bootstrap (secondary)",
-         "Sign-flip p", "Questions 1-20", "Questions 21-40", "Accuracy difference", "Only first right",
-         "Only second right"],
-        [[name, len(c["runs"]), signed(c["difference"]), span(c["t_interval"]), span(c["bootstrap_interval"]),
-          "%.4f" % c["sign_flip_p"], signed(c["first_half"]), signed(c["second_half"]),
-          signed(c["accuracy_difference"]), c["only_first_right"], c["only_second_right"]]
+    for arm, a in s["arms"].items():
+        if "monot" in a:
+            out += ["", "## Monot's counters (arm %s)" % arm, ""] + table_of(
+                ["Counter", "Total"], [[k, json.dumps(v, sort_keys=True)] for k, v in a["monot"].items()])
+    out += ["", "## Contrasts", "", "Score of the first arm minus the second. c-b is primary, f-e the key secondary.",
+            ""] + table_of(
+        ["Contrast", "Run indexes", "Difference", "95% t-interval", "Questions 1-20", "Questions 21-40",
+         "Accuracy difference", "Only first right", "Only second right"],
+        [[name, len(c["runs"]), signed(c["difference"]), span(c["t_interval"]), signed(c["first_half"]),
+          signed(c["second_half"]), signed(c["accuracy_difference"]), c["only_first_right"], c["only_second_right"]]
          for name, c in s["contrasts"].items()])
-    out += ["", "**Verdict (c-b, primary interval, margin %g): %s**" % (s["margin"], s["verdict"])]
+    out += [""] + ["Share of the history gain %s: %.2f." % x for x in s["history_share"].items()]
+    if s["verdict"]:
+        out += ["", "**Verdict (c-b, margin %g): %s**" % (s["margin"], s["verdict"])]
     return "\n".join(out)
 
 
@@ -1308,10 +1612,10 @@ def parser():
     sub.add_parser("fetch")
     sub.add_parser("check-port")
     r = sub.add_parser("run")
-    r.add_argument("--arm", choices="abcd", required=True)
+    r.add_argument("--arm", choices=list(ARMS), required=True)
     r.add_argument("--run", type=int, default=0, help="run index: picks the question order")
     r.add_argument("--questions", type=int, default=PRE + POST)
-    r.add_argument("--max-usd", type=float, default=15.0, help="stop before the next question past this list spend")
+    r.add_argument("--max-usd", type=money, default=15.0, help="stop before the next question at this list spend")
     r.add_argument("--binary", default=BINARY)
     r.add_argument("--model", default=MODEL, help="the answering agent's model")
     r.add_argument("--out", help="run directory; an existing one resumes after its last question")
@@ -1329,15 +1633,15 @@ def parser():
     st = sub.add_parser("study")
     st.add_argument("--root", required=True, help="holds one run<k>-<arm> directory per arm-run; a second call resumes")
     st.add_argument("--runs", type=run_range, required=True, help="run indexes, as 0-4, 9 or 0,2")
-    st.add_argument("--arms", default="abcd")
-    st.add_argument("--max-usd-total", type=float, required=True, help="exit 3 past this list spend of the whole root")
+    st.add_argument("--arms", default="".join(ARMS))
+    st.add_argument("--max-usd-total", type=money, required=True, help="exit 3 at this list spend of the whole root")
     st.add_argument("--questions", type=int, default=PRE + POST)
+    st.add_argument("--monot", required=True, help="absolute path of the pinned monot")
+    st.add_argument("--claude", required=True, help="absolute path of the pinned claude executable")
     sm = sub.add_parser("stats")
     sm.add_argument("root")
     sm.add_argument("--json", dest="json_out", help="write the same numbers to this file")
-    sm.add_argument("--margin", type=float, default=MARGIN)
-    sm.add_argument("--plan", action="store_true",
-                    help="only the sample size of stage 2: no mean, score, interval or verdict")
+    sm.add_argument("--incomplete", action="store_true", help="only the complete run indexes, and no verdict")
     return p
 
 
@@ -1352,11 +1656,10 @@ def main(argv=None):
     elif a.cmd == "study":
         study(a)
     elif a.cmd == "stats":
-        s = (plan if a.plan else stats)(a.root, a.margin)
-        print((plan_text if a.plan else markdown)(s))
+        s = stats(a.root, a.incomplete)
+        print(markdown(s))
         if a.json_out:
-            with open(a.json_out, "w") as fh:
-                json.dump(s, fh, indent=2)
+            write_json(a.json_out, s)
     else:
         report(a.dirs)
 

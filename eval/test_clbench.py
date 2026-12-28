@@ -1,10 +1,15 @@
 """Unit tests for clbench.py on made-up templates, questions and databases, with a fake `claude` and `monot`."""
 import contextlib
+import glob
 import io
 import json
+import math
 import os
+import random
+import re
 import shutil
 import sqlite3
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -269,6 +274,9 @@ class Plugin(unittest.TestCase):
             self.assertEqual(run(), clbench_sql.OVER)
         sql.assert_not_called()
         self.assertEqual(clbench.calls_in(count), 16)
+        lines = clbench.whole_lines(count)
+        self.assertEqual(lines[0], ["SELECT 7", "1/15 14\n7\n-\n7"])
+        self.assertEqual(lines[-1], ["SELECT 7", clbench_sql.OVER])
 
     def test_the_server_lists_one_tool_and_answers_a_call(self):
         ask = lambda method, params=None: clbench_sql.reply(dict(id=1, method=method, params=params), lambda s: s)
@@ -279,21 +287,84 @@ class Plugin(unittest.TestCase):
         self.assertIsNone(clbench_sql.reply(dict(method="notifications/initialized"), None))
 
     def test_one_prompt_then_one_repair_on_the_same_session(self):
-        t = dict(T, QUESTION_TEMPLATE="{question_text}\nActions:\n")
+        t = {k: v for k, v in T.items() if k != "MEMORY"}
+        t["QUESTION_TEMPLATE"] = "{question_text}\nActions:\n"
         for used, right in ((3, True), (16, False)):
             arm = mock.Mock(mhome=None)
             arm.count.return_value = os.path.join(self.dir, "count%d" % used)
             arm.end.return_value = {}
             with open(arm.count.return_value, "w") as fh:
                 fh.write("x\n" * used)
-            arm.claude.side_effect = [dict(result="no json", total_cost_usd=0.5),
-                                      dict(result='{"action": "ANSWER", "content": "7"}', total_cost_usd=0.25)]
+            replies = [dict(result="no json", total_cost_usd=0.5, modelUsage={"made-up-model": {}}),
+                       dict(result='{"action": "ANSWER", "content": "7"}', total_cost_usd=0.25)]
+
+            def claude(text, sid, first, seen):
+                seen(replies[0], 1.0)
+                return replies.pop(0)
+            arm.claude.side_effect = claude
             q = dict(question_id="made-up", question="How many?", answer="7", answer_type="integer")
             h = clbench.ask_tool(arm, t, q, 1, 40, None, None, mock.Mock())
             first, second = arm.claude.call_args_list
             self.assertEqual((first.args[1], first.args[2], second.args[2]), (second.args[1], True, False))
             self.assertEqual((h["correct"], h["budget_exceeded"], h["num_queries"], h["turns"], h["cost_usd"]),
                              (right, not right, used, 2, 0.75))
+            self.assertEqual((h["timed_out"], h["unparsed"], h["models"]), (False, False, ["made-up-model"]))
+
+    def test_a_timeout_and_an_unreadable_reply_are_recorded_apart(self):
+        t = dict(T, QUESTION_TEMPLATE="{question_text}\nActions:\n")
+        del t["MEMORY"]
+        q = dict(question_id="made-up", question="How many?", answer="7", answer_type="integer")
+        for reply, want in ((dict(timed_out=True, result=""), (True, False)), (dict(result="no json"), (False, True))):
+            arm = mock.Mock(mhome=None)
+            arm.count.return_value = os.path.join(self.dir, "none")
+            arm.end.return_value = {}
+            arm.claude.return_value = reply
+            h = clbench.ask_tool(arm, t, q, 1, 40, None, None, mock.Mock())
+            self.assertEqual((h["timed_out"], h["unparsed"], h["correct"]), want + (False,))
+            self.assertEqual(clbench.feedback_of(T, h, 1, q), "1 timed out, was 7")
+
+    def test_a_failed_call_is_retried_in_the_same_session_and_each_attempt_has_its_own_cost(self):
+        arm = clbench.Arm("b", self.dir, "unused")
+        arm.env, arm.projects = {}, self.dir
+        reply = lambda code, **r: mock.Mock(stdout=json.dumps(r), stderr="", returncode=code)
+        # A resumed call reports the whole session: 0.25, 0.25 again (nothing new), then 0.75.
+        replies = [reply(1, is_error=True, total_cost_usd=0.25), reply(1, is_error=True, total_cost_usd=0.25),
+                   reply(0, result="ok", total_cost_usd=0.75)]
+        seen = []
+        with mock.patch.object(clbench, "RETRY_WAITS", (30, 120, 600)), mock.patch.object(clbench.time, "sleep") as nap, \
+                mock.patch.object(clbench.subprocess, "run", side_effect=replies) as run:
+            r = arm.claude("How many?", "s1", True, lambda r, s: seen.append(r["total_cost_usd"]))
+        self.assertEqual((r["result"], seen), ("ok", [0.25, 0.0, 0.5]))
+        self.assertEqual([c.args[0] for c in nap.call_args_list], [0, 30, 120])
+        self.assertEqual({c.kwargs["input"] for c in run.call_args_list}, {"How many?"})
+        self.assertNotIn("How many?", run.call_args.args[0], "the prompt goes through standard input")
+        with mock.patch.object(clbench, "RETRY_WAITS", (0, 0, 0)), \
+                mock.patch.object(clbench.subprocess, "run", return_value=reply(1, is_error=True)) as run, \
+                self.assertRaisesRegex(SystemExit, "claude failed 4 times"):
+            arm.claude("How many?", "s2", True)
+        self.assertEqual(run.call_count, 4)
+
+    def test_the_hooks_call_the_pinned_monot_by_its_path(self):
+        out = clbench.plugin_copy(clbench.PLUGIN, os.path.join(self.dir, "plugin"), monot="/made/up/monot-9")
+        with open(os.path.join(out, "hooks", "hooks.json")) as fh:
+            hooks = [h["command"] for groups in json.load(fh)["hooks"].values() for g in groups for h in g["hooks"]]
+        for command in hooks:
+            self.assertIn("command -v /made/up/monot-9 ", command)
+            self.assertIn("exec env %s /made/up/monot-9 " % clbench.ENTRYPOINT, command)
+
+    def test_extraction_runs_are_counted_as_attempted_skipped_and_done(self):
+        os.makedirs(os.path.join(self.dir, "monot", "log"))
+        with open(os.path.join(self.dir, "meta.json"), "w") as fh:
+            json.dump(dict(arm="c", run=0), fh)
+        with open(os.path.join(self.dir, "questions.jsonl"), "w") as fh:
+            fh.write(json.dumps(dict(question_id=1, correct=True, num_queries=1, cost_usd=0.0, turns=1)) + "\n")
+        with open(os.path.join(self.dir, "monot", "log", "monot.jsonl"), "w") as fh:
+            for e in (dict(session="s1", to=5), dict(session="s2", to=5, skip="model provider"),
+                      dict(session="s3", strike="made up"), dict(skip="account"), dict(off="made up")):
+                fh.write(json.dumps(dict(e, event="extract")) + "\n")
+        got = clbench.summary(self.dir)
+        self.assertEqual((got["extract_attempted"], got["extract_skipped"], got["extract_done"], got["strikes"]),
+                         (3, 1, 1, 1))
 
     def test_counts_come_from_the_sessions_own_log_lines(self):
         lines = [dict(event="recall", session="s1", injected=["a", "b"]), dict(event="pick", session="s1", memory="a"),
@@ -302,7 +373,8 @@ class Plugin(unittest.TestCase):
                  dict(event="deliver", session="s2")]
         self.assertEqual(clbench.monot_counts(lines, "s1"), dict(
             gate_injections=2, picks_chosen=1, picks_delivered=1, picks_dropped=dict(no_tool_call=1),
-            pick_skips=dict(cap=1), monot_mcp_calls=1))
+            pick_skips=dict(cap=1), monot_mcp_calls=1, index_size=None))
+        self.assertEqual(clbench.monot_counts([dict(event="recall", session="s1", index_size=10)], "s1")["index_size"], 10)
 
 
 class Reading(unittest.TestCase):
@@ -329,59 +401,115 @@ class Reading(unittest.TestCase):
 
 
 FAKE_CLAUDE = r"""#!%s
-import json, os, re, sys
+import json, os, re, sqlite3, sys, time
 args = sys.argv[1:]
 if args == ["--version"]:
     print("9.9.9 (made-up)")
     sys.exit()
 here = os.path.dirname(os.path.abspath(__file__))
-count = json.loads(args[args.index("--mcp-config") + 1])["mcpServers"]["sql"]["env"]["CLBENCH_COUNT"]
+prompt = sys.stdin.read()
+server = json.loads(args[args.index("--mcp-config") + 1])["mcpServers"]["sql"]["env"]
+count = server["CLBENCH_COUNT"]
+out = os.path.dirname(os.path.dirname(count))
+arm = out[-1]
+sid = os.path.basename(count)
+num = int(re.findall(r"Q (\d+)/", prompt)[-1])
+def control(name):
+    path = os.path.join(here, name)
+    return open(path).read().split() if os.path.exists(path) else []
 with open(os.path.join(here, "asked.jsonl"), "a") as fh:
-    fh.write(json.dumps(dict(prompt=args[-1], home=os.environ["HOME"], out=os.path.dirname(os.path.dirname(count)),
-                             cwd=os.getcwd(), found=sorted(os.listdir(".")))) + "\n")
+    fh.write(json.dumps(dict(prompt=prompt, argv=args, home=os.environ["HOME"], path=os.environ["PATH"], out=out,
+                             updater=os.environ.get("DISABLE_AUTOUPDATER"), cwd=os.getcwd(),
+                             found=sorted(os.listdir(".")), at=time.monotonic())) + "\n")
+together = control("together")  # every arm's first call waits for the others: only parallel children get past
+if together and num == 1:
+    end = time.monotonic() + 20
+    while True:
+        with open(os.path.join(here, "asked.jsonl")) as fh:
+            if len({json.loads(l)["out"] for l in fh if l.endswith("\n")}) >= int(together[0]):
+                break
+        if time.monotonic() > end:
+            sys.exit("made-up: the arms did not run at the same time")
+        time.sleep(0.02)
+if "%%s%%d" %% (arm, num) in control("fail"):
+    print(json.dumps(dict(is_error=True, result="made-up outage", total_cost_usd=0)))
+    sys.exit(1)
+db = sqlite3.connect(server["CLBENCH_DB"])
+value = db.execute("SELECT n FROM itm_x").fetchone()[0]
 with open(count, "a") as fh:
-    fh.write(json.dumps("SELECT n FROM itm_x") + "\n")
-memory = os.path.join(os.environ["HOME"], ".claude", "projects", re.sub(r"[^A-Za-z0-9]", "-", os.getcwd()), "memory")
+    fh.write(json.dumps(["SELECT n FROM itm_x", "stage %%d" %% value]) + "\n")
+project = os.path.join(os.environ["HOME"], ".claude", "projects", re.sub(r"[^A-Za-z0-9]", "-", os.getcwd()))
+memory = os.path.join(project, "memory")
 os.makedirs(memory, exist_ok=True)
 with open(os.path.join(memory, "note.md"), "w") as fh:
     fh.write("note")
 with open("stray.txt", "w") as fh:
     fh.write("left behind")
-if "MONOT_HOME" in os.environ:
-    os.makedirs(os.path.join(os.environ["MONOT_HOME"], "log"), exist_ok=True)
-    with open(os.path.join(os.environ["MONOT_HOME"], "log", "monot.jsonl"), "a") as fh:
-        fh.write(json.dumps(dict(event="pick", session="s", tokens_in=1000)) + "\n")
-print(json.dumps(dict(result='{"action": "ANSWER", "content": "7"}', total_cost_usd=0.01)))
+uses = [("Write", dict(file_path=os.path.join(memory, "note.md"))), ("Write", dict(file_path="stray.txt")),
+        ("Read", dict(file_path="~/.claude/settings.json")), ("mcp__plugin_monot_monot__history", dict())]
+if "%%s%%d" %% (arm, num) in control("outside"):
+    uses.append(("Read", dict(file_path=os.path.join(here, "asked.jsonl"))))
+with open(os.path.join(project, sid + ".jsonl"), "a") as fh:
+    for k, (name, given) in enumerate(uses):
+        block = dict(type="tool_use", id="%%d" %% k, name=name, input=given)
+        for twice in (0, 1):
+            fh.write(json.dumps(dict(type="assistant", message=dict(content=[block]))) + "\n")
+mhome = os.path.join(out, "monot")
+if arm in "cf":
+    os.makedirs(os.path.join(mhome, "log"), exist_ok=True)
+    os.makedirs(os.path.join(mhome, "extract"), exist_ok=True)
+    with open(os.path.join(mhome, "extract", sid + ".json"), "w") as fh:
+        json.dump(dict(ended=True, cursor=10 ** 9, failed=False, strikes=0), fh)
+    with open(os.path.join(mhome, "log", "monot.jsonl"), "a") as fh:
+        fh.write(json.dumps(dict(event="recall", session=sid, index_size=4 * num)) + "\n")
+        fh.write(json.dumps(dict(event="pick", session=sid, tokens_in=1000)) + "\n")
+resumed = "--resume" in args
+cost = 0.02 if resumed else 0.01  # a resumed call reports the session's whole spend
+text = "no json" if not resumed and "%%s%%d" %% (arm, num) in control("repair") else \
+    '{"action": "ANSWER", "content": "7"}'
+print(json.dumps(dict(result=text, total_cost_usd=cost, modelUsage={"made-up-model": {}})))
 """
 
 
 class Study(unittest.TestCase):
-    """`study` and `run --plugin` end to end: 2 questions before the schema change and 2 after it."""
+    """`study` end to end, each arm-run in its own process: 2 questions before the schema change and 2 after it."""
 
     def setUp(self):
         self.dir = os.path.realpath(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.dir)
         self.bin, self.root = os.path.join(self.dir, "bin"), os.path.join(self.dir, "root")
+        self.clone, self.dirty = os.path.join(self.dir, "clone"), ""
         os.makedirs(self.bin)
-        for name, text in (("claude", FAKE_CLAUDE % sys.executable),
-                           ("monot", "#!/bin/sh\necho 'monot 0.0.0-made-up'\n")):
-            with open(os.path.join(self.bin, name), "w") as fh:
+        self.claude, self.monot = os.path.join(self.bin, "claude"), os.path.join(self.bin, "monot-9")
+        for path, text in ((self.claude, FAKE_CLAUDE % sys.executable),
+                           (self.monot, "#!/bin/sh\necho 'monot 0.0.0-made-up'\n")):
+            with open(path, "w") as fh:
                 fh.write(text)
-            os.chmod(os.path.join(self.bin, name), 0o755)
+            os.chmod(path, 0o755)
+        for name in clbench.CLONE_FILES:
+            os.makedirs(os.path.dirname(os.path.join(self.clone, name)), exist_ok=True)
+            with open(os.path.join(self.clone, name), "w") as fh:
+                fh.write("made up\n")
         for name, n in (("products.db", 1), ("products_drifted.db", 2)):
             db = sqlite3.connect(os.path.join(self.dir, name))
             db.executescript("CREATE TABLE itm_x (n INTEGER); INSERT INTO itm_x VALUES (%d);" % n)
             db.commit()
             db.close()
-        template = dict(T, QUESTION_TEMPLATE="Q {question_num}/{total}: {question_text}\n\nActions:\n {queries_used}",
+        template = dict(T, QUESTION_TEMPLATE="Q {question_num}/{total}: made-up {question_text}\n\nActions:\n {queries_used}",
                         NOTICE="NOTICE: changed.", ICL_FEEDBACK="FEEDBACK: {content}")
-        ask = lambda i: dict(question_id=i, question="made-up question %d?" % i, answer="7", answer_type="integer")
+        ask = lambda i: dict(question_id=i, question="question %d?" % i, answer="7", answer_type="integer")
         path = self.bin + ":" + os.environ["PATH"]
+        git = lambda repo, *args: (self.dirty if args[0] == "status" and repo == clbench.REPO else
+                                   "" if args[0] == "status" else clbench.PIN if repo == self.clone else "a" * 40)
         for patch in (
                 mock.patch.object(clbench, "verify"),
+                mock.patch.object(clbench, "git", git),
+                mock.patch.object(clbench, "CLONE", self.clone),
+                mock.patch.object(clbench, "DATA", self.dir),
+                mock.patch.object(clbench, "CLAUDE", self.claude),
+                mock.patch.object(clbench, "RETRY_WAITS", (0, 0, 0)),
                 mock.patch.object(clbench, "templates", lambda: dict(template)),
                 mock.patch.object(clbench, "questions", lambda: ([ask(1), ask(2)], [ask(3), ask(4)])),
-                mock.patch.object(clbench, "connect", lambda name: sqlite3.connect(os.path.join(self.dir, name))),
                 mock.patch.object(clbench, "plan_env", lambda env, provider: dict(env, PATH=path)),
                 mock.patch.object(clbench, "PROJ_ROOT", os.path.join(self.dir, "proj-root")),
                 mock.patch.object(clbench, "PRE", 2),
@@ -389,36 +517,68 @@ class Study(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def study(self, *more, limit="100"):
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out):
-            clbench.main(["study", "--root", self.root, "--runs", "0", "--questions", "4", "--max-usd-total", limit,
-                          *more])
-        return out.getvalue()
+    def control(self, name, text=None):
+        path = os.path.join(self.bin, name)
+        if text is None:
+            os.remove(path)
+        else:
+            with open(path, "w") as fh:
+                fh.write(text)
+
+    def study(self, *more, limit="100", arms="abcdef", runs="0", code=None):
+        """What `study` and its child processes print. With `code`, the exit code it must end with."""
+        path = os.path.join(self.dir, "printed")
+        with open(path, "w"):
+            pass
+        with open(path, "a") as out, contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            argv = ["study", "--root", self.root, "--runs", runs, "--arms", arms, "--questions", "4",
+                    "--monot", self.monot, "--claude", self.claude, "--max-usd-total", limit, *more]
+            if code is None:
+                clbench.main(argv)
+            else:
+                with self.assertRaises(SystemExit) as stop:
+                    clbench.main(argv)
+                self.assertEqual(stop.exception.code, code)
+        with open(path) as fh:
+            return fh.read()
 
     def asked(self, arm=None):
         path = os.path.join(self.bin, "asked.jsonl")
         calls = clbench.read(path) if os.path.exists(path) else []
-        return [c for c in calls if arm is None or c["out"].endswith("run0-" + arm)]
+        return [c for c in calls if arm is None or c["out"].endswith("-" + arm)]
 
     def path(self, *parts):
         return os.path.join(self.root, *parts)
 
+    def rows(self, run_dir):
+        return clbench.read(self.path(run_dir, "questions.jsonl"))
+
     def test_every_arm_gets_what_it_should_and_a_second_call_does_nothing(self):
+        self.control("together", "6")
         out = self.study()
-        self.assertEqual(len(out.splitlines()), 16)
+        self.assertEqual(len(out.splitlines()), 24, out)
         for word in ("right", "wrong", "score", "accuracy"):
             self.assertNotIn(word, out, "study prints no analysis")
-        a, b, c, d = (self.asked(arm) for arm in "abcd")
-        self.assertEqual([len(x) for x in (a, b, c, d)], [4] * 4)
+        a, b, c, d, e, f = (self.asked(arm) for arm in "abcdef")
+        self.assertEqual([len(x) for x in (a, b, c, d, e, f)], [4] * 6)
+        for x in self.asked():
+            self.assertEqual((x["updater"], x["path"]), ("1", self.bin + ":/usr/bin:/bin"))
 
         self.assertFalse(any("FEEDBACK" in x["prompt"] for x in a))
         self.assertEqual(len({x["home"] for x in a}), 4)
-        self.assertEqual({tuple(x["found"]) for x in a}, {(".git",)}, "arm a's folder is empty for each question")
+        self.assertEqual(len({x["cwd"] for x in a}), 4, "arm a has a project folder per question")
+        self.assertEqual({tuple(x["found"]) for x in a}, {(".git",)})
         self.assertEqual(len({x["home"] for x in b}), 1)
         self.assertIn("FEEDBACK FROM PREVIOUS ACTION: 1 right", b[1]["prompt"])
-        self.assertIn("stray.txt", b[1]["found"])
-        self.assertEqual(len({x["cwd"] for x in a + b + c + d}), 4, "one project folder per run directory")
+        self.assertEqual((b[0]["found"], b[1]["found"]), ([".git"], [".git", "stray.txt"]))
+        self.assertEqual(len({x["cwd"] for x in b + c + d + e + f}), 5, "one project folder per run directory")
+
+        for n, (plain, noted) in enumerate(zip(b + c, e + f)):
+            memory = os.path.join(noted["home"], ".claude", "projects", clbench.slug(noted["cwd"]), "memory")
+            self.assertNotIn("Keep notes", plain["prompt"])
+            self.assertTrue(noted["prompt"].endswith("\n\nKeep notes in %s." % memory), noted["prompt"])
+            self.assertEqual(noted["prompt"].split("\n\n\n\nKeep notes")[0], plain["prompt"])
+        self.assertEqual(["--plugin-dir" in x["argv"] for x in (b[0], c[0], e[0], f[0])], [False, True, False, True])
 
         self.assertEqual(d[0]["prompt"], b[0]["prompt"], "no history before the first question")
         for n in range(1, 4):
@@ -426,104 +586,199 @@ class Study(unittest.TestCase):
         history = d[3]["prompt"][:-len(b[3]["prompt"])]
         self.assertTrue(history.startswith("History of this run, oldest first.\n\nQ 1/4: made-up question"))
         self.assertTrue(history.endswith("\n\nEnd of the history.\n\n"))
-        self.assertEqual(history.count("query tool: SELECT n FROM itm_x"), 3)
-        results = [line for line in history.splitlines() if line.strip() in ("1", "2")]
-        self.assertEqual([r.strip() for r in results], ["1", "1", "2"], "each stage's own database")
+        self.assertEqual(re.findall(r"FEEDBACK: stage (\d)", history), ["1", "1", "2"], "the stored result text")
         self.assertEqual(history.count("NOTICE: changed."), 1)
         self.assertEqual(history.count('{"action": "ANSWER", "content": "7"}'), 3)
         self.assertEqual([history.count("FEEDBACK: %d right" % n) for n in (1, 2, 3)], [1, 1, 0],
                          "the last question's feedback is already in arm b's prompt")
 
-        with open(self.path("run0-d", "meta.json")) as fh:
-            meta = json.load(fh)
-        self.assertEqual(meta["monot_sha256"], clbench.sha256(os.path.join(self.bin, "monot")))
-        self.assertEqual((len(meta["commit"]), meta["claude"]), (40, "9.9.9 (made-up)"))
-        with open(os.path.join(clbench.PLUGIN, ".claude-plugin", "plugin.json")) as fh:
-            self.assertEqual(meta["plugin_version"], json.load(fh)["version"])
-        memory = {arm: clbench.summary(self.path("run0-" + arm)) for arm in "abcd"}
-        self.assertEqual({arm: (s["memory_files"], s["memory_chars"]) for arm, s in memory.items()},
-                         dict(a=(4, 16), b=(1, 4), c=(1, 4), d=(1, 4)))
+        with open(clbench.manifest_path(self.root)) as fh:
+            manifest = json.load(fh)
+        self.assertEqual(manifest["monot"], dict(path=self.monot, version="monot 0.0.0-made-up",
+                                                 sha256=clbench.sha256(self.monot)))
+        self.assertEqual((manifest["claude"]["version"], manifest["runs"], manifest["questions"], manifest["margin"]),
+                         ("9.9.9 (made-up)", [0], 4, 0.03))
+        self.assertEqual(manifest["clone_sha256"].keys(), set(clbench.CLONE_FILES))
+        digest = clbench.sha256(clbench.manifest_path(self.root))
+        for arm in "abcdef":
+            rows = self.rows("run0-" + arm)
+            self.assertEqual({h["manifest"] for h in rows}, {digest})
+            self.assertEqual({(h["memory_files"], h["memory_chars"], h["project_files"], h["out_of_scope"],
+                               h["no_transcript"]) for h in rows}, {(1, 4, 1, False, False)})
+            self.assertEqual({tuple(h["models"]) for h in rows}, {("made-up-model",)})
+            self.assertEqual("monot_mcp" in rows[0], arm in "cf")
+        self.assertEqual(self.rows("run0-c")[0]["monot_mcp"], dict(history=1))
+        self.assertEqual([h["index_size"] for h in self.rows("run0-f")], [4, 8, 12, 16])
         self.assertAlmostEqual(clbench.spent(self.path("run0-c")), 4 * 0.01 + 4 * 1000 * clbench.PRICE_IN / 1e6)
+        self.assertFalse(glob.glob(os.path.join(self.root, "*", clbench.MARKER)))
+        self.assertFalse(glob.glob(os.path.join(self.root, "*", "lock")))
 
         self.assertEqual(self.study(), "")
-        self.assertEqual(len(self.asked()), 16)
-        self.assertEqual(len(clbench.stats(self.root)["arms"]), 4)
+        self.assertEqual(len(self.asked()), 24)
+        s = clbench.stats(self.root)
+        self.assertEqual((list(s["arms"]), list(s["contrasts"])),
+                         (list("abcdef"), ["c-b", "f-e", "e-b", "d-b", "b-a", "f-c"]))
+        self.assertEqual(s["verdict"], "inconclusive at this sample size")
+        self.assertEqual(s["arms"]["a"]["memory_files"], {"0": 4})
+        self.assertEqual(s["arms"]["b"]["memory_files"], {"0": 1})
+        self.assertEqual(s["arms"]["f"]["monot"]["first_question_at_index_10"], [3])
+        self.assertEqual(s["arms"]["c"]["monot"]["mcp_calls_by_tool"], dict(history=4))
+        self.assertNotIn(self.dir, json.dumps(s), "the analysis holds no path")
+        self.assertNotIn(self.dir, clbench.markdown(s))
+
+    def test_run_indexes_run_one_after_the_other(self):
+        self.study(arms="bc", runs="0-1")
+        calls = self.asked()
+        self.assertEqual([c["out"][-6:-2] for c in calls], ["run0"] * 8 + ["run1"] * 8)
 
     def test_a_resumed_arm_d_has_the_same_history(self):
-        self.study("--arms", "d")
+        self.study(arms="d")
         rows = self.path("run0-d", "questions.jsonl")
         with open(rows) as fh:
             lines = fh.readlines()
         with open(rows, "w") as fh:
             fh.writelines(lines[:3])
-        self.study("--arms", "d")
+        self.study(arms="d")
         calls = self.asked("d")
         self.assertEqual(calls[4]["prompt"], calls[3]["prompt"])
 
-    def test_the_spend_limit_stops_with_code_3(self):
-        out = io.StringIO()
-        with self.assertRaises(SystemExit) as stop, contextlib.redirect_stdout(out):
-            clbench.main(["study", "--root", self.root, "--runs", "0", "--arms", "a", "--max-usd-total", "0.015",
-                          "--questions", "4"])
-        self.assertEqual(out.getvalue().splitlines()[-1], "stopped before run 0 arm a q3: over --max-usd-total")
-        self.assertEqual(stop.exception.code, 3)
+    def test_the_spend_limit_stops_at_equality_with_code_3_and_resumes(self):
+        out = self.study(arms="a", limit="0.02", code=3)
+        self.assertEqual(out.splitlines()[-2:], ["stopped before run 0 arm a q3: at --max-usd-total",
+                                                 "run 0: arm a exit 3"])
         self.assertEqual(len(self.asked()), 2)
-        out = io.StringIO()
-        with self.assertRaises(SystemExit) as stop, contextlib.redirect_stdout(out):
-            clbench.main(["study", "--root", self.root, "--runs", "0", "--arms", "b", "--max-usd-total", "0.015",
-                          "--questions", "4"])
-        self.assertEqual((stop.exception.code, len(out.getvalue().splitlines()), len(self.asked())), (3, 1, 2))
-        self.study("--arms", "a")
+        self.assertIn("stopped before run 0: $0.02 spent", self.study(arms="a", limit="0.02", code=3))
+        self.study(arms="a")
         self.assertEqual(len(self.asked()), 4, "a higher limit resumes")
+        self.assertFalse(glob.glob(os.path.join(self.root, "*.failed-*")), "a spend stop sets nothing aside")
 
-    def test_another_processs_spend_stops_the_next_question(self):
-        other = self.path("run7-b")
-        os.makedirs(other)
-        with open(os.path.join(other, "questions.jsonl"), "w") as fh:
-            fh.write('{"cost_usd": 5}\n{"cost_usd": 9')  # a row that another process is still writing
-        self.assertEqual(clbench.spent(other), 5)
-        with self.assertRaises(SystemExit) as stop:
-            self.study("--arms", "a", limit="4")
-        self.assertEqual((stop.exception.code, self.asked()), (3, []))
+    def test_every_run_directory_counts_in_the_spend_and_nothing_else_does(self):
+        self.study(arms="b")
+        for name, cost in (("run7-b.failed-1", 5), ("notes", 1000)):
+            os.makedirs(self.path(name))
+            with open(self.path(name, "calls.jsonl"), "w") as fh:
+                fh.write('{"cost": %d}\n{"cost": 9' % cost)  # a line that another process is still writing
+        self.assertAlmostEqual(clbench.total_spend(self.root), 5.04)
 
-    def test_a_root_or_a_directory_from_another_setup_is_refused(self):
-        self.study("--arms", "b")
-        meta = self.path("run0-b", "meta.json")
-        with open(meta) as fh:
-            was = json.load(fh)
-        for key, value in (("model", "other"), ("effort", "high"), ("pin", "0" * 40), ("monot_sha256", "0"),
-                           ("questions", 2)):
-            with open(meta, "w") as fh:
-                json.dump(dict(was, **{key: value}), fh)
-            with self.assertRaisesRegex(SystemExit, "differs from this study in %s" % key):
-                self.study("--arms", "b")
-        with open(meta, "w") as fh:
-            json.dump(dict(was, monot_sha256="0"), fh)
-        with self.assertRaisesRegex(SystemExit, "monot_sha256 differs"):
-            clbench.main(["run", "--plugin", "--arm", "b", "--out", self.path("run0-b"), "--questions", "4"])
+    def test_an_interrupted_arm_run_is_set_aside_and_runs_again_from_question_1(self):
+        self.control("fail", "b2")
+        out = self.study(arms="ab", code=1)
+        self.assertIn("claude failed 4 times", out)
+        self.assertEqual(len(self.rows("run0-a")), 4, "the other arms of the run index finish")
+        self.assertEqual(len(self.rows("run0-b")), 1)
+        self.assertEqual(len(self.asked("b")), 5)
+        self.assertEqual(["--resume" in x["argv"] for x in self.asked("b")[1:]], [False] * 4,
+                         "no transcript yet, so each attempt opens the same session id")
+        self.assertTrue(os.path.exists(self.path("run0-b", clbench.MARKER)))
+        with self.assertRaisesRegex(SystemExit, "run0-b: a question was interrupted"):
+            clbench.stats(self.root)
 
-    def test_arm_d_needs_the_plugin_path(self):
-        with self.assertRaisesRegex(SystemExit, "arm d runs with --plugin only"):
-            clbench.main(["run", "--arm", "d"])
+        self.control("fail")
+        out = self.study(arms="ab")
+        self.assertIn("set aside run 0 arm b: a question was interrupted", out)
+        self.assertEqual(len(self.rows("run0-b.failed-1")), 1)
+        self.assertEqual(len(self.rows("run0-b")), 4)
+        again = self.asked("b")[5]
+        self.assertEqual((again["found"], again["prompt"]), ([".git"], self.asked("b")[0]["prompt"]))
+        self.assertEqual(clbench.stats(self.root)["set_aside"], dict(a=0, b=1))
+        self.assertAlmostEqual(clbench.total_spend(self.root), 9 * 0.01)
+
+    def test_a_broken_last_line_sets_the_arm_run_aside(self):
+        self.study(arms="b")
+        with open(self.path("run0-b", "questions.jsonl"), "a") as fh:
+            fh.write('{"question_num": 5')
+        self.assertIn("ends in a broken line", self.study(arms="b"))
+        self.assertEqual((len(self.rows("run0-b")), os.path.isdir(self.path("run0-b.failed-1"))), (4, True))
+
+    def test_a_file_call_outside_the_arms_folders_takes_the_reward(self):
+        self.control("outside", "c2")
+        self.study(arms="bc")
+        self.assertEqual([h["out_of_scope"] for h in self.rows("run0-c")], [False, True, False, False])
+        audit = clbench.read(self.path("run0-c", "audit.jsonl"))
+        self.assertEqual([x["path"] for x in audit if not x["inside"]], [os.path.join(self.bin, "asked.jsonl")])
+        self.assertEqual({x["tool"] for x in audit}, {"Read", "Write"})
+        s = clbench.stats(self.root)
+        self.assertEqual((s["arms"]["c"]["out_of_scope"], s["arms"]["c"]["accuracy"]), (1, 1.0))
+        self.assertAlmostEqual(s["contrasts"]["c-b"]["difference"], (0 - 14 / 15) / 4)
+
+    def test_a_repair_turn_is_not_paid_twice(self):
+        self.control("repair", "b1")
+        self.study(arms="b")
+        first = self.rows("run0-b")[0]
+        self.assertEqual((first["turns"], first["cost_usd"]), (2, 0.02))
+        self.assertAlmostEqual(clbench.spent(self.path("run0-b")), 0.05)
+
+    def test_another_setup_is_refused(self):
+        self.study(arms="b")
+        for kw, key in ((dict(arms="bc"), "arms"), (dict(arms="b", runs="0-1"), "runs")):
+            with self.assertRaisesRegex(SystemExit, "differs from this call in: %s" % key):
+                self.study(**kw)
+        with self.assertRaisesRegex(SystemExit, "differs from this call in: questions"):
+            self.study("--questions", "2", arms="b")
+        with open(os.path.join(self.clone, clbench.CLONE_FILES[2]), "a") as fh:
+            fh.write("edited\n")
+        with self.assertRaisesRegex(SystemExit, "differs from this call in: clone_sha256"):
+            self.study(arms="b")
+        with open(self.monot, "a") as fh:
+            fh.write("# another build\n")
+        with self.assertRaisesRegex(SystemExit, "clone_sha256, monot"):
+            self.study(arms="b")
+        self.dirty = " M eval/clbench.py"
+        with self.assertRaisesRegex(SystemExit, "commit first"):
+            self.study(arms="b")
+
+    def test_a_relative_executable_or_a_claude_of_another_name_is_refused(self):
+        for more, want in ((("--monot", "monot-9"), "--monot takes"), (("--claude", self.monot), "--claude takes")):
+            with self.assertRaisesRegex(SystemExit, want):
+                self.study(*more, arms="b")
+
+    def test_one_writer_per_run_directory(self):
+        out = os.path.join(self.dir, "run-dir")
+        os.makedirs(out)
+        with clbench.lock(out):
+            with self.assertRaisesRegex(SystemExit, "process %d is writing it" % os.getpid()):
+                with clbench.lock(out):
+                    pass
+        gone = subprocess.Popen(["true"])
+        gone.wait()
+        with open(os.path.join(out, "lock"), "w") as fh:
+            fh.write(str(gone.pid))
+        with clbench.lock(out):
+            with open(os.path.join(out, "lock")) as fh:
+                self.assertEqual(fh.read(), str(os.getpid()))
+        self.assertFalse(os.path.exists(os.path.join(out, "lock")))
+
+    def test_arms_d_e_and_f_need_the_plugin_path(self):
+        for arm in "def":
+            with self.assertRaisesRegex(SystemExit, "arm %s runs with --plugin only" % arm):
+                clbench.main(["run", "--arm", arm])
+
+    def test_a_spend_limit_is_positive_and_finite_and_a_range_goes_up(self):
+        for bad in ("0", "-1", "nan", "inf"):
+            with self.assertRaises(clbench.argparse.ArgumentTypeError):
+                clbench.money(bad)
+        self.assertEqual(clbench.run_range("0-2,9"), [0, 1, 2, 9])
+        for bad in ("0-4,14-5", "3-1", "0,0"):
+            with self.assertRaises(clbench.argparse.ArgumentTypeError):
+                clbench.run_range(bad)
 
 
 class History(unittest.TestCase):
-    def test_a_statement_past_the_budget_shows_the_message_and_no_result(self):
+    def test_the_history_holds_the_stored_text_and_ends_at_the_first_statement_past_the_budget(self):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d)
         with open(os.path.join(d, "s1"), "w") as fh:
-            fh.write(json.dumps("SELECT 41 + 1") + "\n")
-            fh.write((json.dumps("SELECT 1") + "\n") * 14 + json.dumps("SELECT 'never ran'") + "\n")
+            for n in range(1, 18):
+                fh.write(json.dumps(["SELECT %d" % n, "made-up result %d" % n]) + "\n")
         t = dict(T, QUESTION_TEMPLATE="{question_text}\nActions:\n", ICL_FEEDBACK="FEEDBACK: {content}")
-        h = dict(session="s1", query_tool_calls=16, submitted_answer="")
-        with mock.patch.object(clbench, "connect", lambda name: sqlite3.connect(":memory:")):
+        h = dict(session="s1", query_tool_calls=17, submitted_answer="41")
+        with mock.patch.object(clbench, "run_sql") as sql:
             text = clbench.icl_entry(t, dict(question="How many?"), h, 0, 40, d)
-            with self.assertRaisesRegex(SystemExit, "16 statements, the question row says 3"):
-                clbench.icl_entry(t, dict(question="How many?"), dict(h, query_tool_calls=3), 0, 40, d)
-        self.assertIn("42", text)
-        self.assertEqual(text.count("FEEDBACK: Result"), 15)
-        self.assertTrue(text.endswith("query tool: SELECT 'never ran'\n\nFEEDBACK: " + clbench_sql.OVER))
-        self.assertNotIn('"ANSWER", "content": ""', text)
+        sql.assert_not_called()
+        self.assertEqual(re.findall(r"FEEDBACK: made-up result (\d+)", text), [str(n) for n in range(1, 16)])
+        self.assertTrue(text.endswith("query tool: SELECT 16"), "nothing after it, and no answer")
+        with self.assertRaisesRegex(SystemExit, "17 statements, the question row says 3"):
+            clbench.icl_entry(t, dict(question="How many?"), dict(h, query_tool_calls=3), 0, 40, d)
 
     def test_the_observation_format_is_read_from_the_system_file(self):
         d = tempfile.mkdtemp()
@@ -535,21 +790,68 @@ class History(unittest.TestCase):
         self.assertEqual(clbench.observation_format(path), "SEEN> {content}")
 
 
-def made_up_study(root, regrets):
+def made_up_study(root, clone, regrets):
     """A study root from {arm: {run index: [regret of each question]}}; a regret of 15 is a wrong answer. Questions 1
     and 2 come before the schema change, 3 and 4 after it."""
-    for arm, runs in regrets.items():
-        for k, values in runs.items():
+    runs = sorted({k for by_run in regrets.values() for k in by_run})
+    os.makedirs(root)
+    path = clbench.manifest_path(root)
+    with open(path, "w") as fh:
+        json.dump(dict(runs=runs, arms={arm: clbench.ARMS[arm] for arm in regrets}, questions=4, margin=0.03,
+                       model="made-up-model", effort="low", pin="0" * 40, harness_commit="a" * 40,
+                       plugin_sha256="b" * 64, monot=dict(path="/made/up/monot", version="monot 0", sha256="f" * 64),
+                       claude=dict(path="/made/up/claude", version="1.0", sha256="e" * 64),
+                       clone_sha256={n: clbench.sha256(os.path.join(clone, n)) for n in clbench.CLONE_FILES}), fh)
+    digest = clbench.sha256(path)
+    for arm, by_run in regrets.items():
+        for k, values in by_run.items():
             out = os.path.join(root, "run%d-%s" % (k, arm))
             os.makedirs(out)
             with open(os.path.join(out, "meta.json"), "w") as fh:
-                json.dump(dict(arm=arm, run=k, questions=4, model="made-up-model", effort="low", pin="0" * 40,
-                               monot_sha256="f" * 64, folder="/made/up/proj", claude="1.0", commit="abc",
-                               plugin_version="0.0.0"), fh)
+                json.dump(dict(arm=arm, run=k), fh)
+            sequence = clbench.order(*clbench.questions(), k)
             with open(os.path.join(out, "questions.jsonl"), "w") as fh:
-                for qid, (num, value) in enumerate(zip((1, 2, 21, 22), values), 1):
-                    fh.write(json.dumps(dict(question_id=qid, question_num=num, correct=value < 15, num_queries=value,
-                                             cost_usd=0.5, turns=1, claude="1.0", extract="done")) + "\n")
+                for num, (q, value) in enumerate(zip(sequence, values), 1):
+                    fh.write(json.dumps(dict(question_id=q["question_id"], question_num=num, correct=value < 15,
+                                             num_queries=value, query_tool_calls=value, cost_usd=0.5, turns=1,
+                                             session="s", out_of_scope=False, extract="done", manifest=digest)) + "\n")
+
+
+def power(runs, sd, difference, studies=100000, seed=20261228):
+    """Studies of `runs` run indexes whose c-b differences are normal with mean `difference` and SD `sd`: the share
+    with "c above b", the share with "no difference at 0.03", and the mean half-width. A study's mean and variance are
+    drawn from their own distributions, which are independent for normal values."""
+    rng, above, same, width = random.Random(seed), 0, 0, 0.0
+    for _ in range(studies):
+        mean = rng.gauss(difference, sd / runs ** 0.5)
+        spread = sd * (rng.gammavariate((runs - 1) / 2, 2) / (runs - 1)) ** 0.5
+        half = clbench.T975[runs - 2] * spread / runs ** 0.5
+        said = clbench.verdict((mean - half, mean + half))
+        above += said.startswith("c above b")
+        same += said.startswith("no difference")
+        width += half
+    return above / studies, same / studies, width / studies
+
+
+class Protocol(unittest.TestCase):
+    def test_the_power_table_is_what_the_simulation_gives(self):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "CLBENCH.md")) as fh:
+            text = fh.read()
+        rows = re.findall(r"^\| (\d+) \| (0\.\d+) \| (\+?0(?:\.\d+)?) \| ([\d.]+)% \| ([\d.]+)% \| (0\.\d+) \|$", text, re.M)
+        self.assertEqual([(int(r), float(sd), float(d)) for r, sd, d, *_ in rows],
+                         [(r, sd, d) for r in (15, 30, 50) for sd in (0.06, 0.108) for d in (0, 0.03, 0.05, 0.10)])
+        for runs, sd, difference, above, same, width in rows:
+            got = power(int(runs), float(sd), float(difference))
+            self.assertAlmostEqual(100 * got[0], float(above), delta=0.5)
+            self.assertAlmostEqual(100 * got[1], float(same), delta=0.5)
+            self.assertAlmostEqual(got[2], float(width), delta=0.0005)
+
+    def test_the_protocol_names_the_fixed_settings(self):
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "CLBENCH.md")) as fh:
+            text = fh.read()
+        for want in ("Run indexes: RUNS = 50", "--max-usd-total 990", clbench.PIN, clbench.MODEL, "v0.41.0"):
+            self.assertIn(want, text)
+        self.assertNotIn("TBD", text)
 
 
 class Stats(unittest.TestCase):
@@ -559,122 +861,136 @@ class Stats(unittest.TestCase):
 
     B = {k: [9, 9, 9, 9] for k in range(3)}
     C = {0: [3, 9, 9, 9], 1: [3, 3, 9, 9], 2: [3, 3, 3, 9]}
+    D = {k: [3, 3, 3, 3] for k in range(3)}
 
     def setUp(self):
         self.dir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.dir)
+        self.clone = os.path.join(self.dir, "clone")
+        for name in clbench.CLONE_FILES:
+            os.makedirs(os.path.dirname(os.path.join(self.clone, name)), exist_ok=True)
+            with open(os.path.join(self.clone, name), "w") as fh:
+                fh.write("made up\n")
+        ask = lambda i: dict(question_id=i)
+        for patch in (mock.patch.object(clbench, "CLONE", self.clone), mock.patch.object(clbench, "PRE", 2),
+                      mock.patch.object(clbench, "questions", lambda: ([ask(1), ask(2)], [ask(3), ask(4)]))):
+            patch.start()
+            self.addCleanup(patch.stop)
 
-    def root(self, name="root", b=None, c=None):
+    def root(self, name="root", **arms):
         root = os.path.join(self.dir, name)
-        made_up_study(root, dict(b=b or self.B, c=c or self.C))
+        made_up_study(root, self.clone, {k: dict(v) for k, v in (arms or dict(b=self.B, c=self.C)).items()})
         return root
+
+    def edit_rows(self, path, change):
+        with open(path) as fh:
+            rows = [json.loads(line) for line in fh]
+        with open(path, "w") as fh:
+            fh.writelines(json.dumps(h) + "\n" for h in change(rows))
 
     def test_the_primary_contrast_matches_the_numbers_worked_out_by_hand(self):
         s = clbench.stats(self.root())
         c = s["contrasts"]["c-b"]
-        self.assertEqual((c["runs"], c["pairs"], c["clusters"]), ([0, 1, 2], 12, 4))
+        self.assertEqual((c["runs"], c["pairs"]), ([0, 1, 2], 12))
         for got, want in zip(c["run_differences"] + [c["difference"]], [0.1, 0.2, 0.3, 0.2]):
             self.assertAlmostEqual(got, want)
         for got, want in zip(c["t_interval"], [0.2 - 0.24841, 0.2 + 0.24841]):
             self.assertAlmostEqual(got, want, places=4)
-        # Per question over the run indexes: 6, 4, 2 and 0 fifteenths. Of 16 sign patterns, |sum| reaches the seen one
-        # when the first three signs agree: 4 patterns.
-        self.assertEqual(c["sign_flip_p"], 0.25)
         self.assertAlmostEqual(c["first_half"], 30 / (15 * 6))
         self.assertAlmostEqual(c["second_half"], 6 / (15 * 6))
         self.assertEqual((c["accuracy_difference"], c["only_first_right"], c["only_second_right"]), (0, 0, 0))
-        low, high = c["bootstrap_interval"]
-        self.assertTrue(0 <= low <= 0.2 <= high <= 0.4)
-        self.assertEqual(c["bootstrap_interval"], clbench.stats(self.root("again"))["contrasts"]["c-b"]["bootstrap_interval"])
         self.assertEqual(s["verdict"], "inconclusive at this sample size")
         self.assertEqual(s["arms"]["c"]["run_scores"].keys(), {"0", "1", "2"})
         self.assertAlmostEqual(s["arms"]["b"]["score"], 1 - 9 / 15)
         self.assertEqual((s["arms"]["c"]["agent_usd"], s["arms"]["c"]["mean_queries"]), (6.0, 6.0))
         self.assertEqual(s["arms"]["c"]["monot"]["extraction_ends"], dict(done=12))
-        self.assertEqual((s["claude_versions"], list(s["contrasts"])), (["1.0"], ["c-b"]))
-        self.assertIn("**Verdict (c-b, primary interval, margin 0.03): inconclusive", clbench.markdown(s))
+        self.assertEqual((list(s["contrasts"]), s["history_share"]), (["c-b"], {}))
+        self.assertIn("**Verdict (c-b, margin 0.03): inconclusive", clbench.markdown(s))
+
+    def test_the_history_share_is_a_ratio_of_mean_differences(self):
+        s = clbench.stats(self.root(b=self.B, c=self.C, d=self.D))
+        # c-b is 0.2 and d-b is (9 - 3) / 15 = 0.4.
+        self.assertAlmostEqual(s["history_share"]["(c-b)/(d-b)"], 0.5)
+        self.assertEqual(s["verdict"], "inconclusive at this sample size", "d-b does not change how c-b is read")
+        self.assertIn("Share of the history gain (c-b)/(d-b): 0.50.", clbench.markdown(s))
 
     def test_stats_prints_markdown_and_writes_the_same_numbers(self):
         out, path = io.StringIO(), os.path.join(self.dir, "out.json")
         with contextlib.redirect_stdout(out):
-            clbench.main(["stats", self.root(), "--json", path, "--margin", "0.5"])
+            clbench.main(["stats", self.root(), "--json", path])
         with open(path) as fh:
-            self.assertEqual(json.load(fh)["verdict"], "no difference at 0.5")
+            self.assertEqual(json.load(fh)["verdict"], "inconclusive at this sample size")
         self.assertIn("| c-b | 3 | +0.2000 |", out.getvalue())
 
     def test_accuracy_counts_the_pairs_where_one_arm_is_right(self):
         row = lambda qid, value: dict(question_id=qid, question_num=qid, correct=value < 15, num_queries=value)
-        c = clbench.contrast({0: [row(1, 2), row(2, 15), row(3, 2)]}, {0: [row(3, 15), row(2, 2), row(1, 2)]})
+        with mock.patch.object(clbench, "PRE", 20):
+            c = clbench.contrast({0: [row(1, 2), row(2, 15), row(3, 2)]}, {0: [row(3, 15), row(2, 2), row(1, 2)]})
         self.assertEqual((c["accuracy_difference"], c["only_first_right"], c["only_second_right"]), (0, 1, 1))
         self.assertEqual((c["difference"], c["t_interval"], c["second_half"]), (0, None, None))
 
     def test_each_verdict(self):
-        for interval, want in (((0.04, 0.09), "Monot helps"),
-                               ((-0.09, -0.04), "Monot hurts"),
+        for interval, want in (((0.04, 0.09), "c above b"),
+                               ((-0.09, -0.04), "c below b"),
                                ((-0.02, 0.02), "no difference at 0.03"),
                                ((-0.01, 0.05), "inconclusive at this sample size"),
                                ((-0.03, 0.03), "inconclusive at this sample size"),
                                ((0.0, 0.02), "no difference at 0.03"),
-                               ((0.01, 0.02), "Monot helps (the whole interval also lies inside the margin of 0.03)"),
-                               ((-0.02, -0.01), "Monot hurts (the whole interval also lies inside the margin of 0.03)"),
+                               ((0.01, 0.02), "c above b (the whole interval also lies inside the margin of 0.03)"),
+                               ((-0.02, -0.01), "c below b (the whole interval also lies inside the margin of 0.03)"),
                                (None, "inconclusive at this sample size")):
-            self.assertEqual(clbench.verdict(interval, 0.03), want, interval)
+            self.assertEqual(clbench.verdict(interval), want, interval)
 
-    def test_sign_flips_past_12_clusters_are_drawn_from_a_fixed_seed(self):
-        p = clbench.sign_flip([1.0] * 13)
-        self.assertEqual(p, clbench.sign_flip([1.0] * 13))
-        self.assertTrue(1 / 10001 <= p < 0.002)
-        self.assertEqual(clbench.sign_flip([1.0] * 12), 2 / 4096)
+    def test_an_unfinished_study_gets_no_verdict(self):
+        short = lambda rows: rows[:3]
+        for name, change, want in (
+                ("rows", lambda d: self.edit_rows(d, short), "run1-c: 3 of 4 rows"),
+                ("order", lambda d: self.edit_rows(d, lambda r: r[::-1]), "run1-c: row 1 is not question id"),
+                ("field", lambda d: self.edit_rows(d, lambda r: [dict(r[0], correct="yes")] + r[1:]),
+                 "run1-c: row 1 has a missing or invalid score field"),
+                ("manifest", lambda d: self.edit_rows(d, lambda r: r[:3] + [dict(r[3], manifest="0")]),
+                 "run1-c: row 4 carries another manifest"),
+                ("gone", lambda d: shutil.rmtree(os.path.dirname(d)), "run1-c: missing"),
+                ("extra", lambda d: os.makedirs(os.path.join(os.path.dirname(os.path.dirname(d)), "run9-c")),
+                 "run9-c: not planned")):
+            root = self.root(name)
+            change(os.path.join(root, "run1-c", "questions.jsonl"))
+            with self.assertRaisesRegex(SystemExit, "(?s)not complete.*" + want):
+                clbench.stats(root)
+            s = clbench.stats(root, incomplete=True)
+            self.assertIsNone(s["verdict"])
+            self.assertEqual(s["complete_runs"], [0, 1, 2] if name == "extra" else [0, 2], name)
+            self.assertEqual(s["contrasts"]["c-b"]["runs"], s["complete_runs"])
+            text = clbench.markdown(s)
+            self.assertTrue(text.startswith("# INCOMPLETE - exploratory\n"))
+            self.assertNotIn("Verdict", text)
 
-    def test_an_incomplete_run_index_is_left_out(self):
-        s = clbench.stats(self.root())
-        full = self.root("short", b={**self.B, 3: [9, 9, 9, 9]}, c={**self.C, 3: [0, 0]})
-        short = clbench.stats(full)
-        self.assertEqual(short["arms"]["c"]["runs"], [0, 1, 2])
-        self.assertEqual(short["arms"]["b"]["runs"], [0, 1, 2, 3])
-        self.assertEqual(short["contrasts"]["c-b"], s["contrasts"]["c-b"])
-        self.assertEqual(short["incomplete"], [dict(directory="run3-c", rows=2, planned=4)])
-
-    def test_a_root_of_mixed_binaries_is_refused(self):
+    def test_the_margin_is_fixed(self):
         root = self.root()
-        path = os.path.join(root, "run0-c", "meta.json")
-        with open(path) as fh:
-            meta = json.load(fh)
-        with open(path, "w") as fh:
-            json.dump(dict(meta, monot_sha256="0" * 64), fh)
-        for plan in ([], ["--plan"]):
-            with self.assertRaisesRegex(SystemExit, "differ in monot_sha256"):
-                clbench.main(["stats", root] + plan)
+        with open(clbench.manifest_path(root)) as fh:
+            manifest = json.load(fh)
+        with open(clbench.manifest_path(root), "w") as fh:
+            json.dump(dict(manifest, margin=0.5), fh)
+        with self.assertRaisesRegex(SystemExit, "differs from the fixed margin"):
+            clbench.stats(root)
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            clbench.main(["stats", root, "--margin", "0.5"])
 
-    def test_plan_holds_no_mean_score_interval_or_verdict(self):
-        root = self.root()
-        out, path = io.StringIO(), os.path.join(self.dir, "plan.json")
-        with contextlib.redirect_stdout(out):
-            clbench.main(["stats", root, "--plan", "--json", path])
-        with open(path) as fh:
-            plan = json.load(fh)
-        self.assertEqual(set(plan), {"complete_run_indexes", "sd", "margin", "rmax", "half_width", "runs_needed"})
-        # The same spread around a mean that is higher by 2/15: nothing of the plan may move.
-        moved = self.root("moved", c={k: [v - 2 for v in values] for k, values in self.C.items()})
-        self.assertEqual(out.getvalue(), clbench.plan_text(clbench.plan(moved)) + "\n")
-        for word in ("mean", "score:", "interval", "verdict", "Monot", "helps", "0.2000"):
-            self.assertNotIn(word, out.getvalue())
+    def test_fifty_run_indexes_take_the_quantile_of_49_degrees_of_freedom(self):
+        means = [0.1, -0.1] * 25
+        low, high = clbench.t_interval(means)
+        self.assertAlmostEqual((high - low) / 2, 2.0096 * statistics.stdev(means) / 50 ** 0.5)
 
-    def test_plan_picks_the_smallest_r_and_stops_at_rmax(self):
-        # s = 0.1. t(R-1) * s / sqrt(R): R=5 0.1242, R=6 0.1049, R=7 2.4469 * 0.1 / sqrt(7) = 0.0925. At R=15 it is
-        # 2.1448 * 0.1 / sqrt(15) = 0.0554, above the margin of 0.03.
-        root = self.root()
-        self.assertEqual(clbench.plan(root, 0.1)["runs_needed"], 7)
-        at_cap = clbench.plan(root)
-        self.assertIsNone(at_cap["runs_needed"])
-        self.assertEqual(list(at_cap["half_width"]), [str(r) for r in range(3, 16)])
-        self.assertAlmostEqual(at_cap["half_width"]["15"], 0.0554, places=4)
-        self.assertIn("at or below 0.03: above RMAX (15)", clbench.plan_text(at_cap))
-
-    def test_plan_needs_two_complete_run_indexes(self):
-        root = self.root(b={0: self.B[0], 1: self.B[1]}, c={0: self.C[0], 1: self.C[1][:2]})
-        with self.assertRaisesRegex(SystemExit, "needs 2 complete run indexes of c and b, found 1"):
-            clbench.plan(root)
+    def test_the_t_table_matches_the_integrated_density(self):
+        def mass(q, df, n=2000):
+            """P(0 < T < q) by Simpson's rule over Student's t density."""
+            c = math.exp(math.lgamma((df + 1) / 2) - math.lgamma(df / 2)) / math.sqrt(df * math.pi)
+            f = lambda x: c * (1 + x * x / df) ** (-(df + 1) / 2)
+            h = q / n
+            return (f(0) + f(q) + sum((4 if i % 2 else 2) * f(i * h) for i in range(1, n))) * h / 3
+        self.assertEqual(len(clbench.T975), 60)
+        for df, q in enumerate(clbench.T975, 1):
+            self.assertTrue(mass(q - 0.00006, df) < 0.475 < mass(q + 0.00006, df), (df, q))
 
 
 if __name__ == "__main__":

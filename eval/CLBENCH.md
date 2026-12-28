@@ -4,96 +4,160 @@ This protocol is written before the study runs. `eval/clbench.py` is the harness
 
 ## Question
 
-Does Monot 0.40.0 raise the CL-Bench score of Claude Code above the score that Claude Code gets with its built-in memory alone?
+Does adding the whole Monot 0.41.0 plugin to Claude Code raise the CL-Bench score, when every question is a fresh session?
 
 The task is `database_exploration` of CL-Bench (Continual Learning Bench, https://github.com/pgasawa/continual-learning-bench). The agent answers 40 questions about an unknown SQLite database. The database schema changes after question 20.
 
+The question is narrow. It is about the plugin as a whole, not about one mechanism in it:
+
+- Monot's SessionStart hooks tell the agent that it can search earlier sessions, and give it the `history` tool. The `recall` and `remember` tools come with the plugin too.
+- Monot makes model calls of its own at more effort than the agent: picks at `medium` and extraction at `xhigh`, while the agent runs at `low`.
+- The score charges SQL queries only. A higher score says nothing about equal compute. The spend of each arm is reported.
+
+The target of the study is repeated sessions and question orders on these 40 fixed questions, in this setup.
+
 ## Arms
 
-Every arm gets the same questions in the same order for a run index. Every question is one fresh `claude -p` session. The agent runs SQL through one tool, `query`.
+Every arm gets the same questions in the same order for a run index. Every question is one fresh `claude -p` session, and the prompt goes to it through standard input. The agent runs SQL through one tool, `query`.
 
-| Arm | Name | Home and built-in memory | What the prompt carries from earlier questions | Monot |
-|---|---|---|---|---|
-| a | no memory | a fresh home and an empty project folder for each question | nothing | off |
-| b | Baseline | one home for the run | the feedback of the previous question | off |
-| c | Baseline plus Monot | one home for the run | the feedback of the previous question | on: gate, picks, habit list, extraction after every question |
-| d | full history | one home for the run | every earlier question of the run, and the feedback of each | off |
+| Arm | Name | Home and built-in memory | What the prompt carries from earlier questions | Memory instruction | Monot |
+|---|---|---|---|---|---|
+| a | no memory | a fresh home and an empty project folder for each question | nothing | no | off |
+| b | Claude Code | one home for the run | the feedback of the previous question | no | off |
+| c | Claude Code plus Monot | one home for the run | the feedback of the previous question | no | on |
+| d | history reference | one home for the run | every earlier question of the run, and the feedback of each | no | off |
+| e | Claude Code with notes | one home for the run | the feedback of the previous question | yes | off |
+| f | Claude Code with notes, plus Monot | one home for the run | the feedback of the previous question | yes | on |
 
-Arm c loads a copy of `plugin/`, and Claude Code fires Monot's hooks itself. A pick reaches Claude after a tool call, as in a live session, so a question that Claude answers with no query gets no pick.
+In arms c and f, "on" is the gate, the picks, the habit list and extraction after every question. These arms load a copy of `plugin/`, and Claude Code fires Monot's hooks itself. A pick reaches Claude after a tool call, successful or not, as in a live session. The tool call can be any tool, not only `query`. A question with no tool call gets no pick.
+
+Arms e and f exist because arms b and c can leave built-in memory empty. In a smoke test of 2026-12-28, no session of arms a to d wrote a memory file. Only e and f can say anything about built-in memory in use.
+
+### The memory instruction of arms e and f
+
+It is `_DEFAULT_MEMORY_INSTRUCTION` of `src/systems/claude/system.py` at the pinned commit, read at run time, with the arm's built-in memory folder. CL-Bench's Claude system puts it at the end of the prompt, after the question and its reply format, and so do these arms. The differences:
+
+- CL-Bench sends it with every action of one conversation. Here each question is one prompt, so it is sent once for each question, and again inside a repair prompt, which repeats the prompt.
+- It follows the reply format of the tool protocol, not a JSON schema.
+- The folder is the arm's built-in memory folder on the host. CL-Bench names a folder in its container.
+- Claude Code's system prompt also has its own memory instructions, in every arm.
 
 ### Arm d and CL-Bench's `icl` system
 
-Arm d ports CL-Bench's in-context system, `icl`, to the tool protocol. Its prompt is one block of history followed by the prompt that arm b sends. For each earlier question, oldest first, the block holds the question's prompt, each SQL statement with its result, the answer and the feedback. The harness takes the statements from the session's count file and runs each one again on the database of that question's stage: `products.db` for questions 1 to 20 and `products_drifted.db` for questions 21 to 40. A statement past the query budget shows the budget message and no result.
+Arm d ports CL-Bench's in-context system, `icl`, to the tool protocol. Its prompt is one block of history followed by the prompt that arm b sends. For each earlier question, oldest first, the block holds the question's prompt, each SQL statement with the text that the `query` tool returned for it, the answer and the feedback. The query server stores that text, and nothing runs again. The history of a question ends at its first statement past the budget, without a result and without a later answer.
 
-Arm d differs from `icl` in these points:
+Arm d is a history reference, not an upper bound on what memory can give. It differs from `icl` in these points:
 
 - The history is one text block in one prompt. `icl` keeps real user and assistant turns.
 - Each question's prompt appears once. `icl` repeats it before every action.
 - The prompts are those of the tool protocol, with no JSON schema.
 - A SQL statement is a `query tool:` line. `icl` keeps the assistant's JSON action.
-- Query results are rebuilt, not captured. A statement near the 10 s limit can give another result the second time.
 - The feedback of the previous question stands in the line that arm b uses for it, after the block, and not inside the block.
 - The block has a first line and a last line that mark it as history. `icl` has none.
 - A repair turn and an unreadable reply are not in the history.
 - Arm d also has Claude Code's built-in memory and system prompt, so that d differs from b only by the history. `icl` has no memory besides its context and an empty system prompt.
-- `icl` drops its oldest message when the context passes the model's input limit, as LiteLLM reports it, minus 1,024 tokens and a 500 token reserve. Its published `claude-sonnet-4.6` runs end at 51,000 to 65,000 tokens and never truncate. This study does not truncate. An estimate that rebuilds those published runs in arm d's format gives 110,000 to 145,000 characters of history at question 40. The API documents a context window of 1M tokens for the study's model. If `claude` refuses a prompt, the run stops.
+- `icl` drops its oldest message when the context passes the model's input limit, as LiteLLM reports it, minus 1,024 tokens and a 500 token reserve. Its published `claude-sonnet-4.6` runs end at 51,000 to 65,000 tokens and never truncate. This study does not truncate. An estimate that rebuilds those published runs in arm d's format gives 110,000 to 145,000 characters of history at question 40. The API documents a context window of 1M tokens for the study's model.
 
 ## Fixed settings
 
-- `clbench.py run --plugin`, started by `clbench.py study`, without `--pick-at-prompt`.
+- `clbench.py study`, which runs each arm-run as `run --plugin` without `--pick-at-prompt`.
 - Model `claude-sonnet-5-5` at effort `low` (`MODEL` and `EFFORT` of the script).
-- Tools: `Read`, `Write`, `Edit` and `query`; in arm c also Monot's MCP tools.
+- Tools: `Read`, `Write`, `Edit` and `query`; in arms c and f also Monot's MCP tools.
 - CL-Bench pinned at commit `5f8c50eb1e84b2eda2ef4faff757dfc812a0ea26`. `fetch` checks the SHA-256 of both databases and both question files.
 - 20 questions before the schema change and 20 after it. The question order of a run index is CL-Bench's (seed 42).
 - A budget of 15 queries for each question.
-- Monot 0.40.0, the release binary `monot-aarch64-apple-darwin` of `v0.40.0`, SHA-256 `4412d659147ad0735de5a7aeb528c8904a04f2a94deaf5da0f2a0af962ed7b00`.
+- Monot 0.41.0, a source build of tag v0.41.0 (`cargo build --release --locked`), SHA-256 `2f359460c5666f2b08466902f205ee2c86ad002e0a72bc0c0e58b5819f6a85e9`. Another build of the same tag can have another hash, and it is then another study.
+- Claude Code 2.1.358, SHA-256 `3d2258f595959d3fc8034b80c91dde095774637dbaddc791b21f5013c35e1763` (macOS, arm64). Its updates are off (`DISABLE_AUTOUPDATER=1`, https://code.claude.com/docs/en/env-vars).
 - One commit of this repository for the whole study.
-- The Claude Code version is not fixed. The harness records it for each run and each question row.
-- macOS. The project folders are under `/private/tmp`, and arm d passes a prompt longer than Linux allows for one argument.
+- macOS. The project folders are under `/private/tmp`.
 
-## Primary measure and primary contrast
+### The manifest
 
-The primary measure is the CL-Bench score of a run index: the mean reward of its questions. The reward of a question is `1 - (queries if right, else 15) / 15`.
+The first `study` call writes `manifest.json` in the study root. It holds the harness commit, a hash of the plugin folder, the CL-Bench pin, a hash of every file that the harness reads from CL-Bench, both database hashes, the path, version and SHA-256 of `monot` and of `claude`, the model, the effort, the tools, the planned arms with their settings, the planned run indexes, the question count and the margin. Every later call and every arm-run compares all of it and stops on a difference. `study` refuses to start when `eval/` or `plugin/` differs from the commit. Every question row carries the digest of the manifest.
 
-The primary contrast is c minus b. Questions are paired by run index and question id. The primary interval is the two-sided 95% t-interval over the per-run-index mean differences, with one degree of freedom less than the number of run indexes. Past 30 degrees of freedom, the quantile of 30 applies.
+### Schedule
 
-The margin is 0.03. The project set it on 2026-12-03 as the smallest difference of interest (pull request #87). The rules apply in this order:
+For each run index in order, `study` runs every arm of that index at the same time, one process for each arm, and waits for all of them before the next index. When a process fails, the others of that index finish, and `study` exits with a failure.
 
-1. "Monot helps" when the lower bound is above 0.
-2. "Monot hurts" when the upper bound is below 0.
+## Primary measure and contrasts
+
+The primary measure is the CL-Bench score of a run index: the mean reward of its questions. The reward of a question is `1 - (queries if right, else 15) / 15`. A question with a file call outside the arm's folders has the reward 0.
+
+A contrast is the score of one arm minus the score of another, paired by run index and question id. Its interval is the two-sided 95% t-interval over the per-run-index mean differences, with one degree of freedom less than the number of run indexes. It is the only interval of the study.
+
+| Contrast | Role | What it is |
+|---|---|---|
+| c - b | primary | Monot added to Claude Code as shipped |
+| f - e | key secondary | Monot added to Claude Code that keeps built-in memory notes |
+| e - b | secondary | the memory instruction |
+| d - b | secondary | the history reference |
+| b - a | secondary | what carries over without Monot: feedback and built-in memory |
+| f - c | secondary | the memory instruction with Monot on |
+
+The margin is 0.03. The project set it on 2026-12-03 as the smallest difference of interest (pull request #87). It is fixed. The verdict for c - b takes these rules in this order:
+
+1. "c above b" when the lower bound is above 0.
+2. "c below b" when the upper bound is below 0.
 3. "no difference at 0.03" when the whole interval lies inside (-0.03, +0.03).
 4. "inconclusive at this sample size" otherwise.
 
 An interval that is on one side of 0 and also inside the margin reports both facts.
 
+No secondary contrast changes the verdict or the way it is read, and none is corrected for multiple comparisons.
+
 ## Secondary measures
 
-No secondary measure changes the verdict, and none is corrected for multiple comparisons.
-
-- **d minus b, the headroom check.** d is above b when the primary interval of d minus b lies above 0. When it does not, the study has not shown that the task has room for any memory to help in this setup, and a "no difference" or "inconclusive" verdict for c minus b says nothing about Monot.
-- c minus a, b minus a and d minus c.
-- For each contrast, a 95% percentile bootstrap that resamples question ids (10,000 resamples, fixed seed), and a two-sided sign-flip test over the per-question mean differences (exact for 12 questions or fewer, else 10,000 flips with a fixed seed). Both treat questions as independent, but the questions of one run share a memory. Their intervals and p values can be too narrow.
-- The mean difference for questions 1 to 20 and for questions 21 to 40.
+- The share of the history gain, `(c-b)/(d-b)` and `(f-b)/(d-b)`: a plain ratio of mean differences, with no interval. It has no reading when d - b is not above 0.
+- The mean difference for questions 1 to 20 and for questions 21 to 40. These are descriptive. The two halves have other questions and another database, so their difference does not isolate the effect of the schema change.
 - Accuracy, and the number of pairs where only one arm is right.
-- Mean queries, list spend of the agent and of Monot apart, and timed out or unreadable questions.
-- Built-in memory at the end of each run: the number of files and their characters. It shows whether built-in memory held anything.
-- Monot's counters in arm c.
+- Mean queries, capped at 16, and mean query attempts, not capped.
+- List spend of the agent and of Monot apart.
+- Timed out questions and unreadable replies, each apart.
+- Per run index and arm: built-in memory files and characters, and files in the project folder. They are the values after the last question, and for arm a the sum over its questions.
+- Questions with a file call outside the arm's folders, questions with no transcript, and Monot arm questions with no transcript or no queue entry. No question is excluded for any of these.
+- Arm-runs that were set aside.
+- For arms c and f: gate injections, picks, pick drops, facts, extraction runs attempted, skipped and done, strikes, Monot's tool calls by name, and the first question at which the index size reached 10.
+
+Monot's gate needs 10 memories in the store. In the smoke test a store had 3 after 5 questions, so on a new store this benchmark tests mostly extraction and picks.
 
 ## Sample size
 
-Run indexes: TBD
+Run indexes: RUNS = 50
 
-### Two stages
+Every arm runs the run indexes 0 to 49. That is 6 arms times 50 run indexes times 40 questions: 12,000 questions. The number was fixed on 2026-12-28, before any confirmatory run, from the noise tables of the published runs below and the usage of the 20-question smoke test. It does not change after the first run.
 
-The number of run indexes is set by a blinded sample size re-estimation.
+### Power
 
-1. Stage 1 is run indexes 0 to 4, all four arms.
-2. `stats DIR --plan` prints, for c minus b only, the number of complete run indexes, the standard deviation s of the per-run-index score differences, the expected half-width `t(0.975, R-1) * s / sqrt(R)` for each R up to RMAX, and the smallest R whose half-width is at or below the margin. It prints no mean, score, interval or verdict.
-3. Stage 2 is run indexes 5 to R-1, where R is that number, capped at RMAX = 15. It is a second `study` call with `--runs 5-<R-1>`. "above RMAX" means R = RMAX. When R is 5 or less, there is no stage 2.
+The table comes from a simulation in `eval/test_clbench.py`, which the tests check. It takes per-run-index differences that are normal with the given standard deviation (SD) and true difference, and applies the verdict rules to 100,000 studies for each row.
 
-Nobody runs `stats` without `--plan`, or `report`, on the study root before the last planned run index is complete. The final analysis uses every run index of both stages. RMAX can be lowered before this protocol is pushed, and never after. If the maintainer does not allow the usage for stage 2, the analysis uses stage 1 alone, and the results say so.
+| Run indexes | SD per run index | True difference | "c above b" | "no difference at 0.03" | Mean half-width |
+|---|---|---|---|---|---|
+| 15 | 0.06 | 0 | 2.5% | 6.8% | 0.0326 |
+| 15 | 0.06 | +0.03 | 43.8% | 1.1% | 0.0326 |
+| 15 | 0.06 | +0.05 | 85.2% | 0.1% | 0.0326 |
+| 15 | 0.06 | +0.10 | 100.0% | 0.0% | 0.0326 |
+| 15 | 0.108 | 0 | 2.5% | 0.0% | 0.0587 |
+| 15 | 0.108 | +0.03 | 17.0% | 0.0% | 0.0587 |
+| 15 | 0.108 | +0.05 | 38.5% | 0.0% | 0.0587 |
+| 15 | 0.108 | +0.10 | 91.6% | 0.0% | 0.0587 |
+| 30 | 0.06 | 0 | 2.4% | 50.9% | 0.0222 |
+| 30 | 0.06 | +0.03 | 75.5% | 2.4% | 0.0222 |
+| 30 | 0.06 | +0.05 | 99.3% | 0.0% | 0.0222 |
+| 30 | 0.06 | +0.10 | 100.0% | 0.0% | 0.0222 |
+| 30 | 0.108 | 0 | 2.4% | 0.2% | 0.0400 |
+| 30 | 0.108 | +0.03 | 31.2% | 0.0% | 0.0400 |
+| 30 | 0.108 | +0.05 | 68.9% | 0.0% | 0.0400 |
+| 30 | 0.108 | +0.10 | 99.8% | 0.0% | 0.0400 |
+| 50 | 0.06 | 0 | 2.5% | 86.5% | 0.0170 |
+| 50 | 0.06 | +0.03 | 93.5% | 2.3% | 0.0170 |
+| 50 | 0.06 | +0.05 | 100.0% | 0.0% | 0.0170 |
+| 50 | 0.06 | +0.10 | 100.0% | 0.0% | 0.0170 |
+| 50 | 0.108 | 0 | 2.5% | 5.0% | 0.0305 |
+| 50 | 0.108 | +0.03 | 48.8% | 0.7% | 0.0305 |
+| 50 | 0.108 | +0.05 | 89.5% | 0.0% | 0.0305 |
+| 50 | 0.108 | +0.10 | 100.0% | 0.0% | 0.0305 |
 
-The final t-interval does not correct for the choice of R from the stage 1 spread. A standard deviation from 5 run indexes is imprecise, so the final half-width can differ much from the expected one.
+With 50 run indexes and the SD of 0.108, a true difference of 0.05 gives "c above b" in most studies, and a true difference of 0.03 in about half of them. A true difference of 0 then gives "no difference at 0.03" in only about 1 of 20 studies, and "inconclusive at this sample size" in most. With an SD of 0.06 it gives "no difference at 0.03" in most studies.
 
 ### Noise in CL-Bench's published runs
 
@@ -139,30 +203,57 @@ The planning figure is the median SD per run index of the 10 pairs that share a 
 
 Expected half-width of the primary interval:
 
-| Run indexes | 5 | 8 | 10 | 15 |
-|---|---|---|---|---|
-| Median of the 10 same-model pairs (SD 0.1080) | 0.134 | 0.090 | 0.077 | 0.060 |
-| Closest pair (SD 0.1230) | 0.153 | 0.103 | 0.088 | 0.068 |
-| Median of all 55 pairs (SD 0.0958) | 0.119 | 0.080 | 0.069 | 0.053 |
+| Run indexes | 15 | 30 | 50 |
+|---|---|---|---|
+| Median of the 10 same-model pairs (SD 0.1080) | 0.060 | 0.040 | 0.031 |
+| Closest pair (SD 0.1230) | 0.068 | 0.046 | 0.035 |
+| Median of all 55 pairs (SD 0.0958) | 0.053 | 0.036 | 0.027 |
 
-**If this study were as noisy as the published runs, a half-width of 0.03 would need about 50 run indexes** (53 at the median of the same-model pairs, 67 at the closest pair). At RMAX = 15 the expected outcome is then "inconclusive at this sample size", unless the difference is larger than about 0.06.
+These are other models under CL-Bench's own protocol. The noise of this study can be higher or lower.
 
-## Stop rules
+## Running and stopping
 
-- First, a smoke test of 2 questions per arm on run index 99, in its own root. Its rows never count.
-- Every planned run index is complete before `stats` runs without `--plan` on the study root.
-- No arm-run is run again or dropped once it has rows.
-- An arm-run that a failed `claude` call stopped resumes at the question that failed. What the failed attempt wrote to built-in memory or to Monot's store stays.
-- `study` stops with exit code 3 past `--max-usd-total`. It checks before each arm-run and each question. Processes that share a root can each pass the limit by one question. The limit counts finished questions and Monot's calls, not a failed or unfinished `claude` call.
+- First, a smoke test of 5 questions for each arm on run index 99, in its own root. Its rows never count. It passes when every arm has its rows, no arm-run was set aside for a harness fault and the manifest check passes.
+- Every planned run index is complete before `stats` runs without `--incomplete` on the study root. It gives a verdict only when every planned arm-run has exactly the planned rows, in the pinned question order, with valid score fields and the manifest's digest. Else it lists what is missing or unexpected.
+- If the usage ends before the plan is complete, the result is reported as incomplete and exploratory, with `stats --incomplete`. It reads only the run indexes that every arm completed, and gives no verdict.
+- No arm-run is run again or dropped, except by the next rule.
+
+### An interrupted arm-run
+
+A question that was cut off cannot run again: what it wrote to memory stays, and its queries bought information. So an arm-run that is interrupted inside a question is set aside whole and runs again from question 1.
+
+- The harness writes a marker before each question and removes it after the question's row is on disk.
+- A failed `claude` call is tried again in the same session after 30 s, 120 s and 600 s. Queries of every attempt count.
+- When the next `study` call finds a marker or a broken last line, it renames the run directory to `<name>.failed-<n>`, removes that arm-run's project folder, and starts the arm-run with a fresh home, project folder and Monot home.
+- The set-aside directories are kept. `stats` counts them for each arm, and their spend stays in the spend sum.
+- A stop by the spend limit happens between questions, so that arm-run resumes where it stopped.
+
+One process writes a run directory at a time: a lock file holds its process id.
+
+### Spend limit
+
+The study runs with `--max-usd-total 990`, in list-price dollars. It is 1.5 times the estimate of about 660. `study` sums every `claude` call of every run directory under the root, set-aside ones included, plus Monot's logged calls, and stops with exit code 3 when the sum reaches the limit.
+
+It is a soft limit. Each of the six processes checks before each of its questions, so the study can pass the limit by one question of each process. A call that times out or dies reports no cost, and a failed Monot extraction logs no tokens, so the sum misses them.
+
+## What the harness does not prevent
+
+There is no sandbox. The agent runs on the host with permissions bypassed. The control is an audit: after each question the harness reads the session's transcript and lists the path of every `Read`, `Write` and `Edit` call. Allowed are the arm's own home, its project folder and its Monot home. A question with any other path has the reward 0 and the flag `out_of_scope`. The feedback that the next question gets still says whether the answer was right.
+
+## Published artifacts
+
+Raw transcripts hold the login's email address and home paths, so they are not published. Neither are `manifest.json`, `meta.json`, `calls.jsonl` and `audit.jsonl`, which can hold paths or reply text. The published artifacts are the analysis JSON of `stats --json` and the question rows, which hold no path.
 
 ## Differences from CL-Bench's own setup
 
 - **One session for each question.** CL-Bench's Claude Code system keeps one conversation over all 40 questions. Here only memory and the feedback carry over, so the scores are not comparable with CL-Bench's published ones.
+- Arm a is not CL-Bench's published stateless baseline. The published runs ask each question as `Question 1/1`. Arm a keeps the position in the 40, the notice of the change and the changed database, like every other arm. The published stateless score is not a control for it.
+- CL-Bench opens a writable temporary copy of the database for each stage. Here the query server opens the pinned file read-only and immutable, once for each session.
 - SQL is a tool call inside one session. CL-Bench takes one reply for each action. The harness replaces the action part of the question prompt and sends no JSON schema. A reply with no answer gets one repair prompt.
 - A query past the budget runs nothing, and the question is scored wrong. CL-Bench ends the question there.
-- The agent has only `Read`, `Write`, `Edit` and the query tool (and Monot's tools in arm c), and no other MCP server. It runs on the host with permissions bypassed, not in a container, in a fresh home with the account's login linked into it.
-- No memory instruction. CL-Bench's Claude system asks the agent to keep notes. Without it, built-in memory can stay empty, and then arm b holds only the previous feedback.
-- `CLAUDE_CODE_ENTRYPOINT=cli` for Monot's hooks, because Monot skips headless sessions.
+- The agent has only `Read`, `Write`, `Edit` and the query tool (and Monot's tools in arms c and f), and no other MCP server. It runs on the host, not in a container, in a fresh home with the account's login linked into it.
+- No memory instruction in arms a to d.
+- `CLAUDE_CODE_ENTRYPOINT=cli` for Monot's hooks, because Monot skips headless sessions. The hooks call the pinned `monot` by its path.
 - The harness waits for Monot's extraction after every question. A live session extracts in the background.
 - The project folder is under `/private/tmp/monot-clbench`, with a made-up git origin.
 - The sync of the account's plugins and skills is off.
@@ -174,45 +265,48 @@ Expected half-width of the primary interval:
 
 ## Earlier exploratory runs
 
-These runs are exploratory. They used Monot 0.17.0 on 2026-12-03, and their raw files no longer exist.
+These runs are exploratory. None of their rows counts.
 
 | Run | Arm a | Arm b | Arm c | Source |
 |---|---|---|---|---|
-| 10-question pilot, run index 0, without `--plugin`, with CL-Bench's memory instruction, score | 0.680 | 0.787 | 0.767 | pull request #69 |
+| Monot 0.17.0, 2026-12-03: 10-question pilot, run index 0, without `--plugin`, with CL-Bench's memory instruction, score | 0.680 | 0.787 | 0.767 | pull request #69 |
 
-With `--plugin` and `--pick-at-prompt`, 2 run indexes of 40 questions gave a score of c minus b of +0.018 and +0.008 (pull requests #86 and #87). The project set +0.03 as the smallest difference of interest. Arm c did not beat arm b.
+Monot 0.17.0 on 2026-12-03, with `--plugin` and `--pick-at-prompt`: 2 run indexes of 40 questions gave a score of c minus b of +0.018 and +0.008 (pull requests #86 and #87). The project set +0.03 as the smallest difference of interest. Arm c did not beat arm b. The raw files of the 0.17.0 runs no longer exist.
+
+Monot 0.40.0 on 2026-12-28: a smoke test of arms a to d, 5 questions each on run index 99, 20 questions in all. Built-in memory stayed empty in all four arms. In arm d the queries fell from 4 on question 1 to 1 on question 3.
 
 ## How to reproduce
 
-Run these commands in the root of the repository. `STUDY` and `SMOKE` are two new directories outside it, and `X` is the list spend that you allow, in dollars.
+Run these commands in the root of a clean checkout of this repository. `BIN`, `STUDY` and `SMOKE` are three directories outside it, given as absolute paths. `STUDY` and `SMOKE` are new, and `X` is the list spend that you allow for the smoke test, in dollars.
 
-1. Put the release binary on PATH as `monot`, and compare its hash with the one under Fixed settings:
+1. Build the pinned Monot and compare its hash with the one under Fixed settings:
 
-       gh release download v0.40.0 -p monot-aarch64-apple-darwin
-       shasum -a 256 "$(command -v monot)"
+       git worktree add ../monot-v0.41.0 v0.41.0
+       cargo build --release --locked --manifest-path ../monot-v0.41.0/Cargo.toml
+       cp ../monot-v0.41.0/target/release/monot BIN/monot-0.41.0
+       shasum -a 256 BIN/monot-0.41.0
 
-2. Get the pinned data and check the port:
+2. Copy Claude Code 2.1.358 next to it. Its signature needs the whole app bundle: the executable alone does not start.
+
+       cp -R "$(dirname "$(dirname "$(dirname "$(realpath "$(command -v claude)")")")")" BIN/claude.app
+       shasum -a 256 BIN/claude.app/Contents/MacOS/claude
+
+3. Get the pinned data and check the port. All four counts must match:
 
        python3 eval/clbench.py fetch
        python3 eval/clbench.py check-port
 
-3. Run the smoke test:
+4. Run the smoke test:
 
-       python3 eval/clbench.py study --root SMOKE --runs 99 --questions 2 --max-usd-total X
+       python3 eval/clbench.py study --root SMOKE --runs 99 --questions 5 \
+           --monot BIN/monot-0.41.0 --claude BIN/claude.app/Contents/MacOS/claude --max-usd-total X
 
-4. Run stage 1. To run the arms at the same time, start one process for each with `--arms a` to `--arms d`:
+5. Run the study. The same command resumes it:
 
-       python3 eval/clbench.py study --root STUDY --runs 0-4 --max-usd-total X
+       python3 eval/clbench.py study --root STUDY --runs 0-49 \
+           --monot BIN/monot-0.41.0 --claude BIN/claude.app/Contents/MacOS/claude --max-usd-total 990
 
-5. Get the sample size of stage 2:
-
-       python3 eval/clbench.py stats STUDY --plan
-
-6. Run stage 2 with the number R from step 5:
-
-       python3 eval/clbench.py study --root STUDY --runs 5-<R-1> --max-usd-total X
-
-7. Analyse:
+6. Analyse:
 
        python3 eval/clbench.py stats STUDY --json STUDY.json
 

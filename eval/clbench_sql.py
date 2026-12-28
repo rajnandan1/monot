@@ -2,7 +2,8 @@
 """CL-Bench's SQL as an MCP server on stdio with one tool, `query(sql)`, for `clbench.py run --plugin`.
 
 CLBENCH_DB is the question's database file, CLBENCH_COUNT the session's count file (one line per call, errors
-included), CLBENCH_RESULT CL-Bench's result template. A call past the budget runs nothing.
+included: the statement and the text the call returned), CLBENCH_RESULT CL-Bench's result template. A call past the
+budget runs nothing.
 """
 import json
 import os
@@ -18,12 +19,14 @@ TOOL = dict(name="query", description="Run one SQL statement on the question's S
 
 def query(conn, count, template, sql):
     used = calls_in(count) + 1
-    with open(count, "a") as fh:
-        fh.write(json.dumps(sql) + "\n")
     if used > BUDGET:
-        return OVER
-    text = run_sql(conn, sql) if isinstance(sql, str) else "ERROR: sql must be a string"
-    return template.format(queries_used=used, budget=BUDGET, remaining=BUDGET - used, result_text=text)
+        text = OVER
+    else:
+        result = run_sql(conn, sql) if isinstance(sql, str) else "ERROR: sql must be a string"
+        text = template.format(queries_used=used, budget=BUDGET, remaining=BUDGET - used, result_text=result)
+    with open(count, "a") as fh:
+        fh.write(json.dumps([sql, text]) + "\n")
+    return text
 
 
 def reply(request, run):
