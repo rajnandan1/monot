@@ -896,7 +896,11 @@ class Study(unittest.TestCase):
 
     def test_a_partial_arm_run_without_a_marker_runs_again_from_question_1(self):
         self.study(arms="b")
+        # As after two questions: rows, call log and count files all agree.
+        for row in self.rows("run0-b")[2:]:
+            os.remove(self.path("run0-b", "queries", row["session"]))
         self.cut("run0-b", "questions.jsonl", 2)
+        self.cut("run0-b", "calls.jsonl", 2)
         self.assertIn("set aside run 0 arm b: 2 of 4 rows", self.study(arms="b"))
         self.assertEqual((len(self.rows("run0-b")), len(self.rows("run0-b.failed-1"))), (4, 2))
         self.assertEqual([re.search(r"Q (\d)/4", c["prompt"]).group(1) for c in self.asked("b")[4:]], list("1234"))
