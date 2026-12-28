@@ -292,6 +292,7 @@ class Plugin(unittest.TestCase):
         t["QUESTION_TEMPLATE"] = "{question_text}\nActions:\n"
         for used, right in ((3, True), (16, False)):
             arm = mock.Mock(mhome=None)
+            arm.transcript.return_value = os.path.join(self.dir, "no-transcript")
             arm.count.return_value = os.path.join(self.dir, "count%d" % used)
             arm.end.return_value = {}
             with open(arm.count.return_value, "w") as fh:
@@ -317,6 +318,7 @@ class Plugin(unittest.TestCase):
         q = dict(question_id="made-up", question="How many?", answer="7", answer_type="integer")
         for reply, want in ((dict(timed_out=True, result=""), (True, False)), (dict(result="no json"), (False, True))):
             arm = mock.Mock(mhome=None)
+            arm.transcript.return_value = os.path.join(self.dir, "no-transcript")
             arm.count.return_value = os.path.join(self.dir, "none")
             arm.end.return_value = {}
             arm.claude.return_value = reply
@@ -483,20 +485,24 @@ uses = [("Write", dict(file_path=os.path.join(memory, "note.md"))), ("Write", di
         ("Read", dict(file_path="~/.claude/settings.json")), ("mcp__plugin_monot_monot__history", dict())]
 if "%%s%%d" %% (arm, num) in control("outside"):
     uses.append(("Read", dict(file_path=os.path.join(here, "asked.jsonl"))))
-with open(os.path.join(project, sid + ".jsonl"), "a") as fh:
-    for k, (name, given) in enumerate(uses):
-        block = dict(type="tool_use", id="%%d" %% k, name=name, input=given)
-        fh.write(json.dumps(dict(type="assistant", message=dict(content=[block]))) + "\n")
-mhome = os.environ.get("MONOT_HOME")
-if arm in "cf":
-    os.makedirs(os.path.join(mhome, "extract"), exist_ok=True)
-    with open(os.path.join(mhome, "extract", sid + ".json"), "w") as fh:
-        json.dump(dict(ended=True, cursor=10 ** 9, failed=False, strikes=0), fh)
 def once(name):  # a control file for one question: its text, and the file goes
     given = control("%%s-%%s%%d" %% (name, arm, num))
     if given:
         os.remove(os.path.join(here, "%%s-%%s%%d" %% (name, arm, num)))
     return given
+model = "made-up-other-model" if once("fallback") else args[args.index("--model") + 1]
+if not once("unsaved"):  # else this call leaves no transcript
+    with open(os.path.join(project, sid + ".jsonl"), "a") as fh:
+        for k, (name, given) in enumerate(uses):
+            block = dict(type="tool_use", id="%%d" %% k, name=name, input=given)
+            fh.write(json.dumps(dict(type="assistant", message=dict(model=model, content=[block]))) + "\n")
+        if once("synthetic"):  # as Claude Code writes a notice of its own
+            fh.write(json.dumps(dict(type="assistant", message=dict(model="<synthetic>", content=[]))) + "\n")
+mhome = os.environ.get("MONOT_HOME")
+if arm in "cf":
+    os.makedirs(os.path.join(mhome, "extract"), exist_ok=True)
+    with open(os.path.join(mhome, "extract", sid + ".json"), "w") as fh:
+        json.dump(dict(ended=True, cursor=10 ** 9, failed=False, strikes=0), fh)
 def fail_checks(given):
     with open(os.path.join(here, "down"), "w") as fh:
         fh.write(given[0])
@@ -517,8 +523,10 @@ if garble:
     text = "no json"
     if resumed:
         fail_checks(once("garble"))
-model = "made-up-other-model" if once("fallback") else args[args.index("--model") + 1]
-print(json.dumps(dict(result=text, total_cost_usd=cost, modelUsage={model: {}})))
+used = {model: {}}
+if once("auxiliary"):  # a model that only the reply names
+    used["made-up-small-model"] = {}
+print(json.dumps(dict(result=text, total_cost_usd=cost, modelUsage=used)))
 """
 
 
@@ -799,12 +807,31 @@ class Study(unittest.TestCase):
         self.assertEqual([h["unparsed"] for h in self.rows("run0-b")], [False, True, False, False])
         self.assertFalse(glob.glob(self.path("*.failed-*")))
 
-    def test_a_reply_of_another_model_writes_no_row(self):
-        self.control("fallback-b2", "1")
+    def no_row_for_q2(self, named):
         out = self.study(arms="b")
-        self.assertIn("q2: a reply names made-up-other-model, not %s" % clbench.MODEL, out)
+        self.assertIn("q2: the session names %s, not only %s" % (named, clbench.MODEL), out)
         self.assertIn("run 0: arm b exit 5", out)
         self.assertEqual((len(self.rows("run0-b.failed-1")), len(self.rows("run0-b"))), (1, 4))
+
+    def test_a_message_of_another_model_writes_no_row(self):
+        self.control("fallback-b2", "1")
+        self.no_row_for_q2("made-up-other-model")
+
+    def test_a_synthetic_message_writes_no_row(self):
+        self.control("synthetic-b2", "1")
+        self.no_row_for_q2("<synthetic>")
+
+    def test_with_no_transcript_the_reply_names_decide(self):
+        self.control("unsaved-b2", "1")
+        self.control("auxiliary-b2", "1")
+        self.no_row_for_q2("made-up-small-model")
+
+    def test_a_second_model_that_only_the_reply_names_keeps_the_row(self):
+        self.control("auxiliary-b2", "1")
+        self.study(arms="b")
+        self.assertEqual(self.rows("run0-b")[1]["models"], sorted(["made-up-small-model", clbench.MODEL]))
+        self.assertFalse(glob.glob(self.path("*.failed-*")))
+        self.assertIn("made-up-small-model", clbench.stats(self.root)["arms"]["b"]["models"])
 
     def test_a_plugin_fault_during_an_outage_writes_no_row(self):
         self.control("faulty-c2", "1")

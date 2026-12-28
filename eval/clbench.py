@@ -846,7 +846,6 @@ def ask_tool(arm, t, q, num, total, feedback, notice, calls, history="", turns_e
     `turns_ended` sees the row before anything waits for Monot."""
     sid, started, turns = str(uuid.uuid4()), time.monotonic(), 0
     used_up = dict(cost_usd=0.0, call_s=0.0, models=set())
-    other = set()  # the models of replies that do not name the study's model
     memory_dir = os.path.join(arm.projects, "memory") if "MEMORY" in t else None
     sent, found, r = [history + tool_prompt(t, q["question"], num, total, feedback, notice, memory_dir)], None, None
     for k, text in enumerate(sent):
@@ -855,9 +854,6 @@ def ask_tool(arm, t, q, num, total, feedback, notice, calls, history="", turns_e
                                                  prompt_chars=len(text)))
         if r.get("timed_out"):
             break
-        named = r.get("modelUsage") or {}
-        if MODEL not in named:  # it can name a small model beside the study's, but not without it
-            other.update(named or ["no model"])
         found = parse_action(r.get("result"))
         found = found if found and found[0].strip().upper() == "ANSWER" else None
         if found:
@@ -871,12 +867,28 @@ def ask_tool(arm, t, q, num, total, feedback, notice, calls, history="", turns_e
              budget_exceeded=used > BUDGET)
     h.update(correct=bool(found) and used <= BUDGET and evaluate(found[1], q), num_queries=min(used, BUDGET + 1),
              query_tool_calls=used, turns=turns, cost_usd=round(used_up["cost_usd"], 6), call_s=used_up["call_s"],
-             models=sorted(used_up["models"]), other_models=sorted(other))
+             models=sorted(used_up["models"]),
+             other_models=other_models(arm.transcript(sid), used_up["models"], timed_out))
     if turns_ended:
         turns_ended(h)
     h.update(monot_after(arm, sid))
     h["wall_s"] = round(time.monotonic() - started, 1)
     return h
+
+
+def other_models(transcript, named, timed_out):
+    """The models other than the study's that answered in one session, by its transcript. `<synthetic>`, which Claude
+    Code puts on a message that it writes itself, such as an error or a limit notice, is one of them. A model that only
+    a reply's modelUsage names (`named`) can be an auxiliary call of Claude Code. With no message to read, the replies
+    decide: they name the study's model and no other."""
+    said = set()
+    for e in parsed_lines(transcript):
+        message = e.get("message")
+        if e.get("type") == "assistant" and isinstance(message, dict) and message.get("model"):
+            said.add(str(message["model"]))
+    if not said:
+        said = set(named) or (set() if timed_out else {"no model"})
+    return sorted(said - {MODEL})
 
 
 def monot_after(arm, sid):
@@ -1560,7 +1572,7 @@ def run(args, quiet=False, study=None):
                 if args.plugin:
                     def turns_ended(h):  # before any wait for Monot: one outage gets one answer in every arm
                         if h["other_models"]:  # as at a usage limit, if the plan then answers with another model
-                            service_down("run %d arm %s q%d: a reply names %s, not %s" % (
+                            service_down("run %d arm %s q%d: the session names %s, not only %s" % (
                                 args.run, args.arm, i + 1, ", ".join(h["other_models"]), MODEL))
                         why = "timed out" if h["timed_out"] else "got no answer" if h["unparsed"] else None
                         if why and not study["ok"]():

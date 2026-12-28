@@ -107,7 +107,7 @@ Before the arms of a run index start, `study` makes one minimal call with the pi
 
 Three results of a question can also be what an outage looks like: a time-out, an unreadable reply, and in arms c and f a plugin fault, because a limit can stop Monot's own model call. After each of them the arm's process makes the same check. When the check fails, it was an outage: the question gets no row, and the process exits with code 5. When the check passes, the row is written as it is: timed out, unreadable or with `plugin_fault`. After a time-out or an unreadable reply the check comes right after the question's turns, before any wait for Monot, so that one outage gets one answer in every arm. The check after a plugin fault comes after that wait.
 
-A question whose replies do not name the study's model also gets no row. The plan can answer with another model at a limit, and such an answer must not enter the data. The process names the models and exits with code 5.
+An answer of another model also gets no row, because the plan can answer with one at a limit. It is decided from the session's transcript, right after the question's turns (rule 3 below). The process names the models and exits with code 5.
 
 A `claude` call that failed after its retries also ends the process with code 5. When the arms of a run index end and every one that failed has code 5, `study` does not stop: it sets aside the interrupted arm-runs, waits 600 s, waits for the service and starts the open arm-runs of that run index again. The pause is there because real calls can fail while the small check passes. Any other failure of a process ends the study.
 
@@ -284,7 +284,7 @@ A question that was cut off cannot run again: what it wrote to memory stays, and
 
 1. A `claude` call for a question failed after its retries.
 2. A question ended in a time-out, an unreadable reply or a plugin fault, and the service check then failed.
-3. The replies of a question do not name the study's model.
+3. An assistant message of the question's session names a model that is not the study's model. `<synthetic>`, the name that Claude Code puts on a message that it writes itself, such as an error or a limit notice, counts as another model. A model that only the reply's `modelUsage` names can be an auxiliary call of Claude Code: the row stays, holds that name, and `stats` lists it by arm. With no transcript, the reply's names decide: any other name gives no row.
 4. Anything outside the harness's control, such as a crash, a killed process or a restart of the machine.
 
 After the answer of a question exists, nothing that Monot does or fails to do removes the question or the arm-run, except event 2: the fault came during an outage. A failed or late extraction, a hook or job over its time, a missing queue entry or log: the row is written with `plugin_fault` and the reason, counters that cannot be read are null, and `stats` counts the faults by arm.
