@@ -23,7 +23,7 @@ Nothing from the benchmark is committed: the prompts and the questions are read 
   python3 clbench.py report RUN_DIR...             the table per arm
   python3 clbench.py study --root DIR --runs 0-49 --only 0-9 --monot PATH --claude PATH --max-usd-total X
                                                    every arm of each run index at once; waits while the service
-                                                   does not answer; a second call resumes
+                                                   does not answer; a second call goes on
   python3 clbench.py stats DIR [--incomplete]      the paired contrasts of the finished study; --export FILE writes
                                                    the rows that are published
 The protocol of the study is CLBENCH.md.
@@ -1073,7 +1073,7 @@ def wait_for_service(root, claude):
         if service_ok(root, claude):
             print("%s: the service answers again after %d s" % (now(), time.monotonic() - started), flush=True)
             return
-    print("%s: no answer from the service for %d h; the study stops. The same command resumes it." % (
+    print("%s: no answer from the service for %d h; the study stops. The same command goes on with it." % (
         now(), SERVICE_LIMIT // 3600), flush=True)
     sys.exit(WAIT_EXIT)
 
@@ -2074,7 +2074,7 @@ def parser():
     rep = sub.add_parser("report")
     rep.add_argument("dirs", nargs="+")
     st = sub.add_parser("study")
-    st.add_argument("--root", required=True, help="holds one run<k>-<arm> directory per arm-run; a second call resumes")
+    st.add_argument("--root", required=True, help="holds one run<k>-<arm> directory per arm-run; a second call goes on with what is not complete")
     st.add_argument("--runs", type=run_range, required=True, help="the planned run indexes, as 0-4, 9 or 0,2")
     st.add_argument("--only", type=run_range, help="run only these run indexes of the plan in this call")
     st.add_argument("--arms", default="".join(ARMS))
