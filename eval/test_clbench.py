@@ -170,7 +170,7 @@ class Flags(unittest.TestCase):
     def test_no_picks_turns_picks_off_and_keeps_the_gate_injection(self):
         arm = clbench.Arm("c", self.dir, "unused", picks=False)
         with open(os.path.join(arm.mhome, "extract.toml")) as fh:
-            self.assertEqual(fh.read().splitlines(), ['provider = "claude-code"', "pick = false"])
+            self.assertEqual(fh.read().splitlines(), ['provider = "claude-code"', "update = false", "pick = false"])
         gate = json.dumps({"hookSpecificOutput": {"additionalContext": "made-up memory"}})
         with mock.patch.object(arm, "hook", return_value=gate) as hook, mock.patch.object(clbench, "wait_pick") as wait:
             self.assertEqual(arm.before("s1", "How many?", "p1"), 1)
@@ -327,22 +327,33 @@ class Plugin(unittest.TestCase):
         arm = clbench.Arm("b", self.dir, "unused")
         arm.env, arm.projects = {}, self.dir
         reply = lambda code, **r: mock.Mock(stdout=json.dumps(r), stderr="", returncode=code)
+        with open(arm.transcript("s1"), "w"):  # the session exists, so every attempt resumes it
+            pass
         # A resumed call reports the whole session: 0.25, 0.25 again (nothing new), then 0.75.
         replies = [reply(1, is_error=True, total_cost_usd=0.25), reply(1, is_error=True, total_cost_usd=0.25),
                    reply(0, result="ok", total_cost_usd=0.75)]
         seen = []
         with mock.patch.object(clbench, "RETRY_WAITS", (30, 120, 600)), mock.patch.object(clbench.time, "sleep") as nap, \
                 mock.patch.object(clbench.subprocess, "run", side_effect=replies) as run:
-            r = arm.claude("How many?", "s1", True, lambda r, s: seen.append(r["total_cost_usd"]))
+            r = arm.claude("How many?", "s1", False, lambda r, s: seen.append(r["total_cost_usd"]))
         self.assertEqual((r["result"], seen), ("ok", [0.25, 0.0, 0.5]))
         self.assertEqual([c.args[0] for c in nap.call_args_list], [0, 30, 120])
         self.assertEqual({c.kwargs["input"] for c in run.call_args_list}, {"How many?"})
         self.assertNotIn("How many?", run.call_args.args[0], "the prompt goes through standard input")
+        replies = [reply(1, is_error=True, total_cost_usd=0.25), reply(1, is_error=True, total_cost_usd=0.25),
+                   reply(0, result="ok", total_cost_usd=0.75)]
+        fresh = []
         with mock.patch.object(clbench, "RETRY_WAITS", (0, 0, 0)), \
+                mock.patch.object(clbench.subprocess, "run", side_effect=replies):
+            arm.claude("How many?", "s3", True, lambda r, s: fresh.append((r["total_cost_usd"], r["resumed"])))
+        self.assertEqual(fresh, [(0.25, False), (0.25, False), (0.75, False)],
+                         "no transcript: each call is a new session, and its total counts whole")
+        with mock.patch.object(clbench, "RETRY_WAITS", (0, 0, 0)), contextlib.redirect_stderr(io.StringIO()) as said, \
                 mock.patch.object(clbench.subprocess, "run", return_value=reply(1, is_error=True)) as run, \
-                self.assertRaisesRegex(SystemExit, "claude failed 4 times"):
+                self.assertRaises(SystemExit) as stop:
             arm.claude("How many?", "s2", True)
-        self.assertEqual(run.call_count, 4)
+        self.assertEqual((run.call_count, stop.exception.code), (4, clbench.SERVICE_EXIT))
+        self.assertIn("claude failed 4 times", said.getvalue())
 
     def test_the_hooks_call_the_pinned_monot_by_its_path(self):
         out = clbench.plugin_copy(clbench.PLUGIN, os.path.join(self.dir, "plugin"), monot="/made/up/monot-9")
@@ -350,15 +361,15 @@ class Plugin(unittest.TestCase):
             hooks = [h["command"] for groups in json.load(fh)["hooks"].values() for g in groups for h in g["hooks"]]
         for command in hooks:
             self.assertIn("command -v /made/up/monot-9 ", command)
-            self.assertIn("exec env %s /made/up/monot-9 " % clbench.ENTRYPOINT, command)
+            self.assertIn("exec env %s MONOT_UPDATE=0 /made/up/monot-9 " % clbench.ENTRYPOINT, command)
 
     def test_extraction_runs_are_counted_as_attempted_skipped_and_done(self):
-        os.makedirs(os.path.join(self.dir, "monot", "log"))
+        os.makedirs(os.path.join(self.dir, "attempt-1", "monot", "log"))
         with open(os.path.join(self.dir, "meta.json"), "w") as fh:
             json.dump(dict(arm="c", run=0), fh)
         with open(os.path.join(self.dir, "questions.jsonl"), "w") as fh:
             fh.write(json.dumps(dict(question_id=1, correct=True, num_queries=1, cost_usd=0.0, turns=1)) + "\n")
-        with open(os.path.join(self.dir, "monot", "log", "monot.jsonl"), "w") as fh:
+        with open(os.path.join(self.dir, "attempt-1", "monot", "log", "monot.jsonl"), "w") as fh:
             for e in (dict(session="s1", to=5), dict(session="s2", to=5, skip="model provider"),
                       dict(session="s3", strike="made up"), dict(skip="account"), dict(off="made up")):
                 fh.write(json.dumps(dict(e, event="extract")) + "\n")
@@ -408,15 +419,29 @@ if args == ["--version"]:
     sys.exit()
 here = os.path.dirname(os.path.abspath(__file__))
 prompt = sys.stdin.read()
+def control(name):
+    path = os.path.join(here, name)
+    return open(path).read().split() if os.path.exists(path) else []
+def spend_one(name):  # a control file that holds how many calls it still applies to
+    left = int((control(name) or ["0"])[0])
+    if left:
+        with open(os.path.join(here, name), "w") as fh:
+            fh.write(str(left - 1))
+    return left
+if prompt == "Reply with OK":
+    down = spend_one("down")
+    with open(os.path.join(here, "service.jsonl"), "a") as fh:
+        fh.write(json.dumps(dict(argv=args, home=os.environ["HOME"], update=os.environ.get("MONOT_UPDATE"),
+                                 updater=os.environ.get("DISABLE_AUTOUPDATER"), up=not down)) + "\n")
+    price = float((control("price") or ["0"])[0])
+    print(json.dumps(dict(is_error=bool(down), result="made-up limit" if down else "OK", total_cost_usd=price)))
+    sys.exit(1 if down else 0)
 server = json.loads(args[args.index("--mcp-config") + 1])["mcpServers"]["sql"]["env"]
 count = server["CLBENCH_COUNT"]
 out = os.path.dirname(os.path.dirname(count))
 arm = out[-1]
 sid = os.path.basename(count)
 num = int(re.findall(r"Q (\d+)/", prompt)[-1])
-def control(name):
-    path = os.path.join(here, name)
-    return open(path).read().split() if os.path.exists(path) else []
 with open(os.path.join(here, "asked.jsonl"), "a") as fh:
     fh.write(json.dumps(dict(prompt=prompt, argv=args, home=os.environ["HOME"], path=os.environ["PATH"], out=out,
                              updater=os.environ.get("DISABLE_AUTOUPDATER"), cwd=os.getcwd(),
@@ -431,7 +456,13 @@ if together and num == 1:
         if time.monotonic() > end:
             sys.exit("made-up: the arms did not run at the same time")
         time.sleep(0.02)
-if "%%s%%d" %% (arm, num) in control("fail"):
+slow = control("slow-%%s%%d" %% (arm, num))
+if slow:  # once: this call times out, and as many of the next service checks fail as the file says
+    os.remove(os.path.join(here, "slow-%%s%%d" %% (arm, num)))
+    with open(os.path.join(here, "down"), "w") as fh:
+        fh.write(slow[0])
+    time.sleep(60)
+if "%%s%%d" %% (arm, num) in control("fail") or spend_one("flaky-%%s%%d" %% (arm, num)):
     print(json.dumps(dict(is_error=True, result="made-up outage", total_cost_usd=0)))
     sys.exit(1)
 db = sqlite3.connect(server["CLBENCH_DB"])
@@ -452,14 +483,14 @@ if "%%s%%d" %% (arm, num) in control("outside"):
 with open(os.path.join(project, sid + ".jsonl"), "a") as fh:
     for k, (name, given) in enumerate(uses):
         block = dict(type="tool_use", id="%%d" %% k, name=name, input=given)
-        for twice in (0, 1):
-            fh.write(json.dumps(dict(type="assistant", message=dict(content=[block]))) + "\n")
-mhome = os.path.join(out, "monot")
+        fh.write(json.dumps(dict(type="assistant", message=dict(content=[block]))) + "\n")
+mhome = os.environ.get("MONOT_HOME")
 if arm in "cf":
-    os.makedirs(os.path.join(mhome, "log"), exist_ok=True)
     os.makedirs(os.path.join(mhome, "extract"), exist_ok=True)
     with open(os.path.join(mhome, "extract", sid + ".json"), "w") as fh:
         json.dump(dict(ended=True, cursor=10 ** 9, failed=False, strikes=0), fh)
+if arm in "cf" and not control("nolog"):
+    os.makedirs(os.path.join(mhome, "log"), exist_ok=True)
     with open(os.path.join(mhome, "log", "monot.jsonl"), "a") as fh:
         fh.write(json.dumps(dict(event="recall", session=sid, index_size=4 * num)) + "\n")
         fh.write(json.dumps(dict(event="pick", session=sid, tokens_in=1000)) + "\n")
@@ -508,6 +539,7 @@ class Study(unittest.TestCase):
                 mock.patch.object(clbench, "DATA", self.dir),
                 mock.patch.object(clbench, "CLAUDE", self.claude),
                 mock.patch.object(clbench, "RETRY_WAITS", (0, 0, 0)),
+                mock.patch.object(clbench, "SERVICE_WAIT", 0),
                 mock.patch.object(clbench, "templates", lambda: dict(template)),
                 mock.patch.object(clbench, "questions", lambda: ([ask(1), ask(2)], [ask(3), ask(4)])),
                 mock.patch.object(clbench, "plan_env", lambda env, provider: dict(env, PATH=path)),
@@ -611,14 +643,21 @@ class Study(unittest.TestCase):
         self.assertEqual([h["index_size"] for h in self.rows("run0-f")], [4, 8, 12, 16])
         self.assertAlmostEqual(clbench.spent(self.path("run0-c")), 4 * 0.01 + 4 * 1000 * clbench.PRICE_IN / 1e6)
         self.assertFalse(glob.glob(os.path.join(self.root, "*", clbench.MARKER)))
-        self.assertFalse(glob.glob(os.path.join(self.root, "*", "lock")))
+        self.assertFalse(glob.glob(os.path.join(self.root, "**", "*.lock"), recursive=True))
+        for arm in "abcdef":
+            self.assertEqual({(h["study"], h["arm"], h["run"], h["plugin_fault"] if arm in "cf" else None,
+                               h["memory_writes"], h["memory_reads"], h["unknown_paths"])
+                              for h in self.rows("run0-" + arm)},
+                             {(manifest["study_id"], arm, 0, None, 1, 0, 0)})
+        self.assertEqual({h["named_memory_files"] for h in self.rows("run0-e")}, {1})
 
         self.assertEqual(self.study(), "")
         self.assertEqual(len(self.asked()), 24)
         s = clbench.stats(self.root)
         self.assertEqual((list(s["arms"]), list(s["contrasts"])),
                          (list("abcdef"), ["c-b", "f-e", "e-b", "d-b", "b-a", "f-c"]))
-        self.assertEqual(s["verdict"], "inconclusive at this sample size")
+        self.assertEqual((s["exploratory"], s["verdict"]), (True, None), "one run index is not the protocol's plan")
+        self.assertIn("# EXPLORATORY: not the protocol's plan\n", clbench.markdown(s))
         self.assertEqual(s["arms"]["a"]["memory_files"], {"0": 4})
         self.assertEqual(s["arms"]["b"]["memory_files"], {"0": 1})
         self.assertEqual(s["arms"]["f"]["monot"]["first_question_at_index_10"], [3])
@@ -632,15 +671,14 @@ class Study(unittest.TestCase):
         self.assertEqual([c["out"][-6:-2] for c in calls], ["run0"] * 8 + ["run1"] * 8)
 
     def test_a_resumed_arm_d_has_the_same_history(self):
+        self.study(arms="d", limit="0.02", code=3)
         self.study(arms="d")
-        rows = self.path("run0-d", "questions.jsonl")
-        with open(rows) as fh:
-            lines = fh.readlines()
-        with open(rows, "w") as fh:
-            fh.writelines(lines[:3])
+        self.root = os.path.join(self.dir, "straight")
         self.study(arms="d")
         calls = self.asked("d")
-        self.assertEqual(calls[4]["prompt"], calls[3]["prompt"])
+        self.assertEqual(len(calls), 8)
+        for n in (2, 3):
+            self.assertEqual(calls[n]["prompt"], calls[4 + n]["prompt"])
 
     def test_the_spend_limit_stops_at_equality_with_code_3_and_resumes(self):
         out = self.study(arms="a", limit="0.02", code=3)
@@ -652,36 +690,178 @@ class Study(unittest.TestCase):
         self.assertEqual(len(self.asked()), 4, "a higher limit resumes")
         self.assertFalse(glob.glob(os.path.join(self.root, "*.failed-*")), "a spend stop sets nothing aside")
 
+    def test_a_limit_reached_by_the_last_join_exits_with_code_3(self):
+        self.assertIn("$0.04 spent", self.study(arms="b", limit="0.04", code=3))
+        self.assertEqual(len(self.rows("run0-b")), 4)
+        log = clbench.read(self.path("study.log"))
+        self.assertEqual([(e["arguments"]["max_usd_total"], e["harness_commit"]) for e in log], [(0.04, "a" * 40)])
+
     def test_every_run_directory_counts_in_the_spend_and_nothing_else_does(self):
         self.study(arms="b")
         for name, cost in (("run7-b.failed-1", 5), ("notes", 1000)):
             os.makedirs(self.path(name))
             with open(self.path(name, "calls.jsonl"), "w") as fh:
                 fh.write('{"cost": %d}\n{"cost": 9' % cost)  # a line that another process is still writing
-        self.assertAlmostEqual(clbench.total_spend(self.root), 5.04)
+        with open(self.path("service.jsonl"), "a") as fh:
+            fh.write('{"ok": true, "cost": 0.5}\n')
+        self.assertAlmostEqual(clbench.total_spend(self.root), 5.54)
 
-    def test_an_interrupted_arm_run_is_set_aside_and_runs_again_from_question_1(self):
+    def test_a_run_index_whose_children_exit_with_5_runs_again_and_completes(self):
+        self.control("price", "0.001")
+        self.control("flaky-b2", "4")  # the first attempt and its three retries
+        out = self.study(arms="ab")
+        self.assertIn("claude failed 4 times", out)
+        self.assertIn("run 0: arm b exit 5", out)
+        self.assertIn("set aside run 0 arm b: a question was interrupted", out)
+        self.assertEqual((len(self.rows("run0-a")), len(self.rows("run0-b")), len(self.rows("run0-b.failed-1"))),
+                         (4, 4, 1))
+        first, again = self.asked("b")[0], self.asked("b")[5]  # q1, then four attempts of q2
+        self.assertEqual(self.asked("b")[1]["argv"].count("--resume"), 0, "no transcript yet, so the same new session")
+        self.assertEqual((again["found"], again["prompt"]), ([".git"], first["prompt"]))
+        self.assertNotEqual(again["home"], first["home"], "each attempt has its own paths")
+        self.assertNotEqual(again["cwd"], first["cwd"])
+        s = clbench.stats(self.root)
+        self.assertEqual(s["set_aside"], dict(a=0, b=1))
+        self.assertAlmostEqual(s["spend"]["b"]["set_aside"], 0.01)
+        self.assertAlmostEqual(s["spend"]["b"]["retained"], 0.04)
+        self.assertEqual((s["arms"]["a"]["ran_without_peers"], s["arms"]["b"]["ran_without_peers"]), ([], [0]))
+        self.assertAlmostEqual(clbench.total_spend(self.root), 9 * 0.01 + 2 * 0.001, msg="two service checks")
+
+    def test_an_arm_run_set_aside_three_times_is_not_started_again(self):
         self.control("fail", "b2")
         out = self.study(arms="ab", code=1)
-        self.assertIn("claude failed 4 times", out)
+        self.assertIn("not started again, set aside 3 times: run0-b", out)
+        self.assertEqual(len(glob.glob(self.path("run0-b.failed-*"))), 3)
         self.assertEqual(len(self.rows("run0-a")), 4, "the other arms of the run index finish")
-        self.assertEqual(len(self.rows("run0-b")), 1)
-        self.assertEqual(len(self.asked("b")), 5)
-        self.assertEqual(["--resume" in x["argv"] for x in self.asked("b")[1:]], [False] * 4,
-                         "no transcript yet, so each attempt opens the same session id")
-        self.assertTrue(os.path.exists(self.path("run0-b", clbench.MARKER)))
-        with self.assertRaisesRegex(SystemExit, "run0-b: a question was interrupted"):
+        self.assertIn("not started again", self.study(arms="ab", code=1))
+        self.assertEqual(len(self.asked("b")), 15, "no fourth start")
+        with self.assertRaisesRegex(SystemExit, "run0-b: missing"):
             clbench.stats(self.root)
 
-        self.control("fail")
-        out = self.study(arms="ab")
-        self.assertIn("set aside run 0 arm b: a question was interrupted", out)
-        self.assertEqual(len(self.rows("run0-b.failed-1")), 1)
+    def test_the_study_waits_until_the_service_answers(self):
+        self.control("down", "2")
+        out = self.study(arms="b")
+        self.assertIn("the service does not answer", out)
+        self.assertIn("the service answers again", out)
         self.assertEqual(len(self.rows("run0-b")), 4)
-        again = self.asked("b")[5]
-        self.assertEqual((again["found"], again["prompt"]), ([".git"], self.asked("b")[0]["prompt"]))
-        self.assertEqual(clbench.stats(self.root)["set_aside"], dict(a=0, b=1))
-        self.assertAlmostEqual(clbench.total_spend(self.root), 9 * 0.01)
+        checks = clbench.read(os.path.join(self.bin, "service.jsonl"))
+        self.assertEqual([c["up"] for c in checks], [False, False, True])
+        self.assertEqual({(c["update"], c["updater"]) for c in checks}, {("0", "1")})
+        argv = checks[0]["argv"]
+        self.assertEqual([argv[argv.index(x) + 1] for x in ("--model", "--effort", "--tools")],
+                         [clbench.MODEL, clbench.EFFORT, ""])
+        self.assertEqual([c["ok"] for c in clbench.read(self.path("service.jsonl"))], [False, False, True])
+
+    def test_a_service_that_stays_away_ends_the_study_with_code_4(self):
+        self.control("down", "1000")
+        with mock.patch.object(clbench, "SERVICE_LIMIT", 0):
+            self.assertIn("no answer from the service", self.study(arms="b", code=4))
+        self.assertEqual(self.asked(), [])
+
+    def test_a_timeout_during_an_outage_writes_no_row(self):
+        self.control("slow-b2", "1")
+        with mock.patch.object(clbench.PluginArm, "timeout", 3):
+            out = self.study(arms="b")
+        self.assertIn("q2 timed out and the service does not answer", out)
+        self.assertIn("run 0: arm b exit 5", out)
+        self.assertEqual([h["timed_out"] for h in self.rows("run0-b.failed-1")], [False])
+        self.assertEqual([h["timed_out"] for h in self.rows("run0-b")], [False] * 4)
+
+    def test_a_timeout_while_the_service_answers_stays_a_timed_out_question(self):
+        self.control("slow-b2", "0")
+        with mock.patch.object(clbench.PluginArm, "timeout", 3):
+            self.study(arms="b")
+        self.assertEqual([h["timed_out"] for h in self.rows("run0-b")], [False, True, False, False])
+        self.assertFalse(glob.glob(self.path("*.failed-*")))
+
+    def test_lost_state_sets_the_arm_run_aside(self):
+        def lose_folder():
+            shutil.rmtree(clbench.project_folder(self.path("run0-b")))
+
+        def change_file():
+            with open(os.path.join(clbench.project_folder(self.path("run0-b")), "stray.txt"), "w") as fh:
+                fh.write("changed in place")  # the file count stays
+
+        def lose_home():
+            shutil.rmtree(self.path("run0-b", "attempt-1", "home"))
+
+        def lose_row():
+            with open(self.path("run0-b", "questions.jsonl")) as fh:
+                lines = fh.readlines()
+            with open(self.path("run0-b", "questions.jsonl"), "w") as fh:
+                fh.writelines(lines[:-1])
+
+        for name, lose, want in (("folder", lose_folder, "project folder lost"), ("file", change_file, "project folder lost"),
+                                 ("home", lose_home, "a home is lost"),
+                                 ("row", lose_row, "the sessions on disk do not agree with the rows")):
+            self.root = os.path.join(self.dir, name)
+            self.study(arms="b", limit="0.02", code=3)
+            lose()
+            self.assertIn("set aside run 0 arm b: " + want, self.study(arms="b"), name)
+            self.assertEqual(len(self.rows("run0-b")), 4)
+
+    def test_an_unterminated_count_file_line_is_an_interruption(self):
+        self.study(arms="b", limit="0.02", code=3)
+        count = glob.glob(self.path("run0-b", "queries", "*"))[0]
+        with open(count, "a") as fh:
+            fh.write('["SELECT 2", ')
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as stop:
+            clbench.calls_in(count)
+        self.assertEqual(stop.exception.code, clbench.SERVICE_EXIT)
+        self.assertRegex(self.study(arms="b"), "set aside run 0 arm b: queries/.* ends in a broken line")
+
+    def test_a_child_checks_the_marker_under_its_lock(self):
+        self.study(arms="b", limit="0.02", code=3)
+        with open(self.path("run0-b", clbench.MARKER), "w"):
+            pass
+        digest = clbench.sha256(clbench.manifest_path(self.root))
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as stop:
+            clbench.arm_run(self.root, "b", 0, 100, digest, ["b"])
+        self.assertEqual((stop.exception.code, len(self.asked())), (clbench.SERVICE_EXIT, 2))
+        for arm, k, given in (("c", 0, digest), ("b", 1, digest), ("b", 0, "another")):
+            with self.assertRaisesRegex(SystemExit, "not part of the plan"):
+                clbench.arm_run(self.root, arm, k, 100, given, ["b"])
+
+    def test_a_second_study_on_the_root_exits(self):
+        with clbench.lock(os.path.join(self.root, "study.lock")):
+            with self.assertRaisesRegex(SystemExit, "study.lock is held by process %d" % os.getpid()):
+                self.study(arms="b")
+        self.assertEqual(self.asked(), [])
+
+    def test_rows_of_another_arm_are_a_data_fault(self):
+        self.study(arms="bc")
+        shutil.copy(self.path("run0-b", "questions.jsonl"), self.path("run0-c", "questions.jsonl"))
+        with self.assertRaisesRegex(SystemExit, "one session is in run0-b and in run0-c"):
+            clbench.stats(self.root)
+        self.assertIn("data fault in run0-c: row 1 is not this study's row", self.study(arms="bc", code=1))
+        self.assertFalse(glob.glob(self.path("*.failed-*")), "a complete arm-run is never set aside for its data")
+
+    def test_only_runs_a_part_of_the_plan(self):
+        with self.assertRaisesRegex(SystemExit, "outside the plan: 3"):
+            self.study("--only", "2-3", arms="b", runs="0-2")
+        self.assertFalse(os.path.exists(self.root))
+        self.study("--only", "0-1", arms="ab", runs="0-2")
+        self.assertEqual(sorted(os.path.basename(d[0]) for d in clbench.run_dirs(self.root)),
+                         ["run0-a", "run0-b", "run1-a", "run1-b"])
+        with open(clbench.manifest_path(self.root)) as fh:
+            self.assertEqual(json.load(fh)["runs"], [0, 1, 2])
+        self.assertEqual(len({x["cwd"] for x in self.asked("a")}), 8, "arm a: a folder per arm-run and question")
+        self.study("--only", "2", arms="ab", runs="0-2")
+        self.assertEqual(len(clbench.run_dirs(self.root)), 6)
+
+    def test_a_plugin_failure_after_the_answer_keeps_the_row(self):
+        self.control("nolog", "1")
+        self.study(arms="c")
+        rows = self.rows("run0-c")
+        self.assertEqual([(h["plugin_fault"], h["index_size"], h["correct"]) for h in rows],
+                         [("no Monot log", None, True)] * 4)
+        self.assertFalse(glob.glob(self.path("run0-c", clbench.MARKER)))
+        self.assertEqual(clbench.stats(self.root)["arms"]["c"]["plugin_faults"], 4)
+        self.root = os.path.join(self.dir, "late")
+        with mock.patch.object(clbench.PluginArm, "end", side_effect=subprocess.TimeoutExpired("monot", 1)):
+            self.study(arms="c")
+        self.assertEqual([(h["plugin_fault"], h["extract"]) for h in self.rows("run0-c")],
+                         [("TimeoutExpired", "error")] * 4)
 
     def test_a_broken_last_line_sets_the_arm_run_aside(self):
         self.study(arms="b")
@@ -732,21 +912,43 @@ class Study(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, want):
                 self.study(*more, arms="b")
 
-    def test_one_writer_per_run_directory(self):
-        out = os.path.join(self.dir, "run-dir")
-        os.makedirs(out)
-        with clbench.lock(out):
-            with self.assertRaisesRegex(SystemExit, "process %d is writing it" % os.getpid()):
-                with clbench.lock(out):
+    def test_a_lock_of_a_gone_process_is_taken_over(self):
+        out = os.path.join(self.dir, "run0-b")
+        path = clbench.lock_file(out)
+        self.assertEqual(path, os.path.join(self.dir, "locks", "run0-b.lock"), "a rename of the run cannot move it")
+        with clbench.lock(path):
+            with self.assertRaisesRegex(SystemExit, "held by process %d" % os.getpid()):
+                with clbench.lock(path):
                     pass
         gone = subprocess.Popen(["true"])
         gone.wait()
-        with open(os.path.join(out, "lock"), "w") as fh:
+        with open(path, "w") as fh:
             fh.write(str(gone.pid))
-        with clbench.lock(out):
-            with open(os.path.join(out, "lock")) as fh:
+        with clbench.lock(path):
+            with open(path) as fh:
                 self.assertEqual(fh.read(), str(os.getpid()))
-        self.assertFalse(os.path.exists(os.path.join(out, "lock")))
+        self.assertFalse(os.path.exists(path))
+
+    def test_a_path_is_inside_by_file_identity(self):
+        home = os.path.join(self.dir, "home")
+        os.makedirs(os.path.join(home, "notes"))
+        self.assertTrue(clbench.inside(os.path.join(home, "notes", "new.md"), [home]))
+        self.assertFalse(clbench.inside(os.path.join(home, "..", "other.md"), [home]))
+        self.assertFalse(clbench.inside(home + "-sibling", [home]))
+        os.symlink(self.bin, os.path.join(home, "out"))
+        self.assertFalse(clbench.inside(os.path.join(home, "out", "claude"), [home]))
+        upper = os.path.join(self.dir, "HOME", "notes", "new.md")
+        if os.path.exists(os.path.join(self.dir, "HOME")):  # a file system that ignores letter case
+            self.assertTrue(clbench.inside(upper, [home]))
+
+    def test_every_call_of_a_transcript_is_read(self):
+        path = os.path.join(self.dir, "s.jsonl")
+        block = lambda given: json.dumps(dict(type="assistant", message=dict(content=[dict(
+            type="tool_use", id="1", name="Read", input=given)])))
+        with open(path, "w") as fh:
+            fh.write(block(dict(file_path="a")) + "\n" + block(dict(file_path="b")) + "\n" + block(dict()))
+        self.assertEqual(clbench.tool_uses(path), [("Read", dict(file_path="a")), ("Read", dict(file_path="b")),
+                                                   ("Read", dict())])
 
     def test_arms_d_e_and_f_need_the_plugin_path(self):
         for arm in "def":
@@ -795,26 +997,30 @@ def made_up_study(root, clone, regrets):
     and 2 come before the schema change, 3 and 4 after it."""
     runs = sorted({k for by_run in regrets.values() for k in by_run})
     os.makedirs(root)
-    path = clbench.manifest_path(root)
-    with open(path, "w") as fh:
-        json.dump(dict(runs=runs, arms={arm: clbench.ARMS[arm] for arm in regrets}, questions=4, margin=0.03,
-                       model="made-up-model", effort="low", pin="0" * 40, harness_commit="a" * 40,
-                       plugin_sha256="b" * 64, monot=dict(path="/made/up/monot", version="monot 0", sha256="f" * 64),
+    with open(clbench.manifest_path(root), "w") as fh:
+        json.dump(dict(study_id="made-up-study", runs=runs, arms={arm: clbench.ARMS[arm] for arm in regrets},
+                       questions=4, margin=0.03, model=clbench.MODEL, effort=clbench.EFFORT, tools=clbench.TOOLS,
+                       pin=clbench.PIN, harness_commit="a" * 40, plugin_sha256="b" * 64,
+                       monot=dict(path="/made/up/monot", version="monot 0", sha256="f" * 64),
                        claude=dict(path="/made/up/claude", version="1.0", sha256="e" * 64),
                        clone_sha256={n: clbench.sha256(os.path.join(clone, n)) for n in clbench.CLONE_FILES}), fh)
-    digest = clbench.sha256(path)
     for arm, by_run in regrets.items():
         for k, values in by_run.items():
             out = os.path.join(root, "run%d-%s" % (k, arm))
-            os.makedirs(out)
+            os.makedirs(os.path.join(out, "queries"))
             with open(os.path.join(out, "meta.json"), "w") as fh:
                 json.dump(dict(arm=arm, run=k), fh)
             sequence = clbench.order(*clbench.questions(), k)
             with open(os.path.join(out, "questions.jsonl"), "w") as fh:
                 for num, (q, value) in enumerate(zip(sequence, values), 1):
-                    fh.write(json.dumps(dict(question_id=q["question_id"], question_num=num, correct=value < 15,
-                                             num_queries=value, query_tool_calls=value, cost_usd=0.5, turns=1,
-                                             session="s", out_of_scope=False, extract="done", manifest=digest)) + "\n")
+                    session, right = "%d-%s-%d" % (k, arm, num), value < 15
+                    with open(os.path.join(out, "queries", session), "w") as count:
+                        count.write("made up\n" * value)
+                    fh.write(json.dumps(dict(
+                        study="made-up-study", arm=arm, run=k, question_id=q["question_id"], question_num=num,
+                        session=session, correct=right, submitted_answer="7" if right else "/made/up/path",
+                        num_queries=value, query_tool_calls=value, cost_usd=0.5, turns=1, timed_out=False,
+                        out_of_scope=False, reward=1 - (value if right else 15) / 15, extract="done")) + "\n")
 
 
 def power(runs, sd, difference, studies=100000, seed=20261228):
@@ -871,8 +1077,10 @@ class Stats(unittest.TestCase):
             os.makedirs(os.path.dirname(os.path.join(self.clone, name)), exist_ok=True)
             with open(os.path.join(self.clone, name), "w") as fh:
                 fh.write("made up\n")
-        ask = lambda i: dict(question_id=i)
+        ask = lambda i: dict(question_id=i, answer="7", answer_type="integer")
+        plan = dict(arms="bc", runs=[0, 1, 2], questions=4, monot="f" * 64, claude="e" * 64)
         for patch in (mock.patch.object(clbench, "CLONE", self.clone), mock.patch.object(clbench, "PRE", 2),
+                      mock.patch.object(clbench, "PLAN", plan),
                       mock.patch.object(clbench, "questions", lambda: ([ask(1), ask(2)], [ask(3), ask(4)]))):
             patch.start()
             self.addCleanup(patch.stop)
@@ -908,7 +1116,8 @@ class Stats(unittest.TestCase):
         self.assertIn("**Verdict (c-b, margin 0.03): inconclusive", clbench.markdown(s))
 
     def test_the_history_share_is_a_ratio_of_mean_differences(self):
-        s = clbench.stats(self.root(b=self.B, c=self.C, d=self.D))
+        with mock.patch.dict(clbench.PLAN, arms="bcd"):
+            s = clbench.stats(self.root(b=self.B, c=self.C, d=self.D))
         # c-b is 0.2 and d-b is (9 - 3) / 15 = 0.4.
         self.assertAlmostEqual(s["history_share"]["(c-b)/(d-b)"], 0.5)
         self.assertEqual(s["verdict"], "inconclusive at this sample size", "d-b does not change how c-b is read")
@@ -941,16 +1150,39 @@ class Stats(unittest.TestCase):
                                (None, "inconclusive at this sample size")):
             self.assertEqual(clbench.verdict(interval), want, interval)
 
+    def test_the_history_share_is_undefined_when_history_gains_nothing(self):
+        s = clbench.stats(self.root(b=self.B, c=self.C, d=self.B))
+        self.assertEqual(s["history_share"], {"(c-b)/(d-b)": "undefined"})
+        self.assertIn("(c-b)/(d-b): undefined.", clbench.markdown(s))
+
+    def test_a_plan_that_is_not_the_protocols_gets_no_verdict(self):
+        root = self.root()
+        for key, value in (("runs", [0, 1]), ("questions", 40), ("monot", "0" * 64), ("claude", "0" * 64)):
+            with mock.patch.dict(clbench.PLAN, {key: value}):
+                s = clbench.stats(root)
+            self.assertEqual((s["exploratory"], s["verdict"]), (True, None), key)
+            self.assertNotIn("Verdict", clbench.markdown(s))
+
     def test_an_unfinished_study_gets_no_verdict(self):
         short = lambda rows: rows[:3]
         for name, change, want in (
                 ("rows", lambda d: self.edit_rows(d, short), "run1-c: 3 of 4 rows"),
-                ("order", lambda d: self.edit_rows(d, lambda r: r[::-1]), "run1-c: row 1 is not question id"),
+                ("order", lambda d: self.edit_rows(d, lambda r: r[::-1]), "run1-c: row 1 is not this study's row"),
                 ("field", lambda d: self.edit_rows(d, lambda r: [dict(r[0], correct="yes")] + r[1:]),
-                 "run1-c: row 1 has a missing or invalid score field"),
-                ("manifest", lambda d: self.edit_rows(d, lambda r: r[:3] + [dict(r[3], manifest="0")]),
-                 "run1-c: row 4 carries another manifest"),
+                 "run1-c: row 1 has a missing or invalid field"),
+                ("study", lambda d: self.edit_rows(d, lambda r: r[:3] + [dict(r[3], study="other")]),
+                 "run1-c: row 4 is not this study's row"),
+                ("session", lambda d: self.edit_rows(d, lambda r: r[:3] + [dict(r[3], session=r[0]["session"])]),
+                 "run1-c: row 4 has no session of its own"),
+                ("right", lambda d: self.edit_rows(d, lambda r: [dict(r[0], submitted_answer="8")] + r[1:]),
+                 "run1-c: row 1: right does not agree"),
+                ("reward", lambda d: self.edit_rows(d, lambda r: [dict(r[0], reward=1.0)] + r[1:]),
+                 "run1-c: row 1: the reward does not agree"),
+                ("count", lambda d: self.edit_rows(d, lambda r: [dict(r[0], query_tool_calls=2)] + r[1:]),
+                 "run1-c: row 1 does not agree with the count file"),
                 ("gone", lambda d: shutil.rmtree(os.path.dirname(d)), "run1-c: missing"),
+                ("name", lambda d: shutil.copytree(os.path.dirname(d), os.path.join(os.path.dirname(d), "..", "empty"))
+                 and os.makedirs(os.path.join(os.path.dirname(d), "..", "run01-c")), "run01-c: not planned or not the"),
                 ("extra", lambda d: os.makedirs(os.path.join(os.path.dirname(os.path.dirname(d)), "run9-c")),
                  "run9-c: not planned")):
             root = self.root(name)
@@ -959,11 +1191,25 @@ class Stats(unittest.TestCase):
                 clbench.stats(root)
             s = clbench.stats(root, incomplete=True)
             self.assertIsNone(s["verdict"])
-            self.assertEqual(s["complete_runs"], [0, 1, 2] if name == "extra" else [0, 2], name)
+            self.assertEqual(s["complete_runs"], [0, 1, 2] if name in ("name", "extra") else [0, 2], name)
             self.assertEqual(s["contrasts"]["c-b"]["runs"], s["complete_runs"])
             text = clbench.markdown(s)
             self.assertTrue(text.startswith("# INCOMPLETE - exploratory\n"))
             self.assertNotIn("Verdict", text)
+
+    def test_the_export_holds_the_allowed_fields_and_no_answer(self):
+        root, path = self.root(), os.path.join(self.dir, "rows.jsonl")
+        self.edit_rows(os.path.join(root, "run0-b", "questions.jsonl"),
+                       lambda r: [dict(r[0], plugin_fault="/made/up/reason")] + r[1:])
+        with contextlib.redirect_stdout(io.StringIO()):
+            clbench.main(["stats", root, "--export", path])
+        with open(path) as fh:
+            text = fh.read()
+        rows = [json.loads(line) for line in text.splitlines()]
+        self.assertEqual(len(rows), 24)
+        self.assertEqual(set(rows[0]), set(clbench.EXPORT))
+        self.assertEqual((rows[0]["study"], rows[0]["position"], rows[0]["plugin_fault"]), ("made-up-study", 1, True))
+        self.assertNotIn("/made/up", text)
 
     def test_the_margin_is_fixed(self):
         root = self.root()
