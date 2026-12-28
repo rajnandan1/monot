@@ -982,6 +982,28 @@ class Study(unittest.TestCase):
             clbench.report([self.path("run0-c")])
         self.assertIn("| - |", out.getvalue())
 
+    def test_each_set_aside_keeps_the_reason_that_the_stopped_process_gave(self):
+        self.control("flaky-b2", "4")
+        self.study(arms="b")
+        os.remove(self.path("run0-b", "queries", self.rows("run0-b")[3]["session"]))  # as after a crash at question 4
+        self.cut("run0-b", "questions.jsonl", 3)
+        self.cut("run0-b", "calls.jsonl", 3)
+        self.study(arms="b")
+        s = clbench.stats(self.root)
+        first, second = s["set_aside_reasons"]["b"]
+        self.assertEqual((first["run"], first["directory"]), (0, "run0-b.failed-1"))
+        self.assertIn("claude failed 4 times", first["reason"])
+        self.assertEqual(second["reason"], "no reason recorded")
+        self.assertIn("| b | 0 | claude failed 4 times", clbench.markdown(s))
+        self.assertNotIn(self.dir, json.dumps(s))
+
+    def test_a_reason_holds_no_home_path_root_or_address(self):
+        os.makedirs(self.root)
+        home = os.path.expanduser("~")
+        clbench.note_stop(self.root, "failed: %s/x %s/.claude\nfor a.b+c@made-up.example.org" % (self.root, home), self.root)
+        with open(self.path(clbench.STOPPED)) as fh:
+            self.assertEqual(fh.read(), "failed: ROOT/x ~/.claude for <email>\n")
+
     def test_a_second_study_on_the_root_exits(self):
         with clbench.lock(os.path.join(self.root, "study.lock")):
             with self.assertRaisesRegex(SystemExit, "study.lock is held by process %d" % os.getpid()):
@@ -1410,6 +1432,16 @@ class Stats(unittest.TestCase):
         self.assertEqual(clbench.monot_counts(lines, "s")["index_size"], 4)
         self.assertIsNone(clbench.monot_cost(lines))
         self.assertEqual([bool(e.get("bad")) for e in lines], [True, True, False, True])
+
+    def test_the_share_of_arm_runs_with_a_memory_file_and_their_mean_characters(self):
+        root = self.root("memory")
+        for k, files in ((0, 0), (1, 1), (2, 2)):
+            path = os.path.join(root, "run%d-c" % k, "questions.jsonl")
+            self.edit_rows(path, lambda rows: [dict(h, memory_files=files, memory_chars=30 * files) for h in rows])
+        s = clbench.stats(root)
+        self.assertEqual((s["arms"]["c"]["memory_run_share"], s["arms"]["c"]["memory_chars_mean"],
+                          s["arms"]["b"]["memory_run_share"]), (2 / 3, 30, 0))
+        self.assertIn("| 0.67 | 30 |", clbench.markdown(s))
 
     def test_the_export_holds_the_allowed_fields_and_no_answer(self):
         root, path = self.root(), os.path.join(self.dir, "rows.jsonl")

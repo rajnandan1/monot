@@ -139,6 +139,8 @@ An interval that is on one side of 0 and also inside the margin reports both fac
 
 No secondary contrast changes the verdict or the way it is read, and none is corrected for multiple comparisons.
 
+One rule of interpretation is fixed for f - e. If fewer than half of the arm-runs of arm e end with a built-in memory file, the report says that arm e mostly did not use built-in memory, and that f - e then does not show Monot against a built-in memory that is in use.
+
 ## Secondary measures
 
 - The share of the history gain, `(c-b)/(d-b)` and `(f-b)/(d-b)`: a plain ratio of mean differences, with no interval. It prints "undefined" when d - b is not above 0.
@@ -150,9 +152,10 @@ No secondary contrast changes the verdict or the way it is read, and none is cor
 - By arm, the models that the replies name, and the rows whose reply does not name the study's model.
 - Per run index and arm: built-in memory files and characters, and files in the project folder. They are the values after the last question, and for arm a the sum over its questions.
 - By arm, the `Write` and `Edit` calls and the `Read` calls on built-in memory files.
+- By arm, the share of arm-runs that end with at least one built-in memory file, and the mean characters of built-in memory at the end.
 - Accounting faults: lines of Monot's log with a count that is not a number.
 - Questions with a file call outside the arm's folders, file calls with no path, questions with no transcript, and plugin faults. No question is excluded for any of these.
-- Arm-runs that were set aside, and run indexes where an arm ran without all of the other planned arms.
+- Arm-runs that were set aside, each with the reason that the stopped process gave ("no reason recorded" for a crash or a kill), and run indexes where an arm ran without all of the other planned arms.
 - For arms c and f: injections, picks, pick drops, facts, extraction runs attempted, skipped and done, strikes, Monot's tool calls by name, and the first question at which the index size reached 10.
 
 The definitions of three of these numbers:
@@ -263,8 +266,10 @@ First, a trial run of 5 questions for each arm on run index 99, in its own root.
 - Every arm has its rows, no arm-run was set aside for a fault of the harness, and the manifest check passes.
 - Every question has a transcript, and its row holds the results of the audit (`no_transcript` is false, and `out_of_scope` is there). A question with no file call adds no line to `audit.jsonl`.
 - In arms c and f, Monot's hooks ran for every question (a recall line in Monot's log), every extraction ended, and the `query` tool was called.
-- In arms e and f, the harness finds a built-in memory file that Claude Code wrote in the folder that the prompt names (`named_memory_files` in a row).
+- In arm e or in arm f, the harness finds a built-in memory file that Claude Code wrote in the folder that the prompt names (`named_memory_files` in a row). This line checks the folder, the permission to write and the count, not how often the agent writes.
 - Every `out_of_scope` flag was examined by hand.
+
+The fourth line changed before the push. Its first wording required a file in both arms. The trial run of 2026-12-28 failed that wording for arm e (5 reads of the index file, 0 files) and passed it for arm f (1 file at question 3). The wording changed because both arms get the folder, the prompt text and the tools from the same code, so one file shows that the harness part works. How often the agent writes is its behaviour, which the study reports as a result. The memory instruction did not change: it is CL-Bench's text.
 
 ### Completion and verdict
 
@@ -284,7 +289,7 @@ A question that was cut off cannot run again: what it wrote to memory stays, and
 
 1. A `claude` call for a question failed after its retries.
 2. A question ended in a time-out, an unreadable reply or a plugin fault, and the service check then failed.
-3. An assistant message of the question's session names a model that is not the study's model. `<synthetic>`, the name that Claude Code puts on a message that it writes itself, such as an error or a limit notice, counts as another model. A model that only the reply's `modelUsage` names can be an auxiliary call of Claude Code: the row stays, holds that name, and `stats` lists it by arm. With no transcript, the reply's names decide: any other name gives no row.
+3. An assistant message of the question's session names a model that is not the study's model. `<synthetic>`, the name that Claude Code puts on a message that it writes itself, such as an error or a limit notice, counts as another model. This also sets aside a session whose error notice a later retry cured, which costs a whole arm-run, because a session that holds such a notice is not the same context as a clean one. A model that only the reply's `modelUsage` names can be an auxiliary call of Claude Code: the row stays, holds that name, and `stats` lists it by arm. With no transcript, the reply's names decide: any other name gives no row.
 4. Anything outside the harness's control, such as a crash, a killed process or a restart of the machine.
 
 After the answer of a question exists, nothing that Monot does or fails to do removes the question or the arm-run, except event 2: the fault came during an outage. A failed or late extraction, a hook or job over its time, a missing queue entry or log: the row is written with `plugin_fault` and the reason, counters that cannot be read are null, and `stats` counts the faults by arm.
@@ -307,9 +312,13 @@ There is no sandbox. Claude Code runs on this machine with permissions bypassed.
 
 The audit resolves paths after the question, so it misses a symlink that was removed during the question. It sees only the `Read`, `Write` and `Edit` calls of the assistant.
 
+The validator does not see a change that keeps every file of an arm-run consistent. For that reason the SHA-256 of an archive of the raw files is published with the results.
+
+An arm-run that takes longer is more exposed to an outage, so the set-aside arm-runs are not a random sample. `stats` lists them.
+
 ## Published artifacts
 
-Raw transcripts hold the login's email address and home paths, so they are not published. Neither are `manifest.json`, `meta.json`, `questions.jsonl`, `calls.jsonl` and `audit.jsonl`, which can hold paths or reply text. The published artifacts are the analysis JSON of `stats --json` and the row file of `stats --export`. That file holds for each question only the study id, arm, run index, position, question id, right, queries, query attempts, reward, the flags and the spend: no answer text, session id or path.
+Raw transcripts hold the login's email address and home paths, so they are not published. Neither are `manifest.json`, `meta.json`, `questions.jsonl`, `calls.jsonl` and `audit.jsonl`, which can hold paths or reply text. The published artifacts are the analysis JSON of `stats --json`, the row file of `stats --export` and the SHA-256 of an archive of the study root. That file holds for each question only the study id, arm, run index, position, question id, right, queries, query attempts, reward, the flags and the spend: no answer text, session id or path.
 
 ## Differences from CL-Bench's own setup
 
@@ -380,6 +389,11 @@ The study runs from a second clean checkout of this repository at the protocol's
 6. Analyse, after the last block:
 
        python3 eval/clbench.py stats STUDY --json STUDY.json --export STUDY-rows.jsonl
+
+7. Make the archive of the raw files, which stays private, and publish its SHA-256:
+
+       tar -cf STUDY.tar -C STUDY .
+       shasum -a 256 STUDY.tar
 
 ## Results
 

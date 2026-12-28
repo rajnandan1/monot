@@ -114,6 +114,7 @@ SERVICE_WAIT, SERVICE_LIMIT, SERVICE_SECONDS = 600, 12 * 3600, 120  # between se
 SET_ASIDE_LIMIT = 3  # an arm-run set aside this often is not started again
 INDEX_GATE = 10  # Monot's gate needs this many memories in the store
 MARKER = "in-progress"  # in a run directory while a question runs
+STOPPED = "stopped.txt"  # in a run directory whose process gave a reason when it stopped
 MEMORY_PATH = re.compile(r"/\.claude/projects/[^/]+/memory/", re.I)  # a file of Claude Code's built-in memory
 # The protocol's plan. `stats` gives a verdict for this plan only. The hashes are of the release v0.41.0 binary of Monot
 # for aarch64-apple-darwin and of the Claude Code 2.1.358 executable.
@@ -687,7 +688,19 @@ def service_down(why):
     """A usage limit or an outage is not a wrong answer: the child ends before the question's row is written. The marker
     stays, so `study` runs this arm-run again from its first question."""
     print(why, file=sys.stderr, flush=True)
-    sys.exit(SERVICE_EXIT)
+    stop = SystemExit(SERVICE_EXIT)
+    stop.why = why
+    raise stop
+
+
+def note_stop(out, why, root):
+    """Keeps why a process stopped in its arm-run, for the set-aside list of `stats`, which is published: no home path,
+    study root or email address."""
+    for private, name in ((root, "ROOT"), (os.path.expanduser("~"), "~")):
+        why = why.replace(private, name)
+    why = re.sub(r"[\w.+-]+@[\w-]+(\.[\w-]+)+", "<email>", why)
+    with open(os.path.join(out, STOPPED), "w") as fh:
+        fh.write(" ".join(why.split()) + "\n")
 
 
 def plugin_copy(src, dst, waits=None, habits=True, monot=None):
@@ -1266,6 +1279,9 @@ def set_aside(out):
     while os.path.exists("%s.failed-%d" % (out, n)):
         n += 1
     clean(os.path.dirname(project_folder(out, attempt)))
+    if not os.path.exists(os.path.join(out, STOPPED)):
+        with open(os.path.join(out, STOPPED), "w") as fh:
+            fh.write("no reason recorded\n")  # a crash or a kill
     os.rename(out, "%s.failed-%d" % (out, n))
 
 
@@ -1725,6 +1741,8 @@ def arm_run(root, arm, k, digest, batch, attempt, most):
                                "--out", out])
     one.max_usd = math.inf  # the study checks its limit between run indexes
 
+    claimed = []
+
     def claim():
         """This child works only when its attempt is still the one that is due and nothing is there yet."""
         if times_set_aside(out) != attempt - 1 or attempt > most:
@@ -1733,9 +1751,16 @@ def arm_run(root, arm, k, digest, batch, attempt, most):
             if clear(out, k, arm, m["questions"], m["study_id"], digest):
                 sys.exit(0)
             service_down("run%d-%s was not complete, no work" % (k, arm))
+        claimed.append(out)  # from here on the directory is this child's
 
-    run(one, quiet=True, study=dict(digest=digest, id=m["study_id"], monot=m["monot"]["path"], claim=claim,
-                                    alone=len(batch) < len(m["arms"]), ok=lambda: service_ok(root, CLAUDE)))
+    try:
+        run(one, quiet=True, study=dict(digest=digest, id=m["study_id"], monot=m["monot"]["path"], claim=claim,
+                                        alone=len(batch) < len(m["arms"]), ok=lambda: service_ok(root, CLAUDE)))
+    except SystemExit as stop:
+        why = getattr(stop, "why", None) or stop.code
+        if claimed and isinstance(why, str):
+            note_stop(out, why, root)
+        raise
 
 
 def study(args):
@@ -1974,11 +1999,21 @@ def stats(root, incomplete=False):
                          plugin_faults=count("plugin_fault"), memory_writes=total("memory_writes"),
                          memory_reads=total("memory_reads"), memory_files=kept("memory_files"),
                          memory_chars=kept("memory_chars"), project_files=kept("project_files"),
+                         memory_run_share=sum(v > 0 for v in kept("memory_files").values()) / len(complete),
+                         memory_chars_mean=sum(kept("memory_chars").values()) / len(complete),
                          ran_without_peers=[k for k, d in zip(complete, dirs) if read_meta(d).get("alone")])
         if ARMS[arm]["monot"]:
             arms[arm]["monot"] = monot_totals([summary(d) for d in dirs], runs)
     spend = {arm: dict(retained=0.0, set_aside=0.0) for arm in m["arms"]}
-    for path, _, arm, failed in run_dirs(root):
+    reasons = {arm: [] for arm in m["arms"]}
+    for path, k, arm, failed in run_dirs(root):
+        if failed:
+            try:
+                with open(os.path.join(path, STOPPED)) as fh:
+                    why = fh.read().strip()
+            except OSError:
+                why = "no reason recorded"
+            reasons.setdefault(arm, []).append(dict(run=k, directory=os.path.basename(path), reason=why))
         spend.setdefault(arm, dict(retained=0.0, set_aside=0.0))["set_aside" if failed else "retained"] += spent(path)
     contrasts = {}
     for x, y in CONTRASTS:
@@ -1992,7 +2027,8 @@ def stats(root, incomplete=False):
         if gained and history is not None:
             share["(%s-b)/(d-b)" % arm] = gained["difference"] / history if history > 0 else "undefined"
     planned = as_planned(m)
-    return dict(incomplete=incomplete, exploratory=not planned, problems=problems, set_aside=aside, runs=m["runs"],
+    return dict(incomplete=incomplete, exploratory=not planned, problems=problems, set_aside=aside,
+                set_aside_reasons=reasons, runs=m["runs"],
                 complete_runs=complete, study_id=m["study_id"],
                 questions=m["questions"], margin=m["margin"], model=m["model"], effort=m["effort"], pin=m["pin"],
                 harness_commit=m["harness_commit"], plugin_sha256=m["plugin_sha256"],
@@ -2027,14 +2063,19 @@ def markdown(s):
     out += ["", "## Spend by arm (estimated list $)", ""] + table_of(
         ["Arm", "Retained arm-runs", "Set-aside arm-runs"],
         [[arm, "%.2f" % v["retained"], "%.2f" % v["set_aside"]] for arm, v in s["spend"].items()])
+    stops = [[arm, x["run"], x["reason"].replace("|", "/")] for arm, list_ in s["set_aside_reasons"].items() for x in list_]
+    if stops:
+        out += ["", "## Set-aside arm-runs", ""] + table_of(["Arm", "Run index", "Reason"], stops)
     out += ["", "## Arms", ""] + table_of(
         ["Arm", "Questions", "Accuracy", "Mean queries (capped)", "Mean query attempts", "Score", "Score per run index",
          "Agent $", "Monot $", "Memory files per run", "Memory characters per run", "Project files per run",
-         "Writes to memory files", "Reads of memory files"],
+         "Writes to memory files", "Reads of memory files", "Share of arm-runs with a memory file",
+         "Mean memory characters at the end"],
         [[arm, a["questions"], "%.3f" % a["accuracy"], "%.2f" % a["mean_queries"], "%.2f" % a["mean_attempts"],
           "%.4f" % a["score"], " ".join("%.3f" % v for v in a["run_scores"].values()), "%.2f" % a["agent_usd"],
           "-" if a["monot_usd"] is None else "%.2f" % a["monot_usd"], per_run(a["memory_files"]), per_run(a["memory_chars"]), per_run(a["project_files"]),
-          a["memory_writes"], a["memory_reads"]] for arm, a in s["arms"].items()])
+          a["memory_writes"], a["memory_reads"], "%.2f" % a["memory_run_share"], "%.0f" % a["memory_chars_mean"]]
+         for arm, a in s["arms"].items()])
     out += ["", "## Faults by arm", ""] + table_of(
         ["Arm", "Timed out", "Unparsed", "Out of scope", "File calls with no path", "No transcript", "Plugin faults",
          "Accounting faults", "Models of the replies", "Rows without the study's model",
