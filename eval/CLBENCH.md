@@ -256,7 +256,7 @@ These are other models under CL-Bench's own protocol. The noise of this study ca
 First, a trial run of 5 questions for each arm on run index 99, in its own root. Its rows never count. It passes when all of these hold:
 
 - Every arm has its rows, no arm-run was set aside for a fault of the harness, and the manifest check passes.
-- Every question has a transcript and lines in the audit record.
+- Every question has a transcript, and its row holds the results of the audit (`no_transcript` is false, and `out_of_scope` is there). A question with no file call adds no line to `audit.jsonl`.
 - In arms c and f, Monot's hooks ran for every question (a recall line in Monot's log), every extraction ended, and the `query` tool was called.
 - In arms e and f, the harness finds a built-in memory file that Claude Code wrote in the folder that the prompt names (`named_memory_files` in a row).
 - Every `out_of_scope` flag was examined by hand.
