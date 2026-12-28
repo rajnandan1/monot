@@ -421,12 +421,20 @@ def icl_history(t, past):
     return "History of this run, oldest first.\n\n%s\n\nEnd of the history.\n\n" % "\n\n".join(parts)
 
 
+def number(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
 def monot_cost(lines, sessions=None):
-    """List-price dollars of Monot's own calls (picks and extraction) from its log lines."""
+    """List-price dollars of Monot's own calls (picks and extraction) from its log lines. None when a token count is not
+    a number: the cost is then unknown."""
     usd = 0.0
     for e in lines:
         if e.get("event") in ("pick", "extract", "dedupe", "waiting_rules") and (sessions is None or e.get("session") in sessions):
-            usd += (e.get("tokens_in", 0) or 0) * PRICE_IN / 1e6 + (e.get("tokens_out", 0) or 0) * PRICE_OUT / 1e6
+            used = e.get("tokens_in") or 0, e.get("tokens_out") or 0
+            if e.get("unpriced") or not all(map(number, used)):
+                return None
+            usd += used[0] * PRICE_IN / 1e6 + used[1] * PRICE_OUT / 1e6
     return usd
 
 
@@ -813,7 +821,7 @@ def monot_counts(lines, sid):
     return dict(gate_injections=sum(len(e.get("injected") or []) for e in of("recall")),
                 picks_chosen=sum(1 for e in of("pick") if e.get("memory")),
                 picks_delivered=len(of("deliver")),
-                picks_dropped=dict(Counter(e["reason"] for e in of("pick_drop"))),
+                picks_dropped=dict(Counter(e.get("reason") for e in of("pick_drop"))),
                 pick_skips=dict(Counter(e["skip"] for e in of("pick") if e.get("skip"))),
                 monot_mcp_calls=len(of("mcp")),
                 index_size=max((e["index_size"] for e in of("recall") if e.get("index_size") is not None), default=None))
@@ -833,8 +841,9 @@ def logged(calls, total, **of):
     return seen
 
 
-def ask_tool(arm, t, q, num, total, feedback, notice, calls, history=""):
-    """One question as one session and one prompt, with one repair prompt on `--resume`. Returns the question row."""
+def ask_tool(arm, t, q, num, total, feedback, notice, calls, history="", turns_ended=None):
+    """One question as one session and one prompt, with one repair prompt on `--resume`. Returns the question row.
+    `turns_ended` sees the row before anything waits for Monot."""
     sid, started, turns = str(uuid.uuid4()), time.monotonic(), 0
     used_up = dict(cost_usd=0.0, call_s=0.0, models=set())
     other = set()  # the models of replies that do not name the study's model
@@ -863,6 +872,8 @@ def ask_tool(arm, t, q, num, total, feedback, notice, calls, history=""):
     h.update(correct=bool(found) and used <= BUDGET and evaluate(found[1], q), num_queries=min(used, BUDGET + 1),
              query_tool_calls=used, turns=turns, cost_usd=round(used_up["cost_usd"], 6), call_s=used_up["call_s"],
              models=sorted(used_up["models"]), other_models=sorted(other))
+    if turns_ended:
+        turns_ended(h)
     h.update(monot_after(arm, sid))
     h["wall_s"] = round(time.monotonic() - started, 1)
     return h
@@ -880,7 +891,7 @@ def monot_after(arm, sid):
     except Exception as e:  # a hook or a job over its time, a torn queue entry
         out, why = dict(extract="error"), type(e).__name__
     try:
-        lines = parsed_lines(arm.log)
+        lines = monot_lines(arm.log)
         counts = monot_counts(lines, sid)
         if not os.path.exists(arm.log):
             why, counts = why or "no Monot log", dict.fromkeys(counts)
@@ -957,16 +968,6 @@ def ask(arm, t, q, num, total, feedback, notice, calls):
     return h
 
 
-def whole_lines(path):
-    """The JSON lines of a file that another process may be appending to, without a half-written last line."""
-    try:
-        with open(path) as fh:
-            data = fh.read()
-    except FileNotFoundError:
-        return []
-    return [json.loads(line) for line in data.split("\n")[:-1] if line.strip()]
-
-
 def parsed_lines(path):
     """The JSON objects of the lines of a file that parse, the last line included. For files that the harness does not
     write, such as transcripts and Monot's log: a torn line there must stop nothing."""
@@ -983,16 +984,41 @@ def parsed_lines(path):
     return out
 
 
+def monot_lines(path):
+    """The lines of Monot's log, with every field that the harness reads in a shape that no reader can trip over. A
+    count that is not a number becomes None and marks its line `bad`: an accounting fault."""
+    lines = parsed_lines(path)
+    for e in lines:
+        e.pop("bad", None), e.pop("unpriced", None)
+        for key in ("tokens_in", "tokens_out", "index_size"):
+            if e.get(key) is not None and not number(e[key]):
+                e[key], e["bad"] = None, True
+                if key != "index_size":
+                    e["unpriced"] = True
+        for key in ("event", "session", "reason", "skip"):
+            if e.get(key) is not None and not isinstance(e[key], str):
+                e[key] = json.dumps(e[key])
+        if not isinstance(e.get("injected"), list):
+            e.pop("injected", None)
+        dropped = e.get("dropped")
+        rot = dropped.get("rot", 0) if isinstance(dropped, dict) else 0
+        if not number(rot):
+            rot, e["bad"] = 0, True
+        e["dropped"] = dict(rot=rot)
+    return lines
+
+
 def monot_log(out):
     """Monot's log lines of a run directory, over its attempts."""
     logs = glob.glob(os.path.join(glob.escape(out), "attempt-*", "monot", "log", "monot.jsonl"))
-    return [e for path in sorted(logs) for e in parsed_lines(path)]
+    return [e for path in sorted(logs) for e in monot_lines(path)]
 
 
 def spent(out):
-    """The list spend of one run directory: every `claude` call in calls.jsonl and Monot's own calls."""
+    """The list spend of one run directory: every `claude` call in calls.jsonl and Monot's own calls. A line of Monot's
+    log whose tokens are not numbers adds nothing: its cost is unknown, and `stats` counts it."""
     return (sum(c.get("cost") or 0.0 for c in parsed_lines(os.path.join(out, "calls.jsonl")))
-            + monot_cost(monot_log(out)))
+            + monot_cost([e for e in monot_log(out) if not e.get("unpriced")]))
 
 
 def run_dirs(root):
@@ -1105,6 +1131,42 @@ def interrupted(out):
     return None
 
 
+def run_lines(path):
+    """The JSON objects of a file that the harness writes, one a line. A blank, torn or unreadable line raises
+    ValueError: nothing is skipped."""
+    try:
+        with open(path) as fh:
+            data = fh.read()
+    except FileNotFoundError:
+        return []
+    if data and not data.endswith("\n"):
+        raise ValueError("a broken last line")
+    lines = [json.loads(line) for line in data.split("\n")[:-1]]
+    if not all(isinstance(line, dict) for line in lines):
+        raise ValueError("a line that is not an object")
+    return lines
+
+
+def rows_of(out):
+    """The question rows of a run directory: what is validated is what is counted and analysed."""
+    return run_lines(os.path.join(out, "questions.jsonl"))
+
+
+def count_records(count):
+    """(SHA-256, queries) of one session's count file, each line of it a [statement, text] record; else ValueError."""
+    try:
+        with open(count, "rb") as fh:
+            data = fh.read()
+    except FileNotFoundError:
+        data = b""
+    if data and not data.endswith(b"\n"):
+        raise ValueError("a broken last line")
+    records = [json.loads(line) for line in data.split(b"\n")[:-1]]
+    if not all(isinstance(r, list) and len(r) == 2 and isinstance(r[1], str) for r in records):
+        raise ValueError("a line that is not a query record")
+    return hashlib.sha256(data).hexdigest(), len(records)
+
+
 def row_count(out):
     try:
         with open(os.path.join(out, "questions.jsonl"), "rb") as fh:
@@ -1113,70 +1175,72 @@ def row_count(out):
         return 0
 
 
-def fault(out, k, arm, sequence, study_id):
+def fault(out, k, arm, sequence, study_id, digest):
     """The one validator of a run directory: why `out` does not hold rows, partial or complete, that this study wrote
-    for run index `k` and `arm`, or None. `sequence` holds the questions of the run index in their order."""
+    for run index `k` and `arm` under the manifest `digest`, or None. `sequence` holds the questions of the run index
+    in their order."""
     if os.path.basename(out) != "run%d-%s" % (k, arm):
         return "not the canonical name"
     try:
-        rows = whole_lines(os.path.join(out, "questions.jsonl"))
+        rows = rows_of(out)
         if not rows:
             return None
+        asked = run_lines(os.path.join(out, "calls.jsonl"))
         meta = read_meta(out)
     except (OSError, ValueError):
-        return "questions.jsonl or meta.json cannot be read"
-    if (meta.get("arm"), meta.get("run")) != (arm, k):
-        return "meta.json names another arm or run index"
+        return "questions.jsonl, calls.jsonl or meta.json cannot be read"
+    if (meta.get("arm"), meta.get("run"), meta.get("manifest")) != (arm, k, digest):
+        return "meta.json names another arm, run index or manifest"
     if len(rows) > len(sequence):
         return "more rows than questions"
     seen = set()
     for num, (h, q) in enumerate(zip(rows, sequence), 1):
-        want = (study_id, arm, k, num, q["question_id"])
-        if not isinstance(h, dict) or tuple(h.get(x) for x in ("study", "arm", "run", "question_num",
-                                                                "question_id")) != want:
+        want = (study_id, digest, arm, k, num, q["question_id"])
+        if tuple(h.get(x) for x in ("study", "manifest", "arm", "run", "question_num", "question_id")) != want:
             return "row %d is not this study's row of question id %s at this position" % (num, q["question_id"])
         sid, queries, calls, cost = (h.get(x) for x in ("session", "num_queries", "query_tool_calls", "cost_usd"))
         if not isinstance(sid, str) or not sid or sid in seen:
             return "row %d has no session of its own" % num
         seen.add(sid)
-        if not (all(type(h.get(x)) is bool for x in ("correct", "out_of_scope", "timed_out"))
+        flags = ("correct", "out_of_scope", "timed_out", "unparsed", "budget_exceeded")
+        if not (all(type(h.get(x)) is bool for x in flags)
                 and isinstance(h.get("submitted_answer"), str) and type(queries) is int and 0 <= queries <= BUDGET + 1
                 and type(calls) is int and isinstance(cost, (int, float)) and cost >= 0
                 and isinstance(h.get("reward"), (int, float))):
             return "row %d has a missing or invalid field" % num
-        if h["correct"] != (queries <= BUDGET and evaluate(h["submitted_answer"], q)):
+        # What ask_tool writes: an unreadable reply had its repair turn, and a question without an answer holds none.
+        answered = not (h["timed_out"] or h["unparsed"])
+        if (h["timed_out"] and h["unparsed"] or h["budget_exceeded"] != (calls > BUDGET)
+                or not answered and h["submitted_answer"] or h.get("turns") not in ((2,) if h["unparsed"] else (1, 2))
+                or h.get("other_models") != []):
+            return "row %d: its flags do not agree with each other" % num
+        if h["correct"] != (answered and queries <= BUDGET and evaluate(h["submitted_answer"], q)):
             return "row %d: right does not agree with its answer" % num
         if abs(h["reward"] - (1 - regret(h) / BUDGET)) > 1e-9:
             return "row %d: the reward does not agree with right, queries and out_of_scope" % num
-        counted = calls_in(os.path.join(out, "queries", sid))
+        try:
+            digest_now, counted = count_records(os.path.join(out, "queries", sid))
+        except (OSError, ValueError):
+            return "row %d: the count file of its session holds a line that is not a query record" % num
         if calls != counted or queries != min(counted, BUDGET + 1):
             return "row %d does not agree with the count file of its session" % num
+        if h.get("count_sha256") != digest_now:
+            return "row %d: the count file of its session changed after the row was written" % num
+    # Only a complete arm-run: in another, the calls of the cut off question have no row, and it is set aside anyway.
+    if len(rows) == len(sequence) and ({(str(c.get("session")), str(c.get("question_id"))) for c in asked}
+                                       != {(h["session"], str(h["question_id"])) for h in rows}):
+        return "calls.jsonl and the rows name different sessions or questions"
     return None
 
 
-def lost_state(out, arm):
-    """What an unfinished arm-run needs to go on and no longer has, or None: the sessions on disk are the sessions of
-    its rows, and its home, Monot home and project folder are as the last row left them."""
-    rows = whole_lines(os.path.join(out, "questions.jsonl"))
-    asked = {c.get("session") for c in parsed_lines(os.path.join(out, "calls.jsonl"))}
-    queries = os.path.join(out, "queries")
-    counted = set(os.listdir(queries)) if os.path.isdir(queries) else set()
-    sessions = {h["session"] for h in rows}
-    if asked != sessions or counted - sessions:
-        return "the sessions on disk do not agree with the rows"
-    if not rows:  # nothing to carry on
-        return None
-    attempt = times_set_aside(out) + 1
-    state = os.path.join(out, "attempt-%d" % attempt)
-    home = os.path.join(state, "home-q%02d" % len(rows) if ARMS[arm]["per_question"] else "home")
-    if not os.path.isdir(home) or ARMS[arm]["monot"] and not os.path.isdir(os.path.join(state, "monot")):
-        return "a home is lost"
-    if not ARMS[arm]["per_question"]:  # arm a makes a new folder for each question
-        folder = project_folder(out, attempt)
-        if (read_meta(out).get("folder") != folder or not os.path.isdir(folder)
-                or tree_sha256(folder, GIT_STUB) != rows[-1].get("project_sha256")):
-            return "project folder lost"
-    return None
+def not_done(out, k, arm, sequence, study_id, digest):
+    """Why `out` does not hold the complete and valid arm-run `k`/`arm`, or None. A study's skip of a directory and
+    `stats` both ask this."""
+    why = interrupted(out) or fault(out, k, arm, sequence, study_id, digest)
+    if why:
+        return why
+    found = len(rows_of(out))
+    return None if found == len(sequence) else "%d of %d rows" % (found, len(sequence))
 
 
 def times_set_aside(out):
@@ -1191,6 +1255,23 @@ def set_aside(out):
         n += 1
     clean(os.path.dirname(project_folder(out, attempt)))
     os.rename(out, "%s.failed-%d" % (out, n))
+
+
+def clear(out, k, arm, count, study_id, digest):
+    """Under the arm-run's lock: True when `out` holds its complete and valid arm-run. An arm-run that did not complete
+    in one process is set aside, whatever stopped it, and False. One that has all its rows and is wrong is a data fault:
+    the study stops."""
+    if not os.path.isdir(out) or not os.listdir(out):
+        return False
+    why = not_done(out, k, arm, study_sequence(k, count), study_id, digest)
+    if not why:
+        return True
+    if not interrupted(out) and row_count(out) >= count:
+        print("data fault in run%d-%s: %s. The study stops." % (k, arm, why), flush=True)
+        sys.exit(1)
+    set_aside(out)
+    print("set aside run %d arm %s: %s" % (k, arm, why), flush=True)
+    return False
 
 
 def write_json(path, data):
@@ -1269,7 +1350,7 @@ def observed(arm, h):
               glob.glob(os.path.join(glob.escape(arm.home), ".claude", "projects", "*", "memory"))]
     out = dict(memory_files=sum(f for f, _ in memory), memory_chars=sum(c for _, c in memory),
                memory_writes=writes, memory_reads=reads, project_files=folder_size(arm.folder, GIT_STUB)[0],
-               project_sha256=tree_sha256(arm.folder, GIT_STUB), out_of_scope=outside > 0, unknown_paths=unknown,
+               out_of_scope=outside > 0, unknown_paths=unknown,
                no_transcript=not parsed_lines(transcript))
     if ARMS[arm.arm]["instruction"]:  # the folder that the prompt names
         out["named_memory_files"] = folder_size(os.path.join(arm.projects, "memory"))[0]
@@ -1303,15 +1384,13 @@ def git(repo, *args):
     return p.stdout.strip()
 
 
-def tree_sha256(top, skip=()):
-    """One hash over the path and content of every file below `top`, without the relative paths in `skip`."""
+def tree_sha256(top):
+    """One hash over the path and content of every file below `top`."""
     h = hashlib.sha256()
     for dirpath, _, names in sorted(os.walk(top)):
         for n in sorted(names):
             path = os.path.join(dirpath, n)
-            name = os.path.relpath(path, top)
-            if name not in skip:
-                h.update(("%s\0%s\n" % (name, sha256(path) if os.path.isfile(path) else "")).encode())
+            h.update(("%s\0%s\n" % (os.path.relpath(path, top), sha256(path) if os.path.isfile(path) else "")).encode())
     return h.hexdigest()
 
 
@@ -1407,9 +1486,8 @@ def run(args, quiet=False, study=None):
     os.makedirs(out, exist_ok=True)
     binary = os.path.abspath(args.binary)
     with lock(lock_file(out)):
-        why = study and study["broken"]()  # under the lock and before any row is read
-        if why:
-            service_down("run %d arm %s cannot carry on: %s" % (args.run, args.arm, why))
+        if study:
+            study["claim"]()  # under the lock and before any row is read
         rows_path = os.path.join(out, "questions.jsonl")
         done = read(rows_path) if os.path.exists(rows_path) else []
         attempt = times_set_aside(out) + 1
@@ -1423,8 +1501,7 @@ def run(args, quiet=False, study=None):
             arm = Arm(args.arm, out, binary, picks=not args.no_picks, full_system_prompt=args.full_system_prompt,
                       attempt=attempt)
         arm.new_home("home")
-        # Whether any call of this attempt started it without all the planned arms of its run index.
-        alone = bool(study and (study["alone"] or done and read_meta(out).get("alone")))
+        alone = bool(study and study["alone"])  # it started without all the planned arms of its run index
         meta = dict(arm=args.arm, run=args.run, questions=len(sequence), model=MODEL, effort=EFFORT, pin=PIN,
                     claude=version_of(CLAUDE, "--version"), alone=alone,
                     binary=binary, max_usd=args.max_usd if math.isfinite(args.max_usd) else None,
@@ -1461,9 +1538,8 @@ def run(args, quiet=False, study=None):
                     feedback = finished(done[i], i, q)
                     continue
                 used = spent(out)
-                if used >= args.max_usd or (study and study["over"]()):
-                    print("stopped before run %d arm %s q%d: at --max-usd-total" % (args.run, args.arm, i + 1) if study
-                          else "stopped: $%.2f spent, at --max-usd %.2f" % (used, args.max_usd), flush=True)
+                if used >= args.max_usd:  # a study has no limit here: it stops between run indexes only
+                    print("stopped: $%.2f spent, at --max-usd %.2f" % (used, args.max_usd), flush=True)
                     within = False
                     break
                 with open(marker, "w") as fh:
@@ -1482,16 +1558,21 @@ def run(args, quiet=False, study=None):
                     arm.db = connect(name)
                 notice = t["NOTICE"] if i == PRE else None
                 if args.plugin:
-                    h = ask_tool(arm, t, q, i + 1, total, feedback, notice, calls, icl_history(t, past))
-                    if study and h["other_models"]:  # as at a usage limit, if the plan then answers with another model
-                        service_down("run %d arm %s q%d: a reply names %s, not %s" % (
-                            args.run, args.arm, i + 1, ", ".join(h["other_models"]), MODEL))
-                    # Each of these can be what an outage looks like, and then the question gets no row.
-                    why = ("timed out" if h["timed_out"] else "got no answer" if h["unparsed"] else
-                           "had a plugin fault" if h.get("plugin_fault") else None)
-                    if study and why and not study["ok"]():
-                        service_down("run %d arm %s q%d %s and the service does not answer" % (
-                            args.run, args.arm, i + 1, why))
+                    def turns_ended(h):  # before any wait for Monot: one outage gets one answer in every arm
+                        if h["other_models"]:  # as at a usage limit, if the plan then answers with another model
+                            service_down("run %d arm %s q%d: a reply names %s, not %s" % (
+                                args.run, args.arm, i + 1, ", ".join(h["other_models"]), MODEL))
+                        why = "timed out" if h["timed_out"] else "got no answer" if h["unparsed"] else None
+                        if why and not study["ok"]():
+                            service_down("run %d arm %s q%d %s and the service does not answer" % (
+                                args.run, args.arm, i + 1, why))
+
+                    h = ask_tool(arm, t, q, i + 1, total, feedback, notice, calls, icl_history(t, past),
+                                 turns_ended if study else None)
+                    # Monot's own claude call can be what the limit stopped.
+                    if study and h.get("plugin_fault") and not study["ok"]():
+                        service_down("run %d arm %s q%d had a plugin fault and the service does not answer" % (
+                            args.run, args.arm, i + 1))
                     h.update(observed(arm, h))
                 else:
                     h = ask(arm, t, q, i + 1, total, feedback, notice, calls)
@@ -1501,6 +1582,8 @@ def run(args, quiet=False, study=None):
                 # Commit: check the count file, build the history entry, write the row, then remove the marker.
                 if args.plugin and calls_in(arm.count(h["session"])) != h["query_tool_calls"]:
                     service_down("the count file of q%d changed after its answer" % (i + 1))
+                if args.plugin:
+                    h["count_sha256"] = count_records(arm.count(h["session"]))[0]
                 feedback = finished(h, i, q)
                 rows.write(json.dumps(h) + "\n")
                 rows.flush()
@@ -1525,7 +1608,7 @@ def facts(mhome):
     for path in glob.glob(os.path.join(mhome, "**", "repos", "**", "*.md"), recursive=True):
         if "/handoffs/" in path or "/replaced/" in path:
             continue
-        with open(path) as fh:
+        with open(path, errors="replace") as fh:
             m = re.search(r"^\s*type: (\w+)$", fh.read().split("\n---\n")[0], re.M)
         kind = m.group(1) if m else "unknown"
         count[kind] = count.get(kind, 0) + 1
@@ -1554,7 +1637,8 @@ def summary(out):
         picks = [e for e in lines if e.get("event") == "pick"]
         # An extraction run ends with its cursor (`to`, with `skip` when no model was asked) or with a strike.
         runs = [e for e in lines if e.get("event") == "extract" and ("to" in e or "strike" in e)]
-        s.update(monot_usd=round(monot_cost(lines), 3),
+        usd = monot_cost(lines)
+        s.update(monot_usd=None if usd is None else round(usd, 3),
                  index_size_last=recalls[-1].get("index_size") if recalls else 0,
                  injections=sum(len(e.get("injected") or []) for e in recalls),
                  picks=len(picks), picks_with_memory=sum(1 for e in picks if e.get("memory")),
@@ -1567,7 +1651,8 @@ def summary(out):
                  strikes=sum(1 for e in runs if "strike" in e),
                  rot_drops=sum((e.get("dropped") or {}).get("rot", 0) for e in recalls),
                  facts=facts(out))
-    s["usd"] = round(s["agent_usd"] + s.get("monot_usd", 0), 3)
+    monot = s.get("monot_usd", 0)
+    s["usd"] = None if monot is None else round(s["agent_usd"] + monot, 3)
     return s
 
 
@@ -1579,8 +1664,9 @@ def report(dirs):
     for arm in sorted(rows):
         s, history = rows[arm]
         g = gain(history, stateless) if stateless and arm != "a" else None
-        lines.append("| %s | %d | %.2f | %.2f | %.3f | %s | %.2f |" % (arm, s["questions"], s["accuracy"], s["avg_queries"],
-                                                                     s["score"], "-" if g is None else "%+.3f" % g, s["usd"]))
+        lines.append("| %s | %d | %.2f | %.2f | %.3f | %s | %s |" % (
+            arm, s["questions"], s["accuracy"], s["avg_queries"], s["score"], "-" if g is None else "%+.3f" % g,
+            "-" if s["usd"] is None else "%.2f" % s["usd"]))
     print("\n".join(lines))
     for arm in sorted(rows):
         print(json.dumps(rows[arm][0]))
@@ -1612,17 +1698,10 @@ def study_sequence(k, count):
     return order(*questions(), k)[:count]
 
 
-def broken(out, k, arm, m):
-    """Why an unfinished arm-run cannot carry on and is set aside, or None."""
-    if not os.path.isdir(out):
-        return None
-    return (interrupted(out) or fault(out, k, arm, study_sequence(k, m["questions"]), m["study_id"])
-            or lost_state(out, arm))
-
-
-def arm_run(root, arm, k, limit, digest, batch):
-    """One arm-run of a study, in its own process: checks the manifest again, then runs what is left of it. `digest` is
-    the manifest that the parent scheduled it from, `batch` the arms that start together."""
+def arm_run(root, arm, k, digest, batch, attempt, most):
+    """One arm-run of a study, in its own process, from its first question to its last one. `digest` is the manifest
+    that the parent scheduled it from, `batch` the arms that start together, `attempt` the number that the parent gave
+    this try and `most` the set-aside limit."""
     global CLAUDE
     m = read_manifest(root)
     if sha256(manifest_path(root)) != digest or arm not in m["arms"] or k not in m["runs"]:
@@ -1632,20 +1711,27 @@ def arm_run(root, arm, k, limit, digest, batch):
     out = os.path.join(root, "run%d-%s" % (k, arm))
     one = parser().parse_args(["run", "--plugin", "--arm", arm, "--run", str(k), "--questions", str(m["questions"]),
                                "--out", out])
-    one.max_usd = math.inf  # the study's limit is over the whole root
-    pinned = dict(digest=digest, id=m["study_id"], monot=m["monot"]["path"], alone=len(batch) < len(m["arms"]),
-                  over=lambda: total_spend(root) >= limit, ok=lambda: service_ok(root, CLAUDE),
-                  broken=lambda: broken(out, k, arm, m))
-    if not run(one, quiet=True, study=pinned):
-        sys.exit(SPEND_EXIT)
+    one.max_usd = math.inf  # the study checks its limit between run indexes
+
+    def claim():
+        """This child works only when its attempt is still the one that is due and nothing is there yet."""
+        if times_set_aside(out) != attempt - 1 or attempt > most:
+            service_down("run%d-%s: attempt %d is not due, no work" % (k, arm, attempt))
+        if os.listdir(out):
+            if clear(out, k, arm, m["questions"], m["study_id"], digest):
+                sys.exit(0)
+            service_down("run%d-%s was not complete, no work" % (k, arm))
+
+    run(one, quiet=True, study=dict(digest=digest, id=m["study_id"], monot=m["monot"]["path"], claim=claim,
+                                    alone=len(batch) < len(m["arms"]), ok=lambda: service_ok(root, CLAUDE)))
 
 
 def study(args):
     """Every (run index, arm) with --plugin in DIR/run<k>-<arm>. For each run index in order, one child process per arm
-    at the same time, and all of them end before the next run index. A second call resumes. Before the children start,
-    the study waits until the service answers. An arm-run that cannot carry on is set aside and run again, at most
-    --set-aside-limit times. Before each arm-run and each question the spend is summed, so each of the processes can
-    pass the limit by one question."""
+    at the same time, and all of them end before the next run index. A second call goes on with the arm-runs that are
+    not complete. An arm-run runs in one process from its first question to its last one: one that did not is set aside
+    and run again, at most --set-aside-limit times. Before the children start, the spend is summed and the study waits
+    until the service answers, so it can pass the limit by one run index and a spend stop cuts no arm-run."""
     root = os.path.abspath(args.root)
     if args.set_aside_limit < 1:
         sys.exit("--set-aside-limit is 1 or more")
@@ -1678,20 +1764,9 @@ def schedule(args, root, runs):
             todo, worn = [], []
             for arm in args.arms:
                 out = os.path.join(root, "run%d-%s" % (k, arm))
-                if os.path.isdir(out):
-                    with lock(lock_file(out)):
-                        why = interrupted(out)
-                        if not why:
-                            why = fault(out, k, arm, study_sequence(k, count), study_id)
-                            if why and row_count(out) >= count:
-                                print("data fault in run%d-%s: %s. The study stops." % (k, arm, why), flush=True)
-                                sys.exit(1)
-                            if not why and row_count(out) < count:
-                                why = lost_state(out, arm)
-                        if why:
-                            set_aside(out)
-                            print("set aside run %d arm %s: %s" % (k, arm, why), flush=True)
-                if row_count(out) < count:
+                with lock(lock_file(out)):
+                    done = clear(out, k, arm, count, study_id, digest)
+                if not done:
                     todo.append(arm)
                     if times_set_aside(out) >= args.set_aside_limit:
                         worn.append("run%d-%s" % (k, arm))
@@ -1712,7 +1787,9 @@ def schedule(args, root, runs):
             sys.stdout.flush()  # or each child prints what is still in the buffer
             # fork: a child holds the same code and settings as this process.
             fork = multiprocessing.get_context("fork")
-            children = {arm: fork.Process(target=arm_run, args=(root, arm, k, limit, digest, todo)) for arm in todo}
+            children = {arm: fork.Process(target=arm_run, args=(
+                root, arm, k, digest, todo, times_set_aside(os.path.join(root, "run%d-%s" % (k, arm))) + 1,
+                args.set_aside_limit)) for arm in todo}
             for child in children.values():
                 child.start()
             for child in children.values():
@@ -1720,9 +1797,8 @@ def schedule(args, root, runs):
             failed = {arm: child.exitcode for arm, child in children.items() if child.exitcode}
             if failed:
                 print("run %d: %s" % (k, ", ".join("arm %s exit %d" % f for f in failed.items())), flush=True)
-                codes = set(failed.values())
-                if codes != {SERVICE_EXIT}:
-                    sys.exit(SPEND_EXIT if codes == {SPEND_EXIT} else 1)
+                if set(failed.values()) != {SERVICE_EXIT}:
+                    sys.exit(1)
                 again = True
     used = total_spend(root)
     if used >= limit:
@@ -1816,6 +1892,7 @@ def load_study(root):
         if sha256(data_path(name)) != m["clone_sha256"][name]:
             sys.exit("%s differs from the study's manifest" % name)
     planned = [(k, arm) for k in m["runs"] for arm in m["arms"]]
+    digest = sha256(manifest_path(root))
     problems, aside, seen = [], {arm: 0 for arm in m["arms"]}, {}
     for path, k, arm, failed in run_dirs(root):
         name = os.path.basename(path)
@@ -1830,14 +1907,11 @@ def load_study(root):
     for k, arm in planned:
         out = os.path.join(root, "run%d-%s" % (k, arm))
         sequence = study_sequence(k, m["questions"])
-        why = ("missing" if not os.path.isdir(out) else
-               interrupted(out) or fault(out, k, arm, sequence, m["study_id"]))
-        if not why and row_count(out) != len(sequence):
-            why = "%d of %d rows" % (row_count(out), len(sequence))
+        why = "missing" if not os.path.isdir(out) else not_done(out, k, arm, sequence, m["study_id"], digest)
         if why:
             problems.append("run%d-%s: %s" % (k, arm, why))
         else:
-            done.setdefault(arm, {})[k] = whole_lines(os.path.join(out, "questions.jsonl"))
+            done.setdefault(arm, {})[k] = rows_of(out)
     complete = [k for k in m["runs"] if all(k in done.get(arm, {}) for arm in m["arms"])]
     return m, {arm: {k: runs[k] for k in complete} for arm, runs in done.items()}, complete, problems, aside
 
@@ -1873,12 +1947,14 @@ def stats(root, incomplete=False):
         kept = lambda key: {str(k): sum(h.get(key, 0) for h in run) if ARMS[arm]["per_question"] else
                             run[-1].get(key, 0) for k, run in zip(complete, runs)}
         count = lambda key: sum(bool(h.get(key)) for h in rows)
+        priced = [monot_cost(monot_log(d)) for d in dirs]
         total = lambda key: sum(h.get(key) or 0 for h in rows)
         arms[arm] = dict(runs=complete, questions=len(rows), accuracy=metrics(rows)["accuracy"],
                          mean_queries=metrics(rows)["avg_queries"],
                          mean_attempts=total("query_tool_calls") / len(rows),
                          score=sum(scores) / len(scores), run_scores=dict(zip(map(str, complete), scores)),
-                         agent_usd=total("cost_usd"), monot_usd=sum(monot_cost(monot_log(d)) for d in dirs),
+                         agent_usd=total("cost_usd"), monot_usd=None if None in priced else sum(priced),
+                         accounting_faults=sum(bool(e.get("bad")) for d in dirs for e in monot_log(d)),
                          models=sorted({name for h in rows for name in h.get("models", [])}),
                          other_model=sum(bool(h.get("models")) and m["model"] not in h["models"] for h in rows),
                          timed_out=count("timed_out"), unparsed=count("unparsed"), out_of_scope=count("out_of_scope"),
@@ -1945,13 +2021,15 @@ def markdown(s):
          "Writes to memory files", "Reads of memory files"],
         [[arm, a["questions"], "%.3f" % a["accuracy"], "%.2f" % a["mean_queries"], "%.2f" % a["mean_attempts"],
           "%.4f" % a["score"], " ".join("%.3f" % v for v in a["run_scores"].values()), "%.2f" % a["agent_usd"],
-          "%.2f" % a["monot_usd"], per_run(a["memory_files"]), per_run(a["memory_chars"]), per_run(a["project_files"]),
+          "-" if a["monot_usd"] is None else "%.2f" % a["monot_usd"], per_run(a["memory_files"]), per_run(a["memory_chars"]), per_run(a["project_files"]),
           a["memory_writes"], a["memory_reads"]] for arm, a in s["arms"].items()])
     out += ["", "## Faults by arm", ""] + table_of(
         ["Arm", "Timed out", "Unparsed", "Out of scope", "File calls with no path", "No transcript", "Plugin faults",
-         "Models of the replies", "Rows without the study's model", "Run indexes that ran without all peers"],
+         "Accounting faults", "Models of the replies", "Rows without the study's model",
+         "Run indexes that ran without all peers"],
         [[arm, a["timed_out"], a["unparsed"], a["out_of_scope"], a["unknown_paths"], a["no_transcript"],
-          a["plugin_faults"], " ".join(a["models"]), a["other_model"], listed(a["ran_without_peers"])]
+          a["plugin_faults"], a["accounting_faults"], " ".join(a["models"]), a["other_model"],
+          listed(a["ran_without_peers"])]
          for arm, a in s["arms"].items()])
     for arm, a in s["arms"].items():
         if "monot" in a:

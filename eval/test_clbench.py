@@ -274,7 +274,8 @@ class Plugin(unittest.TestCase):
             self.assertEqual(run(), clbench_sql.OVER)
         sql.assert_not_called()
         self.assertEqual(clbench.calls_in(count), 16)
-        lines = clbench.whole_lines(count)
+        with open(count) as fh:
+            lines = [json.loads(line) for line in fh]
         self.assertEqual(lines[0], ["SELECT 7", "1/15 14\n7\n-\n7"])
         self.assertEqual(lines[-1], ["SELECT 7", clbench_sql.OVER])
 
@@ -506,7 +507,7 @@ if arm in "cf" and not control("nolog") and not faulty:
     os.makedirs(os.path.join(mhome, "log"), exist_ok=True)
     with open(os.path.join(mhome, "log", "monot.jsonl"), "a") as fh:
         fh.write(json.dumps(dict(event="recall", session=sid, index_size=4 * num)) + "\n")
-        fh.write(json.dumps(dict(event="pick", session=sid, tokens_in=1000)) + "\n")
+        fh.write(json.dumps(dict(event="pick", session=sid, tokens_in="bad" if control("badtokens") else 1000)) + "\n")
 resumed = "--resume" in args
 cost = 0.02 if resumed else 0.01  # a resumed call reports the session's whole spend
 text = "no json" if not resumed and "%%s%%d" %% (arm, num) in control("repair") else \
@@ -694,25 +695,22 @@ class Study(unittest.TestCase):
         folders = [x["cwd"] for x in self.asked("a")]
         self.assertEqual(len(set(folders)), 8, "no two run indexes share a folder")
 
-    def test_a_resumed_arm_d_has_the_same_history(self):
-        self.study(arms="d", limit="0.02", code=3)
+    def test_an_arm_d_that_runs_again_has_the_same_history(self):
+        self.control("flaky-d3", "4")
         self.study(arms="d")
         self.root = os.path.join(self.dir, "straight")
         self.study(arms="d")
         calls = self.asked("d")
-        self.assertEqual(len(calls), 8)
-        for n in (2, 3):
-            self.assertEqual(calls[n]["prompt"], calls[4 + n]["prompt"])
+        again, straight = calls[-8:-4], calls[-4:]
+        self.assertEqual([c["prompt"] for c in again], [c["prompt"] for c in straight])
 
-    def test_the_spend_limit_stops_at_equality_with_code_3_and_resumes(self):
-        out = self.study(arms="a", limit="0.02", code=3)
-        self.assertEqual(out.splitlines()[-2:], ["stopped before run 0 arm a q3: at --max-usd-total",
-                                                 "run 0: arm a exit 3"])
-        self.assertEqual(len(self.asked()), 2)
-        self.assertIn("stopped before run 0: $0.02 spent", self.study(arms="a", limit="0.02", code=3))
-        self.study(arms="a")
-        self.assertEqual(len(self.asked()), 4, "a higher limit resumes")
-        self.assertFalse(glob.glob(os.path.join(self.root, "*.failed-*")), "a spend stop sets nothing aside")
+    def test_the_spend_limit_stops_between_run_indexes_only(self):
+        out = self.study(arms="a", runs="0-1", limit="0.02", code=3)
+        self.assertEqual((len(self.rows("run0-a")), len(self.asked())), (4, 4), "a spend stop cuts no arm-run")
+        self.assertEqual(out.splitlines()[-1], "stopped before run 1: $0.04 spent, at --max-usd-total 0.02")
+        self.study(arms="a", runs="0-1")
+        self.assertEqual(len(self.asked()), 8, "a higher limit goes on")
+        self.assertFalse(glob.glob(os.path.join(self.root, "*.failed-*")))
 
     def test_a_limit_reached_by_the_last_join_exits_with_code_3(self):
         self.assertIn("$0.04 spent", self.study(arms="b", limit="0.04", code=3))
@@ -863,34 +861,22 @@ class Study(unittest.TestCase):
         self.assertEqual([h["timed_out"] for h in self.rows("run0-b")], [False, True, False, False])
         self.assertFalse(glob.glob(self.path("*.failed-*")))
 
-    def test_lost_state_sets_the_arm_run_aside(self):
-        def lose_folder():
-            shutil.rmtree(clbench.project_folder(self.path("run0-b")))
+    def cut(self, run_dir, name, keep):
+        with open(self.path(run_dir, name)) as fh:
+            lines = fh.readlines()
+        with open(self.path(run_dir, name), "w") as fh:
+            fh.writelines(lines[:keep])
 
-        def change_file():
-            with open(os.path.join(clbench.project_folder(self.path("run0-b")), "stray.txt"), "w") as fh:
-                fh.write("changed in place")  # the file count stays
-
-        def lose_home():
-            shutil.rmtree(self.path("run0-b", "attempt-1", "home"))
-
-        def lose_row():
-            with open(self.path("run0-b", "questions.jsonl")) as fh:
-                lines = fh.readlines()
-            with open(self.path("run0-b", "questions.jsonl"), "w") as fh:
-                fh.writelines(lines[:-1])
-
-        for name, lose, want in (("folder", lose_folder, "project folder lost"), ("file", change_file, "project folder lost"),
-                                 ("home", lose_home, "a home is lost"),
-                                 ("row", lose_row, "the sessions on disk do not agree with the rows")):
-            self.root = os.path.join(self.dir, name)
-            self.study(arms="b", limit="0.02", code=3)
-            lose()
-            self.assertIn("set aside run 0 arm b: " + want, self.study(arms="b"), name)
-            self.assertEqual(len(self.rows("run0-b")), 4)
+    def test_a_partial_arm_run_without_a_marker_runs_again_from_question_1(self):
+        self.study(arms="b")
+        self.cut("run0-b", "questions.jsonl", 2)
+        self.assertIn("set aside run 0 arm b: 2 of 4 rows", self.study(arms="b"))
+        self.assertEqual((len(self.rows("run0-b")), len(self.rows("run0-b.failed-1"))), (4, 2))
+        self.assertEqual([re.search(r"Q (\d)/4", c["prompt"]).group(1) for c in self.asked("b")[4:]], list("1234"))
+        self.assertEqual(self.asked("b")[4]["found"], [".git"], "and in a new project folder")
 
     def test_an_unterminated_count_file_line_is_an_interruption(self):
-        self.study(arms="b", limit="0.02", code=3)
+        self.study(arms="b")
         count = glob.glob(self.path("run0-b", "queries", "*"))[0]
         with open(count, "a") as fh:
             fh.write('["SELECT 2", ')
@@ -899,17 +885,71 @@ class Study(unittest.TestCase):
         self.assertEqual(stop.exception.code, clbench.SERVICE_EXIT)
         self.assertRegex(self.study(arms="b"), "set aside run 0 arm b: queries/.* ends in a broken line")
 
+    def test_a_blank_last_row_does_not_count(self):
+        self.study(arms="b")
+        self.cut("run0-b", "questions.jsonl", 3)
+        with open(self.path("run0-b", "questions.jsonl"), "a") as fh:
+            fh.write("\n")
+        with self.assertRaisesRegex(SystemExit, "(?s)not complete.*run0-b: questions.jsonl.* cannot be read"):
+            clbench.stats(self.root)
+        self.assertIn("data fault in run0-b: questions.jsonl", self.study(arms="b", code=1))
+
+    def child(self, attempt, most=3):
+        """The exit code of one child of the study, run here."""
+        digest = clbench.sha256(clbench.manifest_path(self.root))
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as stop:
+                clbench.arm_run(self.root, "b", 0, digest, ["b"], attempt, most)
+        return stop.exception.code
+
     def test_a_child_checks_the_marker_under_its_lock(self):
-        self.study(arms="b", limit="0.02", code=3)
+        self.study(arms="b")
         with open(self.path("run0-b", clbench.MARKER), "w"):
             pass
-        digest = clbench.sha256(clbench.manifest_path(self.root))
-        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as stop:
-            clbench.arm_run(self.root, "b", 0, 100, digest, ["b"])
-        self.assertEqual((stop.exception.code, len(self.asked())), (clbench.SERVICE_EXIT, 2))
-        for arm, k, given in (("c", 0, digest), ("b", 1, digest), ("b", 0, "another")):
+        self.assertEqual((self.child(1), len(self.asked())), (clbench.SERVICE_EXIT, 4))
+        self.assertEqual(len(glob.glob(self.path("run0-b.failed-*"))), 1)
+        for arm, k, given in (("c", 0, None), ("b", 1, None), ("b", 0, "another")):
             with self.assertRaisesRegex(SystemExit, "not part of the plan"):
-                clbench.arm_run(self.root, arm, k, 100, given, ["b"])
+                clbench.arm_run(self.root, arm, k, given or clbench.sha256(clbench.manifest_path(self.root)),
+                                ["b"], 1, 3)
+
+    def test_a_child_with_a_wrong_attempt_number_does_no_work(self):
+        self.study(arms="b")
+        os.rename(self.path("run0-b"), self.path("run0-b.failed-1"))
+        for attempt, most in ((1, 3), (3, 3), (2, 1)):  # late, early, past the limit
+            self.assertEqual(self.child(attempt, most), clbench.SERVICE_EXIT)
+        self.assertEqual(len(self.asked()), 4)
+        self.assertEqual(os.listdir(self.path("run0-b")), [])
+
+    def test_the_outage_check_comes_before_any_wait_for_monot(self):
+        order, check, end = os.path.join(self.dir, "order"), clbench.service_ok, clbench.PluginArm.end
+
+        def noted(word, fn):
+            def call(*args):
+                with open(order, "a") as fh:
+                    fh.write(word + "\n")
+                return fn(*args)
+            return call
+
+        self.control("slow-c2", "0")
+        with mock.patch.object(clbench.PluginArm, "timeout", 3), mock.patch.object(clbench.PluginArm, "end",
+                                                                                  noted("monot", end)), \
+                mock.patch.object(clbench, "service_ok", noted("check", check)):
+            self.study(arms="c")
+        with open(order) as fh:  # before the run index; q1; q2: the time-out's check, Monot, then the plugin fault's
+            self.assertEqual(fh.read().split()[:5], ["check", "monot", "check", "monot", "check"])
+
+    def test_tokens_that_are_not_a_number_keep_the_row_and_leave_the_cost_unknown(self):
+        self.control("badtokens", "1")
+        self.study(arms="c")
+        self.assertEqual([h["plugin_fault"] for h in self.rows("run0-c")], [None] * 4)
+        s = clbench.stats(self.root)
+        self.assertEqual((s["arms"]["c"]["monot_usd"], s["arms"]["c"]["accounting_faults"]), (None, 4))
+        self.assertAlmostEqual(s["spend"]["c"]["retained"], 0.04, msg="the known part")
+        self.assertIn("| c |", clbench.markdown(s))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            clbench.report([self.path("run0-c")])
+        self.assertIn("| - |", out.getvalue())
 
     def test_a_second_study_on_the_root_exits(self):
         with clbench.lock(os.path.join(self.root, "study.lock")):
@@ -1097,19 +1137,25 @@ def made_up_study(root, clone, regrets):
         for k, values in by_run.items():
             out = os.path.join(root, "run%d-%s" % (k, arm))
             os.makedirs(os.path.join(out, "queries"))
+            digest = clbench.sha256(clbench.manifest_path(root))
             with open(os.path.join(out, "meta.json"), "w") as fh:
-                json.dump(dict(arm=arm, run=k), fh)
+                json.dump(dict(arm=arm, run=k, manifest=digest), fh)
             sequence = clbench.order(*clbench.questions(), k)
             with open(os.path.join(out, "questions.jsonl"), "w") as fh:
                 for num, (q, value) in enumerate(zip(sequence, values), 1):
                     session, right = "%d-%s-%d" % (k, arm, num), value < 15
-                    with open(os.path.join(out, "queries", session), "w") as count:
-                        count.write("made up\n" * value)
+                    count = os.path.join(out, "queries", session)
+                    with open(count, "w") as record:
+                        record.write('["SELECT 1", "made up"]\n' * value)
+                    with open(os.path.join(out, "calls.jsonl"), "a") as calls:
+                        calls.write(json.dumps(dict(session=session, question_id=q["question_id"], cost=0.5)) + "\n")
                     fh.write(json.dumps(dict(
-                        study="made-up-study", arm=arm, run=k, question_id=q["question_id"], question_num=num,
-                        session=session, correct=right, submitted_answer="7" if right else "/made/up/path",
-                        num_queries=value, query_tool_calls=value, cost_usd=0.5, turns=1, timed_out=False,
-                        out_of_scope=False, reward=1 - (value if right else 15) / 15, extract="done")) + "\n")
+                        study="made-up-study", manifest=digest, arm=arm, run=k, question_id=q["question_id"],
+                        question_num=num, session=session, correct=right,
+                        submitted_answer="7" if right else "/made/up/path", num_queries=value, query_tool_calls=value,
+                        cost_usd=0.5, turns=1, timed_out=False, unparsed=False, budget_exceeded=False, other_models=[],
+                        out_of_scope=False, reward=1 - (value if right else 15) / 15, extract="done",
+                        count_sha256=clbench.sha256(count))) + "\n")
 
 
 def power(runs, sd, difference, studies=100000, seed=20261228):
@@ -1269,22 +1315,70 @@ class Stats(unittest.TestCase):
                  "run1-c: row 1: the reward does not agree"),
                 ("count", lambda d: self.edit_rows(d, lambda r: [dict(r[0], query_tool_calls=2)] + r[1:]),
                  "run1-c: row 1 does not agree with the count file"),
+                ("flags", lambda d: self.edit_rows(d, lambda r: [dict(r[0], timed_out=True)] + r[1:]),
+                 "run1-c: row 1: its flags do not agree"),
+                ("blank", lambda d: self.edit_file(d, lambda lines: lines[:-1] + ["\n"]),
+                 "run1-c: questions.jsonl, calls.jsonl or meta.json cannot be read"),
+                ("calls", lambda d: shutil.copy(d.replace("run1-c", "run1-b").replace("questions", "calls"),
+                                                d.replace("questions", "calls")),
+                 "run1-c: calls.jsonl and the rows name different sessions"),
+                ("record", lambda d: self.edit_file(self.count_file(d), lambda lines: ["800\n"] + lines[1:]),
+                 "run1-c: row .*not a query record"),
+                ("changed", lambda d: self.edit_file(
+                    self.count_file(d), lambda lines: [lines[0].replace("made up", "other")] + lines[1:]),
+                 "run1-c: row .*changed after the row was written"),
                 ("gone", lambda d: shutil.rmtree(os.path.dirname(d)), "run1-c: missing"),
                 ("name", lambda d: shutil.copytree(os.path.dirname(d), os.path.join(os.path.dirname(d), "..", "empty"))
                  and os.makedirs(os.path.join(os.path.dirname(d), "..", "run01-c")), "run01-c: not planned or not the"),
                 ("extra", lambda d: os.makedirs(os.path.join(os.path.dirname(os.path.dirname(d)), "run9-c")),
                  "run9-c: not planned")):
-            root = self.root(name)
-            change(os.path.join(root, "run1-c", "questions.jsonl"))
-            with self.assertRaisesRegex(SystemExit, "(?s)not complete.*" + want):
-                clbench.stats(root)
-            s = clbench.stats(root, incomplete=True)
-            self.assertIsNone(s["verdict"])
-            self.assertEqual(s["complete_runs"], [0, 1, 2] if name in ("name", "extra") else [0, 2], name)
-            self.assertEqual(s["contrasts"]["c-b"]["runs"], s["complete_runs"])
-            text = clbench.markdown(s)
-            self.assertTrue(text.startswith("# INCOMPLETE - exploratory\n"))
-            self.assertNotIn("Verdict", text)
+            with self.subTest(name):
+                root = self.root(name)
+                change(os.path.join(root, "run1-c", "questions.jsonl"))
+                with self.assertRaisesRegex(SystemExit, "(?s)not complete.*" + want):
+                    clbench.stats(root)
+                s = clbench.stats(root, incomplete=True)
+                self.assertIsNone(s["verdict"])
+                self.assertEqual(s["complete_runs"], [0, 1, 2] if name in ("name", "extra") else [0, 2], name)
+                self.assertEqual(s["contrasts"]["c-b"]["runs"], s["complete_runs"])
+                text = clbench.markdown(s)
+                self.assertTrue(text.startswith("# INCOMPLETE - exploratory\n"))
+                self.assertNotIn("Verdict", text)
+
+    def edit_file(self, path, change):
+        with open(path) as fh:
+            lines = fh.readlines()
+        with open(path, "w") as fh:
+            fh.writelines(change(lines))
+
+    def count_file(self, rows_path):
+        """The count file of the first row that made a query."""
+        session = next(h["session"] for h in clbench.read(rows_path) if h["query_tool_calls"])
+        return os.path.join(os.path.dirname(rows_path), "queries", session)
+
+    def test_a_manifest_changed_after_the_run_gets_no_verdict(self):
+        root = self.root("hashes")
+        with open(clbench.manifest_path(root)) as fh:
+            manifest = json.load(fh)
+        manifest["claude"]["sha256"] = "0" * 64
+        with open(clbench.manifest_path(root), "w") as fh:
+            json.dump(manifest, fh)
+        with self.assertRaisesRegex(SystemExit, "run0-b: meta.json names another arm, run index or manifest"):
+            clbench.stats(root)
+
+    def test_monot_log_values_of_a_wrong_shape_raise_in_no_reader(self):
+        path = os.path.join(tempfile.mkdtemp(), "monot.jsonl")
+        self.addCleanup(shutil.rmtree, os.path.dirname(path))
+        with open(path, "w") as fh:
+            for line in (dict(event="recall", session="s", index_size="ten", injected=3, dropped="rot"),
+                         dict(event="recall", session="s", index_size=4, dropped=dict(rot="x")),
+                         dict(event="pick_drop", session=["s"], reason={}),
+                         dict(event="extract", session="s", tokens_out=float("nan"))):
+                fh.write(json.dumps(line) + "\n")
+        lines = clbench.monot_lines(path)
+        self.assertEqual(clbench.monot_counts(lines, "s")["index_size"], 4)
+        self.assertIsNone(clbench.monot_cost(lines))
+        self.assertEqual([bool(e.get("bad")) for e in lines], [True, True, False, True])
 
     def test_the_export_holds_the_allowed_fields_and_no_answer(self):
         root, path = self.root(), os.path.join(self.dir, "rows.jsonl")

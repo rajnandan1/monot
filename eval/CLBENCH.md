@@ -103,9 +103,9 @@ For each run index in order, `study` runs every arm of that index at the same ti
 
 The study uses a subscription plan. When the plan reaches a usage limit, the study waits until the service answers again.
 
-Before the arms of a run index start, `study` makes one minimal call with the pinned `claude`: the prompt "Reply with OK", the study's model and effort, no tools and a scratch home. The check passes only when the call exits 0, is not an error, and its reply is "OK" after trimming, in any letter case. So a normal reply that holds a message about a limit fails it. While this check fails, `study` waits 600 s and checks again, for at most 12 hours, and then exits with code 4. The same command resumes the study. Each check is a line of `service.jsonl` in the study root, and its spend counts.
+Before the arms of a run index start, `study` makes one minimal call with the pinned `claude`: the prompt "Reply with OK", the study's model and effort, no tools and a scratch home. The check passes only when the call exits 0, is not an error, and its reply is "OK" after trimming, in any letter case. So a normal reply that holds a message about a limit fails it. While this check fails, `study` waits 600 s and checks again, for at most 12 hours, and then exits with code 4. The same command goes on with the study. Each check is a line of `service.jsonl` in the study root, and its spend counts.
 
-Three results of a question can also be what an outage looks like: a time-out, an unreadable reply, and in arms c and f a plugin fault, because a limit can stop Monot's own model call. After each of them the arm's process makes the same check. When the check fails, it was an outage: the question gets no row, and the process exits with code 5. When the check passes, the row is written as it is: timed out, unreadable or with `plugin_fault`.
+Three results of a question can also be what an outage looks like: a time-out, an unreadable reply, and in arms c and f a plugin fault, because a limit can stop Monot's own model call. After each of them the arm's process makes the same check. When the check fails, it was an outage: the question gets no row, and the process exits with code 5. When the check passes, the row is written as it is: timed out, unreadable or with `plugin_fault`. After a time-out or an unreadable reply the check comes right after the question's turns, before any wait for Monot, so that one outage gets one answer in every arm. The check after a plugin fault comes after that wait.
 
 A question whose replies do not name the study's model also gets no row. The plan can answer with another model at a limit, and such an answer must not enter the data. The process names the models and exits with code 5.
 
@@ -150,6 +150,7 @@ No secondary contrast changes the verdict or the way it is read, and none is cor
 - By arm, the models that the replies name, and the rows whose reply does not name the study's model.
 - Per run index and arm: built-in memory files and characters, and files in the project folder. They are the values after the last question, and for arm a the sum over its questions.
 - By arm, the `Write` and `Edit` calls and the `Read` calls on built-in memory files.
+- Accounting faults: lines of Monot's log with a count that is not a number.
 - Questions with a file call outside the arm's folders, file calls with no path, questions with no transcript, and plugin faults. No question is excluded for any of these.
 - Arm-runs that were set aside, and run indexes where an arm ran without all of the other planned arms.
 - For arms c and f: injections, picks, pick drops, facts, extraction runs attempted, skipped and done, strikes, Monot's tool calls by name, and the first question at which the index size reached 10.
@@ -269,7 +270,7 @@ First, a trial run of 5 questions for each arm on run index 99, in its own root.
 
 Every planned run index is complete before `stats` runs without `--incomplete` on the study root. It gives a verdict only when every planned arm-run passes the validator with exactly the planned rows and the manifest equals the plan. Else it lists what is missing, unexpected or wrong.
 
-The validator checks a run directory: its canonical name `run<k>-<arm>`, the arm and run index in `meta.json`, and in each row the study id, arm, run index, position and question id, a session id of its own, at most 16 charged queries that equal the session's count file, a right or wrong that equals CL-Bench's judgment of the stored answer, a reward that equals the formula, and a cost that is not negative. It runs before a resume, before `study` skips a complete directory, and in `stats`. `stats` also refuses a session id in two directories and run indexes that are not unique and ascending. A fault in a complete arm-run is a data fault: `study` stops, and `stats` gives no verdict.
+The validator checks a run directory. Every line of `questions.jsonl` and `calls.jsonl` parses, and a blank line is a fault. It checks its canonical name `run<k>-<arm>`, the arm, run index and manifest digest in `meta.json`, and in each row the study id, manifest digest, arm, run index, position and question id, a session id of its own, at most 16 charged queries that equal the session's count file, flags that agree with each other (a row cannot be right and also timed out, unreadable or past the budget), a count file in which every line is a query record and whose SHA-256 equals the one the row stored, a right or wrong that equals CL-Bench's judgment of the stored answer, a reward that equals the formula, and a cost that is not negative. In a complete arm-run the sessions and question ids of `calls.jsonl` equal those of the rows. It runs before `study` skips a complete directory and in `stats`, and both require exactly the planned number of rows. `stats` also refuses a session id in two directories and run indexes that are not unique and ascending. A fault in a complete arm-run is a data fault: `study` stops, and `stats` gives no verdict.
 
 If the usage ends before the plan is complete, the result is reported as incomplete and exploratory, with `stats --incomplete`. It reads only the run indexes that every arm completed, and gives no verdict.
 
@@ -279,16 +280,16 @@ No arm-run is run again or dropped, except by the next rule.
 
 ### When an arm-run is set aside
 
-A question that was cut off cannot run again: what it wrote to memory stays, and its queries bought information. So the whole arm-run is set aside and runs again from question 1. These events, and no others, set aside an arm-run:
+A question that was cut off cannot run again: what it wrote to memory stays, and its queries bought information. So an arm-run of the study runs in one process from its first question to its last one, and nothing resumes inside it. An arm-run that did not complete in one process is set aside, whatever stopped it. It then runs again from question 1. In a study these stop a process:
 
 1. A `claude` call for a question failed after its retries.
 2. A question ended in a time-out, an unreadable reply or a plugin fault, and the service check then failed.
 3. The replies of a question do not name the study's model.
-4. At the start of a resume: a question was interrupted (its marker is still there), a file of the run ends in a broken line, the validator finds a fault in an incomplete arm-run, or state is lost: the sessions on disk do not agree with the rows, or the home, the Monot home or the project folder is gone or differs from what the last row left ("project folder lost").
+4. Anything outside the harness's control, such as a crash, a killed process or a restart of the machine.
 
 After the answer of a question exists, nothing that Monot does or fails to do removes the question or the arm-run, except event 2: the fault came during an outage. A failed or late extraction, a hook or job over its time, a missing queue entry or log: the row is written with `plugin_fault` and the reason, counters that cannot be read are null, and `stats` counts the faults by arm.
 
-The harness writes a marker before each question. It checks the count file and builds the history entry, writes the row to disk, and only then removes the marker. A set-aside run directory is renamed to `<name>.failed-<n>` and kept, its project folder is removed, and the next attempt gets other paths for its home, Monot home, plugin copy and project folder. So a background job of the old attempt cannot write into the new one. A stop by the spend limit happens between questions, so that arm-run resumes where it stopped.
+The harness writes a marker before each question. It checks the count file, stores its SHA-256 in the row, builds the history entry, writes the row to disk, and only then removes the marker. A set-aside run directory is renamed to `<name>.failed-<n>` and kept, its project folder is removed, and the next attempt gets other paths for its home, Monot home, plugin copy and project folder. So a background job of the old attempt cannot write into the new one. The parent gives each arm process its attempt number, and a process whose number is no longer due does no work.
 
 An arm-run that runs again runs after its peers of the same run index. `stats` lists by arm the run indexes where an arm ran without all of the others.
 
@@ -296,9 +297,9 @@ One process writes a run directory at a time: a lock file in the root's `locks` 
 
 ### Spend limit
 
-The study runs with `--max-usd-total 990`, in list-price dollars. It is 1.5 times the estimate of about 660. `study` sums every `claude` call of every run directory under the root, set-aside ones included, the service checks and Monot's logged calls, and stops with exit code 3 when the sum reaches the limit. It checks again after the last arm of its last run index.
+The study runs with `--max-usd-total 990`, in list-price dollars. It is 1.5 times the estimate of about 660. `study` sums every `claude` call of every run directory under the root, set-aside ones included, the service checks and Monot's logged calls, and stops with exit code 3 when the sum reaches the limit. It checks before a run index starts and once after the last one.
 
-It is a soft limit. Each of the six processes checks before each of its questions, so the study can pass the limit by one question of each process. A call that times out or dies reports no cost, and a failed Monot extraction can log no tokens, so the sum misses them. The limit is not in the manifest. `study.log` in the root holds every `study` call with its limit and commit.
+It is a soft limit. No process checks it between its questions, so the study can pass it by one run index (about 13 list-price dollars), and a spend stop never cuts an arm-run. A call that times out or dies reports no cost, and a failed Monot extraction can log no tokens, so the sum misses them. A token count in Monot's log that is not a number makes Monot's cost of that arm unknown: `stats` shows none, counts the line as an accounting fault, and the sum for the limit leaves it out. The row stays. The limit is not in the manifest. `study.log` in the root holds every `study` call with its limit and commit.
 
 ## What the harness does not prevent
 
@@ -371,7 +372,7 @@ The study runs from a second clean checkout of this repository at the protocol's
        caffeinate -i python3 eval/clbench.py study --root TRIAL --runs 99 --questions 5 \
            --monot BIN/monot-0.41.0-release --claude BIN/claude.app/Contents/MacOS/claude --max-usd-total X
 
-5. Run the study in blocks of 10 run indexes: `--only 0-9`, then `10-19`, `20-29`, `30-39` and `40-49`. The same command resumes a block:
+5. Run the study in blocks of 10 run indexes: `--only 0-9`, then `10-19`, `20-29`, `30-39` and `40-49`. The same command goes on with a block, and an arm-run that is not complete starts again from question 1:
 
        caffeinate -i python3 eval/clbench.py study --root STUDY --runs 0-49 --only 0-9 \
            --monot BIN/monot-0.41.0-release --claude BIN/claude.app/Contents/MacOS/claude --max-usd-total 990
