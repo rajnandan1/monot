@@ -429,6 +429,8 @@ Share of the history gain (c-b)/(d-b): 0.04.
 
 Share of the history gain (f-b)/(d-b): 0.32.
 
+The interval of f - e lies below 0: with the memory instruction present, the arm with Monot scored lower than the arm without Monot. The intervals of e - b, d - b, b - a and f - c lie above 0. No secondary contrast changes the verdict, and none is corrected for multiple comparisons (the protocol's rule).
+
 ### Arms
 
 | Arm | What it is | Questions | Accuracy | Mean queries (capped) | Score | Agent $ | Monot $ |
@@ -533,7 +535,7 @@ The total of every run directory, set-aside ones and the service checks included
   - The tar stream (`tar -cf - -C STUDY . | shasum -a 256`), computed twice with equal results: `aadeec2ce4facb186de81fa780125a43dc554fa73a332bfde6075a3eea753b14`
   - A private list that holds a SHA-256 for each of the 258,394 files of the root: `6d443998742c91c366e2e72e5dcec5f1700acc69808b8fc6307cb3805aa534e9`
 - **The archive file comes later,** through a pipe: `tar -cf - -C STUDY . | cat > STUDY.tar`. The form in step 7 of "How to reproduce", `tar -cf STUDY.tar`, pads the end of the archive differently (bsdtar 3.5.3), so its SHA-256 does not equal the tar stream value above.
-- **The analysis JSON and the row file are not in this repository,** because `tests/repo_rules.py` refuses a `.jsonl` file outside `eval/public/` and `tests/`. Their SHA-256 values:
+- **The analysis JSON is in `eval/clbench-results/study-20261228.json`** and holds the score of each arm for each run index. The row file is not in this repository, because `tests/repo_rules.py` refuses a `.jsonl` file outside `eval/public/` and `tests/`. It is published later with the paper's data. The SHA-256 values of the two files:
   - `study-20261228.json`: `4b63bf8c2bf6afab8870bf5aa47bfa5f1a587ac72038c65e94217eac72069e36`
   - `study-20261228-rows.jsonl`: `846375a4c4b6ccb3608942099bfb5891ab3710a734b3b259fd97aa249bb82b27`
 - **Calls on the null device** by arm: a 0, b 2, c 0, d 1, e 1, f 1. They set no flag, by the rule of the protocol.
