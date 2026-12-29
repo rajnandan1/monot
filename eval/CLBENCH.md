@@ -404,7 +404,154 @@ The study runs from a second clean checkout of this repository at the protocol's
 
 ## Results
 
-Not run yet.
+The study ran from 2026-12-28T07:33:33Z to 2026-12-29T00:41:31Z. It holds 50 run indexes, 6 arms and 40 questions for each arm-run: 12,000 questions. The study id is `18fddc116b674d9f8acc04effb5e22f3`, and the harness commit is `6d4ee7e81117ff56712f453fb32e6258dc648920`. The manifest equals the plan: the title of the `stats` output is "CL-Bench study".
+
+### Verdict
+
+**Verdict (c-b, margin 0.03): no difference at 0.03**
+
+The interval of c - b includes 0 and lies inside (-0.03, +0.03). The result is about the margin. It does not show that the two arms are equal.
+
+### Contrasts
+
+Score of the first arm minus the second. c-b is primary, f-e the key secondary.
+
+| Contrast | Run indexes | Difference | 95% t-interval | Questions 1-20 | Questions 21-40 | Accuracy difference | Only first right | Only second right |
+|---|---|---|---|---|---|---|---|---|
+| c-b | 50 | +0.0070 | -0.0089 to +0.0228 | -0.0261 | +0.0401 | -0.0255 | 159 | 210 |
+| f-e | 50 | -0.0918 | -0.1176 to -0.0661 | -0.0853 | -0.0983 | -0.0865 | 149 | 322 |
+| e-b | 50 | +0.1491 | +0.1281 to +0.1701 | +0.1244 | +0.1739 | +0.0625 | 309 | 184 |
+| d-b | 50 | +0.1773 | +0.1501 to +0.2046 | +0.1669 | +0.1878 | +0.0350 | 320 | 250 |
+| b-a | 50 | +0.0294 | +0.0163 to +0.0424 | +0.0172 | +0.0415 | +0.0435 | 219 | 132 |
+| f-c | 50 | +0.0503 | +0.0271 to +0.0736 | +0.0652 | +0.0355 | +0.0015 | 236 | 233 |
+
+Share of the history gain (c-b)/(d-b): 0.04.
+
+Share of the history gain (f-b)/(d-b): 0.32.
+
+### Arms
+
+| Arm | What it is | Questions | Accuracy | Mean queries (capped) | Score | Agent $ | Monot $ |
+|---|---|---|---|---|---|---|---|
+| a | no memory, a fresh home for each question | 2000 | 0.652 | 4.69 | 0.4460 | 69.84 | 0.00 |
+| b | Baseline | 2000 | 0.696 | 4.75 | 0.4754 | 56.00 | 0.00 |
+| c | Baseline plus Monot | 2000 | 0.670 | 4.18 | 0.4823 | 56.73 | 72.30 |
+| d | history reference | 2000 | 0.731 | 1.65 | 0.6527 | 164.68 | 0.00 |
+| e | Baseline with the memory instruction | 2000 | 0.758 | 2.62 | 0.6245 | 55.33 | 0.00 |
+| f | Baseline with the memory instruction, plus Monot | 2000 | 0.672 | 3.14 | 0.5327 | 57.71 | 97.48 |
+
+Built-in memory:
+
+| Arm | Writes to memory files | Reads of memory files | Share of arm-runs with a memory file | Mean memory characters at the end |
+|---|---|---|---|---|
+| a | 0 | 0 | 0.00 | 0 |
+| b | 0 | 0 | 0.00 | 0 |
+| c | 0 | 0 | 0.00 | 0 |
+| d | 0 | 0 | 0.00 | 0 |
+| e | 1715 | 2059 | 0.98 | 5943 |
+| f | 641 | 1446 | 0.92 | 2174 |
+
+The values for each run index (score, memory files, memory characters and project files) are in the JSON of `stats`.
+
+The share of arm-runs of arm e with a memory file is 0.98, so the rule of interpretation for f - e does not apply. f - e therefore shows Monot against a built-in memory that is in use.
+
+### Faults
+
+| Arm | Timed out | Unparsed | Out of scope | Calls on the null device | File calls with no path | No transcript | Plugin faults | Accounting faults | Models of the replies | Rows without the study's model | Run indexes that ran without all peers |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| a | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | claude-sonnet-5-5 | 0 | none |
+| b | 0 | 0 | 0 | 2 | 0 | 0 | 0 | 0 | claude-sonnet-5-5 | 0 | none |
+| c | 0 | 0 | 0 | 0 | 0 | 0 | 0 | 0 | claude-sonnet-5-5 | 0 | none |
+| d | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0 | claude-sonnet-5-5 | 0 | none |
+| e | 0 | 0 | 1 | 1 | 0 | 0 | 0 | 0 | claude-sonnet-5-5 | 0 | none |
+| f | 0 | 0 | 0 | 1 | 0 | 0 | 0 | 0 | claude-sonnet-5-5 | 0 | none |
+
+No arm-run was set aside. One question of arm e has the flag `out_of_scope`. The call was a `Write` of a built-in memory file of the arm itself, through a wrong relative path that pointed outside the arm's folders. The tool refused the call, and a later call of the same question wrote the file inside them. So 1 of 2,000 questions of arm e has the reward 0 for this flag, which is at most 0.0005 on the score of arm e.
+
+### Monot's counters
+
+Arm c:
+
+| Counter | Total |
+|---|---|
+| injections | 11 |
+| picks | 2000 |
+| picks_with_memory | 1782 |
+| delivered | 1768 |
+| extract_attempted | 2000 |
+| extract_skipped | 0 |
+| extract_done | 2000 |
+| strikes | 0 |
+| rot_drops | 0 |
+| pick_skips | {"no_memories": 58, "unpublished": 4} |
+| pick_drops | {"late": 5, "no_tool_call": 10} |
+| facts | {"decision": 26, "gotcha": 172, "pointer": 298} |
+| mcp_calls_by_tool | {"flag": 8, "history": 2, "recall": 6, "remember": 3} |
+| index_size_last | [8, 8, 16, 13, 10, 8, 10, 8, 13, 7, 9, 7, 9, 8, 11, 11, 7, 10, 11, 11, 15, 6, 9, 8, 8, 9, 11, 7, 6, 14, 8, 9, 7, 11, 7, 5, 17, 15, 6, 12, 13, 15, 8, 8, 15, 10, 15, 8, 10, 6] |
+| first_question_at_index_10 | [null, null, 17, 27, 35, null, 21, null, 21, null, null, null, null, null, 31, 22, null, 38, 36, 36, 21, null, null, null, null, null, 24, null, null, 22, null, null, null, 19, null, null, 16, 16, null, 31, 15, 29, null, null, 23, 28, 22, null, 39, null] |
+| extraction_ends | {"done": 2000} |
+
+Arm f:
+
+| Counter | Total |
+|---|---|
+| injections | 18 |
+| picks | 2000 |
+| picks_with_memory | 1837 |
+| delivered | 1677 |
+| extract_attempted | 2000 |
+| extract_skipped | 0 |
+| extract_done | 2000 |
+| strikes | 0 |
+| rot_drops | 11 |
+| pick_skips | {"no_memories": 50, "unpublished": 49} |
+| pick_drops | {"changed": 4, "late": 52, "no_tool_call": 107} |
+| facts | {"decision": 103, "gotcha": 236, "pointer": 669, "state": 28} |
+| mcp_calls_by_tool | {"flag": 8, "forget": 2, "history": 1, "recall": 28, "remember": 339} |
+| index_size_last | [24, 23, 24, 17, 23, 25, 27, 38, 19, 10, 28, 19, 18, 39, 26, 25, 24, 22, 19, 22, 21, 33, 22, 39, 17, 16, 17, 20, 21, 21, 35, 15, 18, 24, 18, 25, 21, 32, 29, 26, 28, 26, 22, 15, 29, 22, 15, 22, 18, 24] |
+| first_question_at_index_10 | [14, 16, 21, 15, 21, 12, 13, 11, 14, 36, 12, 13, 11, 13, 14, 16, 10, 17, 13, 9, 18, 9, 16, 7, 21, 13, 29, 20, 11, 12, 19, 12, 14, 18, 16, 12, 20, 10, 13, 19, 12, 10, 13, 24, 16, 15, 15, 15, 17, 14] |
+| extraction_ends | {"done": 2000} |
+
+Monot's gate injected 11 times in the 2,000 questions of arm c and 18 times in the 2,000 questions of arm f. The index size reached 10 in 23 of the 50 run indexes of arm c and in 50 of the 50 run indexes of arm f. The study tested extraction and picks and hardly the gate, as the protocol said before the runs.
+
+### Spend
+
+| Arm | Retained arm-runs | Set-aside arm-runs |
+|---|---|---|
+| a | 69.84 | 0.00 |
+| b | 56.00 | 0.00 |
+| c | 129.03 | 0.00 |
+| d | 164.68 | 0.00 |
+| e | 55.33 | 0.00 |
+| f | 155.19 | 0.00 |
+
+The total of every run directory, set-aside ones and the service checks included, is $630.10. Every spend number is an estimate at list price.
+
+### Deviations and notes
+
+- **No archive file at analysis time.** The disk had 2.4 GiB free, and the study root has 6.0 GiB. In place of the file, two SHA-256 values fixed the raw files before `stats` ran and before anyone read a score:
+  - The tar stream (`tar -cf - -C STUDY . | shasum -a 256`), computed twice with equal results: `aadeec2ce4facb186de81fa780125a43dc554fa73a332bfde6075a3eea753b14`
+  - A private list that holds a SHA-256 for each of the 258,394 files of the root: `6d443998742c91c366e2e72e5dcec5f1700acc69808b8fc6307cb3805aa534e9`
+- **The archive file comes later,** through a pipe: `tar -cf - -C STUDY . | cat > STUDY.tar`. The form in step 7 of "How to reproduce", `tar -cf STUDY.tar`, pads the end of the archive differently (bsdtar 3.5.3), so its SHA-256 does not equal the tar stream value above.
+- **The analysis JSON and the row file are not in this repository,** because `tests/repo_rules.py` refuses a `.jsonl` file outside `eval/public/` and `tests/`. Their SHA-256 values:
+  - `study-20261228.json`: `4b63bf8c2bf6afab8870bf5aa47bfa5f1a587ac72038c65e94217eac72069e36`
+  - `study-20261228-rows.jsonl`: `846375a4c4b6ccb3608942099bfb5891ab3710a734b3b259fd97aa249bb82b27`
+- **Calls on the null device** by arm: a 0, b 2, c 0, d 1, e 1, f 1. They set no flag, by the rule of the protocol.
+- **Independent check.** A second agent computed the six contrasts, the two shares and the verdict with new code of its own, from the row file only. It saved its numbers before it opened the JSON of the harness. Everything agrees. The bounds of the intervals differ by less than 4e-7, because the check computed the t quantile (2.0095752) and the harness uses the table value 2.0096.
+
+### What the results do not show
+
+The study did not test a cause. A later study can test these facts:
+
+- In arm f the agent made 641 writes to built-in memory files, against 1,715 in arm e.
+- The agent called Monot's `remember` tool 339 times in arm f and 3 times in arm c.
+
+The limits of these results, with more under "Differences from CL-Bench's own setup":
+
+- one task of CL-Bench
+- one model, at low effort
+- a new Monot home for each run index
+- a gate that hardly fired
 
 ## Appendix: every pair of published systems with the same run indexes
 
