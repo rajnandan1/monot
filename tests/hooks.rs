@@ -11923,6 +11923,36 @@ fn of_two_copies_one_is_listed_and_the_tool_hook_does_not_show_the_other() {
 }
 
 #[test]
+fn a_typed_rule_stands_for_its_pasted_copy_at_the_need_of_the_group() {
+    let (w, repo) = long_world("need-copy-rank");
+    let text = |name: &str| format!("Habit {name} {}", "is written out at length ".repeat(10));
+    for (name, by) in [("typed", "you"), ("pasted", "brief")] {
+        let source = format!("source: E0 2026-01-01T00:00:00.000Z\nby: {by}\n");
+        w.memory(&repo, name, "preference", &source, &text(name), &text(name));
+    }
+    // `typed` is h1, the 40 other rules follow, and `pasted` is last.
+    let p = Provider::start(vec![needed(&[]), checked(json!([]), json!([{"ids": ["h1", "h42"]}]))]);
+    extraction_on(&w, &p);
+    one_pass(&w, "S1", "hi");
+    let mut needs = needs_of(&w);
+    for (address, count) in needs[APP]["habits"].as_object_mut().unwrap() {
+        let needed = match address.rsplit('/').next().unwrap() {
+            "typed" => 0,
+            "pasted" => 3,
+            _ => 2,
+        };
+        *count = json!({"seen": 3, "needed": needed});
+    }
+    put(&w.home.join(".monot/needs.json"), &needs.to_string());
+
+    let list = habit_list(&w, "S", "startup").unwrap();
+    let shown = names(&list);
+    assert!(shown[0] == "typed" && !shown.contains(&"pasted".to_string()) && !list.contains("- pasted"), "{shown:?}");
+    assert!(!list.contains("(from pasted text)"), "{list}");
+    assert_eq!(log_of(&w, "habits").pop().unwrap()["copies"], 1);
+}
+
+#[test]
 fn the_check_call_runs_only_for_new_input_and_a_failed_one_keeps_the_facts_and_the_old_result() {
     let (w, repo) = long_world("need-check");
     put(&w.folder.join("CLAUDE.md"), "Follow rule 00.\n");

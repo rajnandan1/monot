@@ -119,8 +119,7 @@ impl Habits {
         let (mut stated, mut copies, mut runs) = (vec![false; n], vec![], 0);
         if let Some(identity) = &self.identity {
             let needs = load(&crate::home());
-            let scores: Vec<f64> = all.iter().map(|c| score(&needs, identity, &c.address)).collect();
-            order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
+            let mut scores: Vec<f64> = all.iter().map(|c| score(&needs, identity, &c.address)).collect();
             runs = needs.get(identity).map_or(0, |r| r.runs);
             if let Some(check) = needs.get(identity).and_then(|r| r.checks.get(agent())) {
                 let files: HashMap<String, String> = crate::cli::loaded_files(agent(), folder, user_home)
@@ -134,6 +133,12 @@ impl Habits {
                 let group = |g: &Vec<(String, String)>| (0..n).filter(|&i| g.iter().any(|(a, h)| same(i, a, h))).collect::<Vec<_>>();
                 copies = check.copies.iter().map(group).collect();
             }
+            // Copies rank together, so that today's order decides which of them is listed.
+            for group in &copies {
+                let best = group.iter().map(|&i| scores[i]).fold(0.0, f64::max);
+                group.iter().for_each(|&i| scores[i] = best);
+            }
+            order.sort_by(|&a, &b| scores[b].total_cmp(&scores[a]));
         }
         let known = stated.iter().filter(|s| **s).count();
         let walk = |limit: Option<usize>| {
