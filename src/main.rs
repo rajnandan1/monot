@@ -769,8 +769,10 @@ fn fork_copy(input: &Value, sid: &str, s: &mut Value) {
     if old["repo"] != s["repo"] {
         return;
     }
-    if old["ledger"].is_array() {
-        s["ledger"] = old["ledger"].clone();
+    for key in ["ledger", "held"] {
+        if old[key].is_array() {
+            s[key] = old[key].clone();
+        }
     }
     if old["given"].is_array() {
         s["given"] = old["given"].clone();
