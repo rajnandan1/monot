@@ -9595,6 +9595,8 @@ fn waiting_lines_skipped_onto_one_gotcha_become_one_rule_and_a_sessions_facts_st
 
     assert_eq!((run["new"].as_u64(), run["skipped"].as_u64()), (Some(2), Some(0)), "a session's facts would be lost: {run}");
     assert_eq!((batch["new"].as_u64(), batch["skipped"].as_u64()), (Some(1), Some(2)), "{batch}");
+    let why = dedupe_lines(&w, "skip").into_iter().filter(|l| l["why"] == "one rule past it").count();
+    assert_eq!(why, 2, "a line that became no rule says why: {:?}", log_of(&w, "dedupe"));
     assert_eq!(memory_files(&repo).len(), 5, "{:?}", memory_files(&repo));
 }
 

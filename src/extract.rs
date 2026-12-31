@@ -1426,6 +1426,8 @@ fn store(run: Run) -> Result<Value, Fail> {
                 line["address"] = json!(d.address);
                 if held.contains(&i) {
                     line["why"] = json!("remembered");
+                } else if ruled_past.contains(&d.address) {
+                    line["why"] = json!("one rule past it");
                 } else if !listed(i, &d.address) {
                     line["why"] = json!("not a candidate");
                 }
