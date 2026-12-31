@@ -446,6 +446,74 @@ fn a_session_without_the_record_leaves_the_answer_and_the_next_one_is_warned() {
     assert!(latest.contains(goal) && latest.contains("later turn"), "{latest}");
 }
 
+fn compact(w: &World, sid: &str) {
+    w.hook(&["handoff"], sid, json!({"source": "compact"}));
+}
+
+/// The last ask and answer of the record of feat/x.
+fn last_turn(w: &World) -> String {
+    let rec = w.record("feat--x").unwrap();
+    rec[rec.find("## Last ask").unwrap()..].to_string()
+}
+
+fn saved(ask: &str, answer: &str) -> String {
+    format!("## Last ask\n{ask}\n## Last answer\n{answer}\n")
+}
+
+#[test]
+fn a_compaction_inside_a_turn_still_saves_the_answer_of_the_records_writer() {
+    let w = World::new("compact-writer");
+    w.branch("feat/x");
+    start(&w, "E");
+    turn(&w, "E", "build the export", "Built. Tests are not run.");
+    compact(&w, "E");
+    turn(&w, "E", "run the tests and release", "Released.");
+    assert_eq!(last_turn(&w), saved("run the tests and release", "Released."));
+
+    compact(&w, "E");
+    compact(&w, "E");
+    let note = "<task-notification><task-id>t1</task-id><status>completed</status></task-notification>";
+    turn(&w, "E", note, "The release run passed.");
+    assert_eq!(last_turn(&w), saved("run the tests and release", "The release run passed."));
+    assert!(w.pushed("E", "where were we?").is_some_and(|c| c.contains("The release run passed.")), "pushed again");
+
+    // A new context under the same id has not had the record.
+    w.hook(&["handoff"], "E", json!({"source": "clear"}));
+    turn(&w, "E", "something else", "Done something else.");
+    assert_eq!(last_turn(&w), saved("run the tests and release", "The release run passed."));
+    start(&w, "F");
+    compact(&w, "F");
+    turn(&w, "F", "another thing", "Done another thing.");
+    assert_eq!(last_turn(&w), saved("run the tests and release", "The release run passed."));
+}
+
+#[test]
+fn a_compaction_inside_a_turn_still_saves_the_answer_of_a_session_that_got_the_record_by_push() {
+    let w = World::new("compact-pushed");
+    w.branch("feat/x");
+    start(&w, "A");
+    turn(&w, "A", "build the export", "Built.");
+    start(&w, "B");
+    turn(&w, "B", "look around", "Looked.");
+    assert!(w.pushed("B", "what is left").is_some_and(|c| c.contains("Built.")));
+    compact(&w, "B");
+    turn(&w, "B", "release it", "Released.");
+    assert_eq!(last_turn(&w), saved("release it", "Released."));
+}
+
+#[test]
+fn a_compacted_session_still_saves_its_answer_after_a_branch_rename() {
+    for &format in ref_formats() {
+        let w = branch_world("compact-rename", format);
+        turn(&w, "S", "Fix ABC-12 in the export", "Export ready.");
+        compact(&w, "S");
+        run_git(&w, &["branch", "-m", "feat/export"]);
+        turn(&w, "S", "test it", "Tests passed.");
+        let rec = w.record("feat--export").expect(format);
+        assert!(rec.contains(&saved("test it", "Tests passed.")), "{format}: {rec}");
+    }
+}
+
 #[test]
 fn an_unconfirmed_turn_preserves_the_answer_and_warns_on_return() {
     let w = World::new("uncertain-correction");
