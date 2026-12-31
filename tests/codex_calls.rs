@@ -1102,6 +1102,37 @@ fn long_rules(dir: PathBuf, chars: usize) {
 }
 
 #[test]
+fn new_turns_that_only_fit_without_the_habit_lines_are_sent_without_them() {
+    let w = World::new("habits-room");
+    long_rules(w.monot(&format!("repos/{APP}")), 2_800);
+    w.reply(&in_turn(&[codex_says(NO_FACTS), codex_says(r#"{"stated": [], "copies": []}"#)]));
+    w.queue("S1", "codex", &(first_line("openai", None) + &asked("Read it all.") + &answered(&"x".repeat(650_000))), 0);
+    w.work_codex();
+    let sent = w.call(1, "stdin");
+    assert!(sent.contains("Read it all.") && !sent.contains("Standing habits:"));
+    let line = &w.log("extract")[0];
+    assert!(line["strike"].is_null() && line.get("habits").is_none(), "{line}");
+    assert!(!w.monot("needs.json").exists() || !fs::read_to_string(w.monot("needs.json")).unwrap().contains("seen"));
+}
+
+#[test]
+fn codex_cuts_a_long_instruction_file_so_the_check_leaves_it_out() {
+    let w = World::new("habits-doc");
+    long_rules(w.monot(&format!("repos/{APP}")), 400);
+    fs::write(w.root.join("w/AGENTS.md"), "y".repeat(40_000)).unwrap();
+    fs::write(w.root.join("codex/AGENTS.md"), "z".repeat(40_000)).unwrap();
+    w.reply(&in_turn(&[codex_says(r#"{"facts": [], "needed": []}"#), codex_says(r#"{"stated": [], "copies": []}"#)]));
+    w.queue("S1", "codex", &(first_line("openai", None) + &asked("Read it.") + &answered("Done.")), 0);
+    let entry = fs::read_to_string(w.monot("extract/S1.json")).unwrap();
+    let mut entry: Value = serde_json::from_str(&entry).unwrap();
+    entry["main"] = json!(w.root.join("w"));
+    fs::write(w.monot("extract/S1.json"), entry.to_string()).unwrap();
+    w.work_codex();
+    let checked = w.call(2, "stdin");
+    assert!(checked.contains(&"z".repeat(40_000)) && !checked.contains(&"y".repeat(100)), "the user's own file has no such limit");
+}
+
+#[test]
 fn a_long_habit_list_counts_against_the_codex_cap_and_is_checked_at_the_extraction_effort() {
     let turn = |name: &str| asked(&format!("Look at the {name} file.")) + &answered(&format!("{name} {}", "x".repeat(150_000)));
     let read: String = first_line("openai", None) + &["one", "two", "three", "four", "five", "six"].map(turn).concat();

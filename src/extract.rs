@@ -878,8 +878,13 @@ fn extract(sid: &str, e: &Entry, s: &Settings, scanner: &scan::Scanner) -> Resul
         listed = all.iter().map(|c| c.address.clone()).collect();
         habits = format!("Standing habits:\n{}\n\n", redacted(scanner, sid, "habits", &habits::lines(&all)));
     }
-    let max = max.saturating_sub(habits.len());
-    let (text, marked) = cut(&turns, split, max).ok_or_else(|| Fail::Strike("context length".into()))?;
+    let mut fit = cut(&turns, split, max.saturating_sub(habits.len()));
+    // The habit lines never cost the facts.
+    if fit.is_none() && !listed.is_empty() {
+        (listed, habits) = (vec![], String::new());
+        fit = cut(&turns, split, max);
+    }
+    let (text, marked) = fit.ok_or_else(|| Fail::Strike("context length".into()))?;
     let text = redacted(scanner, sid, "extract", &text);
     let date = match last_time(to).filter(|_| e.opencode()) {
         Some(ms) => record::iso((ms / 1000) as u64)[..10].to_string(),

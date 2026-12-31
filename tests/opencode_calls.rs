@@ -610,6 +610,23 @@ fn a_typed_import_leaves_no_turn_that_a_later_run_could_read() {
 }
 
 #[test]
+fn an_opencode_that_is_told_to_read_no_claude_file_gets_none_checked() {
+    let mut w = world("need-no-claude");
+    w.set("OPENCODE_DISABLE_CLAUDE_CODE_PROMPT", "true");
+    for i in 0..40 {
+        let text = format!("Habit {i:02} {}", "is written out at length ".repeat(10));
+        w.memory(&format!("repos/{APP}"), &format!("rule-{i:02}"), "preference", &text, "A rule.");
+    }
+    fs::write(w.folder.join("CLAUDE.md"), "Not read.\n").unwrap();
+    fs::create_dir_all(w.home.join(".claude")).unwrap();
+    fs::write(w.home.join(".claude/CLAUDE.md"), "Not read either.\n").unwrap();
+    w.live(S1, 0, ASK, ANSWER);
+    let calls = work(&w, &[json!({"text": r#"{"facts": [], "needed": []}"#}), json!({"text": r#"{"stated": [], "copies": []}"#})]);
+    let check = prompt_of(&calls[1]);
+    assert!(check.ends_with("\n\n## Files\n"), "{check}");
+}
+
+#[test]
 fn an_opencode_run_counts_need_and_one_that_is_turned_off_does_not() {
     let w = world("need");
     for i in 0..40 {
