@@ -60,12 +60,15 @@ fn derived(text: &str) -> Vec<String> {
     out
 }
 
-/// The folders of the repo at `root` that a rule's text names, also one that is gone from a top folder that is still there.
+/// The folders of the repo at `root` that a rule's text names outside its commands, also one that is gone from a top
+/// folder that is still there.
 fn folders_in(text: &str, root: &Path) -> Vec<String> {
     // Read, not asked for by name, because macOS finds `api` under the name `API`.
     let files = fs::read_dir(root).into_iter().flatten().flatten();
     let top: Vec<String> = files.filter(|f| f.path().is_dir()).map(|f| f.file_name().to_string_lossy().into_owned()).collect();
-    text.split(|c: char| c.is_whitespace() || "`'\",;:()".contains(c))
+    let prose = text.split('`').enumerate().filter(|(i, part)| i % 2 == 0 || part.split_whitespace().count() == 1);
+    prose
+        .flat_map(|(_, part)| part.split(|c: char| c.is_whitespace() || "'\",;:()".contains(c)))
         .map(|w| w.trim_start_matches("./").trim_end_matches(['/', '.']))
         .filter(|w| {
             let (first, last) = (w.split('/').next().unwrap_or(""), w.rsplit('/').next().unwrap_or(""));
@@ -339,6 +342,12 @@ pub fn due(input: &Value, sid: &str) -> Option<(String, Value)> {
     let (paths, ran) = touched(input, &roots);
     let files: Vec<String> = paths.iter().filter_map(|p| inside(p, &roots)).filter(|rest| !rest.is_empty()).collect();
     let dir = searched(input).and_then(|d| inside(&d, &roots));
+    let near = |dir: &str, folders: &[String]| {
+        // A worktree inside the repo has a top folder of its own.
+        let top = Path::new(dir).ancestors().find(|a| roots[0].join(a).join(".git").exists()).unwrap_or(Path::new(""));
+        let dir = Path::new(dir).strip_prefix(top).unwrap_or(Path::new(dir));
+        folders.iter().any(|f| Path::new(f).starts_with(dir) || dir.starts_with(f))
+    };
     // A command of two words, such as `make test`, does other work in each folder, so it counts only at, in or above one of
     // `folders`, when there are any. A longer one names its own target.
     let matches = |entry: &str, folders: &[String]| match entry.split_once(':') {
@@ -348,9 +357,7 @@ pub fn due(input: &Value, sid: &str) -> Option<(String, Value)> {
             ran.iter().any(|(dir, words)| {
                 words.len() >= first.len()
                     && words.iter().zip(&first).all(|(a, b)| a == b)
-                    && inside(dir, &roots).is_some_and(|dir| {
-                        first.len() > 2 || folders.is_empty() || folders.iter().any(|f| Path::new(f).starts_with(&dir) || Path::new(&dir).starts_with(f))
-                    })
+                    && inside(dir, &roots).is_some_and(|dir| first.len() > 2 || folders.is_empty() || near(&dir, folders))
             })
         }
         _ => false,
