@@ -199,7 +199,7 @@ find ~/.monot/repos ~/.monot/global -name '*.md' 2&gt;/dev/null</code></pre></di
       <p>A release build updates itself in the background at most once every 24 hours: it checks for a newer release, verifies its SHA-256 hash, atomically swaps the binary, and updates the Claude Code plugin. Open Claude Code sessions pick up the new plugin after you restart them. Codex updates its plugin itself when it starts. OpenCode looks for a newer plugin about once a day and updates it itself.</p>
       <p>To turn automatic update checks off, add this line to <code>~/.monot/extract.toml</code>:</p>
       <div class="code" data-copy-root><div class="code-bar"><span>toml</span><button class="copy" type="button" aria-label="copy update setting"><span>Copy</span></button></div><pre><code><span class="k">update</span> = false</code></pre></div>
-      <p><code>MONOT_UPDATE=0</code> still works and does what <code>update = false</code> does.</p>
+      <p><code>MONOT_UPDATE=0</code> still works and does what <code>update = false</code> does. Neither one stops the plugin updates that Codex and OpenCode make themselves.</p>
       <p>If you enabled Claude Code's own auto-update for the <code>monot</code> marketplace, disable it there too. To update manually:</p>
       <div class="tabs" role="tablist" aria-label="Coding agent to update"><button class="tab" role="tab" id="tab-cc-update" aria-controls="panel-cc-update" aria-selected="true" type="button">Claude Code</button><button class="tab" role="tab" id="tab-codex-update" aria-controls="panel-codex-update" aria-selected="false" type="button">Codex</button><button class="tab" role="tab" id="tab-oc-update" aria-controls="panel-oc-update" aria-selected="false" type="button">OpenCode</button></div>
       <div id="panel-cc-update" role="tabpanel" aria-labelledby="tab-cc-update">
@@ -215,8 +215,9 @@ curl -fsSL https://raw.githubusercontent.com/rajnandan1/monot/main/install.sh | 
       <div id="panel-oc-update" role="tabpanel" aria-labelledby="tab-oc-update">
         <div class="code" data-copy-root><div class="code-bar"><span>sh</span><button class="copy" type="button" aria-label="copy the manual update commands for OpenCode"><span>Copy</span></button></div><pre><code><span class="c"># update the binary</span>
 curl -fsSL https://raw.githubusercontent.com/rajnandan1/monot/main/install.sh | sh
-<span class="c"># update the plugins of OpenCode; if it finds none, run it again</span>
+<span class="c"># update the plugins of OpenCode</span>
 opencode plugin update</code></pre></div>
+        <p>If the last command finds no plugins, run it again.</p>
       </div>
       <details class="more"><summary>Details</summary><p>While the Claude Code plugin is older than the binary, each session start retries the plugin update without the 24-hour wait. If versions differ and require manual action, the next session prints the exact command to run.</p></details>
 
