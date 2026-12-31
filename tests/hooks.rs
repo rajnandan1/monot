@@ -9572,6 +9572,33 @@ fn waiting_lines_become_rules_in_one_call_after_an_extraction() {
 }
 
 #[test]
+fn waiting_lines_skipped_onto_one_gotcha_become_one_rule_and_a_sessions_facts_stay() {
+    let (w, repo) = rules_world("waiting-skip");
+    w.memory(&repo, "fmt-churn", "gotcha", OLD, "Running cargo fmt rewrites unrelated files", "Running cargo fmt rewrites unrelated files.");
+    let gotcha = format!("{APP}/fmt-churn");
+    waiting_file(
+        &repo,
+        "- Never run cargo fmt on unrelated files (A, 2026-03-01)\n\
+         - Running cargo fmt rewrites files, so skip it (B, 2026-03-02)\n\
+         - Do not run cargo fmt on the whole tree (C, 2026-03-03)\n",
+    );
+    let skip = |fact| verdict(fact, "skip", &gotcha);
+    let p = Provider::start(vec![
+        answer(json!({"facts": [a_rule("cargo-fmt-first", ""), a_rule("cargo-fmt-second", "")]})),
+        answer(json!({"decisions": [skip(0), skip(1)]})),
+        answer(json!({"decisions": [skip(0), skip(1), skip(2)]})),
+    ]);
+    extraction_on(&w, &p);
+    let run = one_session(&w, "S1", "carry on");
+    let batch = &batch_lines(&w, 1)[0];
+    worker_done(&w);
+
+    assert_eq!((run["new"].as_u64(), run["skipped"].as_u64()), (Some(2), Some(0)), "a session's facts would be lost: {run}");
+    assert_eq!((batch["new"].as_u64(), batch["skipped"].as_u64()), (Some(1), Some(2)), "{batch}");
+    assert_eq!(memory_files(&repo).len(), 5, "{:?}", memory_files(&repo));
+}
+
+#[test]
 fn what_was_asked_after_a_resume_with_monot_0_is_never_extracted() {
     let (mut w, _) = rules_world("hidden");
     let p = Provider::start(vec![answer(json!({"facts": []}))]);

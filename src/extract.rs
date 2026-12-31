@@ -1374,6 +1374,8 @@ fn store(run: Run) -> Result<Value, Fail> {
         .filter(|d| decided.iter().any(|r| r.action == "replace" && r.address == d.address))
         .map(|d| d.address.as_str())
         .collect();
+    // Waiting lines state one subject in many ways. One rule past a memory is enough, and `replaced/` keeps the rest.
+    let mut ruled_past = HashSet::new();
     let written = facts.iter().zip(&found).enumerate().filter(|(i, (f, _))| f.remembered.is_none() && !gone.contains(i));
     for (i, (f, cands)) in written {
         let shown: Vec<Value> = cands
@@ -1407,7 +1409,10 @@ fn store(run: Run) -> Result<Value, Fail> {
                 "new"
             }
             // The habit list holds no built-in note and no other type. A global preference is written only past a note.
-            Some(d) if d.action == "skip" && no_rule(d) && (new_rule(f) || f.global && f.remembered.is_none() && d.address.starts_with("builtin/")) => {
+            Some(d) if d.action == "skip" && no_rule(d) && !ruled_past.contains(&d.address) && (new_rule(f) || f.global && f.remembered.is_none() && d.address.starts_with("builtin/")) => {
+                if waiting.is_some() {
+                    ruled_past.insert(&d.address);
+                }
                 line["why"] = json!("not a preference");
                 line["address"] = json!(new_fact(f, &mut line)?);
                 "new"
