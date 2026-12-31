@@ -9480,7 +9480,8 @@ fn the_habit_list_puts_typed_rules_first_and_leaves_rules_from_a_brief_out_first
     }
     let left = 100 - of("brief");
     let last = list.lines().last().unwrap();
-    assert!(last.starts_with(&format!("{left} more habits did not fit. Cut first are this repo's lines that are not from the user's own words")), "{last}");
+    let cut = "Cut first are the ones that earlier sessions of this repo needed least often; among equals, this repo's lines that are not from the user's own words";
+    assert!(last.starts_with(&format!("{left} more habits did not fit. {cut}")), "{last}");
     let logged = &log_of(&w, "habits")[0];
     assert_eq!(logged["rules"], json!({"you": 10, "unknown": 10, "brief": of("brief")}), "{logged}");
     assert_eq!(logged["rules_left_out"], json!({"you": 0, "unknown": 0, "brief": left}), "{logged}");
@@ -11587,4 +11588,433 @@ fn a_wake_up_turn_hands_over_no_words() {
     let run = extracted_to_end(&w, "S1");
     assert_eq!(run["dropped"], json!({"not adopted": 1}), "{run}");
     assert!(read(&repo, "blue").is_empty(), "{}", read(&repo, "blue"));
+}
+
+/// `n` preferences of about 300 characters a line, `{stem}-00` the newest, so that more than 30 of them pass the hook cap.
+fn long_habits(w: &World, dir: &Path, stem: &str, n: usize) {
+    for i in 0..n {
+        let name = format!("{stem}-{i:02}");
+        let source = format!("source: E0 2026-01-01T00:{:02}:00.000Z\n", 59 - i);
+        let text = format!("Habit {name} {}", "is written out at length ".repeat(10));
+        w.memory(dir, &name, "preference", &source, &text, &text);
+    }
+}
+
+fn numbered(stem: &str, range: std::ops::Range<usize>) -> Vec<String> {
+    range.map(|i| format!("{stem}-{i:02}")).collect()
+}
+
+/// The names of the listed habits, in the list's order.
+fn names(list: &str) -> Vec<String> {
+    let lines = list.lines().filter_map(|l| l.strip_prefix("- "));
+    lines.map(|l| l.split(": ").next().unwrap().rsplit('/').next().unwrap().to_string()).collect()
+}
+
+fn habit_names(w: &World) -> Vec<String> {
+    names(&habit_list(w, "S", "startup").unwrap())
+}
+
+/// One pass of the worker over one ended session with a typed prompt, whose main checkout is the world's folder.
+fn one_pass(w: &World, sid: &str, prompt: &str) -> Value {
+    queue(w, sid, &[user(prompt), said("Done.", None)], json!({"ended": true, "main": w.folder}));
+    w.run(&["extract", "--job"], "");
+    runs(w, sid, 1).pop().unwrap()
+}
+
+fn needs_of(w: &World) -> Value {
+    serde_json::from_str(&fs::read_to_string(w.home.join(".monot/needs.json")).unwrap_or_default()).unwrap_or_default()
+}
+
+/// A habit's `[seen, needed]` in this repo, or nulls.
+fn counted(w: &World, address: &str) -> Value {
+    let count = &needs_of(w)[APP]["habits"][address];
+    json!([count["seen"], count["needed"]])
+}
+
+fn needed(ids: &[&str]) -> (u16, Value) {
+    answer(json!({"facts": [], "needed": ids}))
+}
+
+fn checked(stated: Value, copies: Value) -> (u16, Value) {
+    answer(json!({"stated": stated, "copies": copies}))
+}
+
+fn nothing_checked() -> (u16, Value) {
+    checked(json!([]), json!([]))
+}
+
+/// A world on a branch with 40 long rules of its repo, `rule-00` the newest, so their list is cut.
+fn long_world(name: &str) -> (World, PathBuf) {
+    let (w, repo) = rules_world(name);
+    long_habits(&w, &repo, "rule", 40);
+    (w, repo)
+}
+
+#[test]
+fn habits_that_fit_leave_the_list_the_request_and_the_calls_as_before() {
+    let (w, repo) = rules_world("need-fits");
+    let home = w.home.join(".monot");
+    w.memory(&home.join("global"), "small-commits", "preference", OLD, "Keep commits small", "Keep commits small.");
+    w.memory(&repo, "export-dates", "preference", OLD, "Name export files by date", "Name export files by date.");
+    put(&w.folder.join("CLAUDE.md"), "Name export files by date.\n");
+    let counts = json!({APP: {"runs": 3, "habits": {format!("{APP}/export-dates"): {"seen": 3, "needed": 3}, "global/small-commits": {"seen": 3, "needed": 0}}}});
+    put(&home.join("needs.json"), &counts.to_string());
+    let p = Provider::start(vec![answer(json!({"facts": []}))]);
+    extraction_on(&w, &p);
+
+    let line = one_pass(&w, "S1", "hi");
+    assert_eq!(p.requests().len(), 1, "no check call");
+    let (system, input) = (system_of(&p, 0), input_of(&p, 0));
+    assert!(!system.contains("standing habits") && system.contains(r#""required": ["facts"], "properties": {"facts""#), "{system}");
+    let date = input.lines().nth(1).unwrap();
+    assert_eq!(input, format!("Repository: {APP}\n{date}\n\nTranscript:\n[turn 0]\n[user] hi\n[assistant] Done."));
+    assert!(line.get("habits").is_none() && line.get("needed").is_none(), "{line}");
+    assert_eq!(needs_of(&w), counts, "nothing is counted");
+
+    assert_eq!(
+        habit_list(&w, "S", "startup").unwrap(),
+        format!(
+            "Monot: the user's standing habits. global/ ones apply in every repo; {APP}/ ones apply in this repo. Follow a habit \
+             when the task touches it. For a line that says to read the rule, call mcp__plugin_monot_monot__recall with `query` set to its address \
+             first. When two lines of this repo disagree, follow the earlier one. When a line of this repo and a global line disagree, follow the \
+             line of this repo.\n- global/small-commits: Keep commits small\n- {APP}/export-dates: Name export files by date"
+        )
+    );
+    let logged = log_of(&w, "habits").pop().unwrap();
+    assert!(logged.get("copies").is_none() && logged.get("runs").is_none(), "{logged}");
+}
+
+#[test]
+fn a_long_list_without_counts_keeps_todays_lines() {
+    let (w, _) = long_world("need-no-counts");
+    long_habits(&w, &w.home.join(".monot/global"), "tone", 3);
+    let list = habit_list(&w, "S", "startup").unwrap();
+    let shown = names(&list);
+    let all = [numbered("tone", 0..3), numbered("rule", 0..40)].concat();
+    assert!(shown.len() > 20 && shown.len() < 40 && shown == all[..shown.len()], "{shown:?}");
+    assert!(list.chars().count() <= 9_900, "{}", list.chars().count());
+    let left = 43 - shown.len();
+    assert!(
+        list.contains(&format!(
+            "\n{left} more habits did not fit. Cut first are the ones that earlier sessions of this repo needed least often; \
+             among equals, this repo's lines that are not from the user's own words, then ones of unknown origin, then the \
+             user's own, then global ones, oldest change first. Monot shows a left-out rule of this repo that names files or \
+             commands when the work touches them."
+        )),
+        "{list}"
+    );
+    let logged = log_of(&w, "habits").pop().unwrap();
+    assert_eq!((&logged["left_out"], &logged["copies"], &logged["stated"], &logged["runs"]), (&json!(left), &json!(0), &json!(0), &json!(0)), "{logged}");
+}
+
+#[test]
+fn a_rule_needed_in_every_run_beats_a_global_habit_that_no_run_needed() {
+    let (w, repo) = rules_world("need-order");
+    let global = w.home.join(".monot/global");
+    long_habits(&w, &global, "tone", 40);
+    w.memory(&repo, "walrus-rule", "preference", OLD, "Flush the walrus dump", "Flush the walrus dump.");
+    assert!(!habit_names(&w).contains(&"walrus-rule".to_string()), "today every global line goes first");
+    let p = Provider::start(vec![needed(&["h41"]), nothing_checked(), needed(&["h41"]), needed(&["h41"])]);
+    extraction_on(&w, &p);
+    for sid in ["S1", "S2", "S3"] {
+        let line = one_pass(&w, sid, "flush it");
+        assert_eq!((&line["habits"], &line["needed"]), (&json!(41), &json!([format!("{APP}/walrus-rule")])), "{line}");
+    }
+
+    let (system, input) = (system_of(&p, 0), input_of(&p, 0));
+    assert!(
+        system.contains(
+            "and an empty facts list can stand next to needed habits.\n\nAnswer with one JSON object and nothing else, matching this JSON schema:\n"
+        ) && system.contains("\n\nThe input also lists the standing habits of the person, each with an id. In \"needed\", give the ids")
+            && system.contains(r#""required": ["facts", "needed"]"#)
+            && system.contains(r#""needed": {"type": "array", "items": {"type": "string"}}"#),
+        "{system}"
+    );
+    assert!(input.contains("\n\nStanding habits:\n- h1: tone-00: Habit tone-00 is written out"), "{input}");
+    assert!(input.contains("\n- h41: walrus-rule: Flush the walrus dump\n\nTranscript:\n[turn 0]\n[user] flush it"), "{input}");
+    assert_eq!(counted(&w, &format!("{APP}/walrus-rule")), json!([3, 3]));
+    assert_eq!(counted(&w, "global/tone-00"), json!([3, 0]));
+
+    w.memory(&global, "new-tone", "preference", "source: E0 2026-02-01T00:00:00.000Z\n", "Say it once", "Say it once.");
+    let shown = habit_names(&w);
+    let tones = shown.len() - 2;
+    let expected = [vec!["new-tone".to_string()], numbered("tone", 0..tones), vec!["walrus-rule".to_string()]].concat();
+    assert_eq!(shown, expected, "a new habit and a needed one are listed, the rest keep today's order");
+    assert!(tones < 40);
+    assert_eq!(log_of(&w, "habits").pop().unwrap()["runs"], 3);
+}
+
+#[test]
+fn a_global_habit_in_a_repo_without_counts_follows_other_repos() {
+    let (w, _) = rules_world("need-other-repos");
+    let home = w.home.join(".monot");
+    long_habits(&w, &home.join("global"), "tone", 40);
+    assert!(!habit_names(&w).contains(&"tone-39".to_string()));
+    let counts: serde_json::Map<String, Value> = (0..40)
+        .map(|i| (format!("global/tone-{i:02}"), json!({"seen": 9, "needed": if i == 39 { 9 } else { 0 }})))
+        .collect();
+    put(&home.join("needs.json"), &json!({"github.com/someone/other": {"runs": 9, "habits": counts}}).to_string());
+    let shown = habit_names(&w);
+    assert_eq!(shown, [numbered("tone", 0..shown.len() - 1), numbered("tone", 39..40)].concat());
+}
+
+#[test]
+fn a_run_counts_need_once() {
+    let (w, repo) = long_world("need-once");
+    let fact = || answer(json!({"facts": [a_rule("use-pnpm", "use pnpm")], "needed": ["h1"]}));
+    let p = Provider::start(vec![
+        (400, json!({"error": {"code": 400, "message": "too long", "metadata": {"error_type": "context_length_exceeded"}}})),
+        fact(),
+        (400, json!({"error": {"code": 400, "message": "too long", "metadata": {"error_type": "context_length_exceeded"}}})),
+        fact(),
+        answer(json!({"decisions": []})),
+        nothing_checked(),
+        needed(&[]),
+    ]);
+    extraction_on(&w, &p);
+    let rule = format!("{APP}/rule-00");
+    let path = queue(&w, "S1", &[user("use pnpm"), said("Done.", None)], json!({"ended": true, "main": w.folder}));
+    let pass = || w.run(&["extract", "--job"], "");
+
+    pass();
+    assert_eq!(runs(&w, "S1", 1)[0]["strikes"], 1, "the facts call failed");
+    pass();
+    assert_eq!(runs(&w, "S1", 2)[1]["strikes"], 2, "the dedupe call failed");
+    assert_eq!(counted(&w, &rule), json!([null, null]), "a failed run counts nothing");
+    pass();
+    runs(&w, "S1", 3);
+    assert!(repo.join("use-pnpm.md").exists());
+    assert_eq!(counted(&w, &rule), json!([1, 1]), "the retry counts once");
+    assert_eq!(counted(&w, &format!("{APP}/use-pnpm")), json!([null, null]), "a rule that was not listed");
+
+    let more = |prompt: &str| {
+        let text = fs::read_to_string(&path).unwrap() + &format!("{}\n{}\n", user(prompt), said("Done.", None));
+        fs::write(&path, text).unwrap();
+    };
+    more("and the docs");
+    pass();
+    runs(&w, "S1", 4);
+    assert_eq!(counted(&w, &rule), json!([2, 1]), "a second run with new turns is a run");
+
+    put(&w.home.join(".monot/extract.toml"), "provider = \"claude-code\"\nmodel = \"test/model\"\nextract = false\n");
+    more("one more");
+    pass();
+    extraction_on(&w, &p);
+    queue(&w, "S2", &[user("<task-notification>done</task-notification>"), said("Seen.", None)], json!({"ended": true}));
+    fs::remove_file(w.home.join(".monot/extract/S1.json")).unwrap();
+    pass();
+    assert_eq!(runs(&w, "S2", 1)[0]["held"], true);
+    assert_eq!(counted(&w, &rule), json!([2, 1]), "no run while turned off, and none for wake-up turns");
+    assert_eq!(needs_of(&w)[APP]["runs"], 2);
+    assert_eq!(p.requests().len(), 7);
+}
+
+#[test]
+fn a_reply_without_a_usable_needed_list_keeps_the_facts_and_counts_nothing() {
+    let (w, repo) = long_world("need-shape");
+    let fact = json!({"type": "gotcha", "name": "walrus-dump", "description": "Walrus dumps stay blank without a flush", "body": "Flush."});
+    let p = Provider::start(vec![
+        answer(json!({"facts": [fact]})),
+        nothing_checked(),
+        answer(json!({"facts": [], "needed": "h1"})),
+        answer(json!({"facts": [], "needed": [1]})),
+        needed(&["h99", "walrus", "h2"]),
+    ]);
+    extraction_on(&w, &p);
+    for sid in ["S1", "S2", "S3"] {
+        let line = one_pass(&w, sid, "flush it");
+        assert!(line.get("needed").is_some_and(Value::is_null), "{line}");
+    }
+    assert!(repo.join("walrus-dump.md").exists(), "the facts stay");
+    assert_eq!(needs_of(&w)[APP]["habits"], json!({}), "nothing is counted");
+    let line = one_pass(&w, "S4", "flush it");
+    assert_eq!(line["needed"], json!([format!("{APP}/rule-01")]), "{line}");
+    assert_eq!(counted(&w, &format!("{APP}/rule-00")), json!([1, 0]));
+    assert_eq!(counted(&w, &format!("{APP}/rule-01")), json!([1, 1]));
+    assert_eq!(p.requests().len(), 5, "no reply was asked for again");
+}
+
+#[test]
+fn a_habit_that_a_loaded_file_states_is_skipped_until_the_file_or_the_habit_changes() {
+    let (w, repo) = long_world("need-stated");
+    let claude_md = w.folder.join("CLAUDE.md");
+    let stated = "Always follow rule 00.\n";
+    put(&claude_md, stated);
+    put(&w.folder.join("AGENTS.md"), "Read by Claude Code only when CLAUDE.md includes it.\n");
+    put(&w.home.join(".claude/CLAUDE.md"), "Answer first.\n");
+    let p = Provider::start(vec![needed(&[]), checked(json!([{"id": "h1", "file": "CLAUDE.md"}]), json!([]))]);
+    extraction_on(&w, &p);
+    assert!(habit_names(&w).contains(&"rule-00".to_string()));
+    one_pass(&w, "S1", "hi");
+
+    let check = input_of(&p, 1);
+    assert!(system_of(&p, 1).starts_with("You get the standing habits of a developer, each with an id, and the text of the files"));
+    assert!(system_of(&p, 1).contains("matching this JSON schema:\n{"), "{}", system_of(&p, 1));
+    assert!(check.starts_with("## Habits\n- h1: rule-00: Habit rule-00 is written out"), "{check}");
+    assert!(check.ends_with("\n\n## Files\n=== ~/.claude/CLAUDE.md\nAnswer first.\n\n=== CLAUDE.md\nAlways follow rule 00.\n"), "{check}");
+    assert_eq!(p.requests()[1].1["effort"], "xhigh");
+
+    let listed = |w: &World| habit_names(w).contains(&"rule-00".to_string());
+    let shown = habit_names(&w);
+    assert_eq!(shown[0], "rule-01", "{shown:?}");
+    let logged = log_of(&w, "habits").pop().unwrap();
+    assert_eq!((&logged["stated"], logged["left_out"].as_u64()), (&json!(1), Some(39 - shown.len() as u64)), "{logged}");
+
+    put(&claude_md, "Something else.\n");
+    assert!(listed(&w), "the file changed");
+    put(&claude_md, stated);
+    assert!(!listed(&w));
+    let memory = repo.join("rule-00.md");
+    let kept = fs::read_to_string(&memory).unwrap();
+    fs::write(&memory, kept.replace("description: Habit rule-00", "description: Habit rule-00 now")).unwrap();
+    assert!(listed(&w), "the habit changed");
+    fs::write(&memory, &kept).unwrap();
+
+    let other = w.repo("wt", Some("git@github.com:someone/app.git"));
+    fs::create_dir_all(other.folder.join("src")).unwrap();
+    assert!(listed(&other), "a worktree without the file");
+    put(&other.folder.join("CLAUDE.md"), "Another branch.\n");
+    assert!(listed(&other), "a worktree whose file differs");
+    put(&other.folder.join("CLAUDE.md"), stated);
+    assert!(!listed(&other));
+
+    // The same check as Codex's: it does not read CLAUDE.md, unless its settings name it.
+    let mut needs = needs_of(&w);
+    needs[APP]["checks"]["codex"] = needs[APP]["checks"]["claude-code"].clone();
+    put(&w.home.join(".monot/needs.json"), &needs.to_string());
+    let rollout = w.root.join("rollout.jsonl");
+    put(&rollout, &format!("{}\n", json!({"type": "session_meta", "payload": {"id": "C", "source": "cli", "cli_version": "0.180.0"}})));
+    let codex = || {
+        let out = w.hook(&["habits", "--codex"], "C", json!({"source": "startup", "transcript_path": rollout}));
+        let out: Value = serde_json::from_str(&out).unwrap();
+        names(out["hookSpecificOutput"]["additionalContext"].as_str().unwrap())
+    };
+    assert!(codex().contains(&"rule-00".to_string()), "stated only in CLAUDE.md");
+    put(&w.home.join(".codex/config.toml"), "project_doc_fallback_filenames = [\"CLAUDE.md\"]\n");
+    fs::remove_file(w.folder.join("AGENTS.md")).unwrap();
+    assert!(!codex().contains(&"rule-00".to_string()), "Codex reads CLAUDE.md now");
+}
+
+#[test]
+fn of_two_copies_one_is_listed_and_the_tool_hook_does_not_show_the_other() {
+    let (w, repo) = long_world("need-copies");
+    for name in ["rule-00", "rule-01"] {
+        let text = fs::read_to_string(repo.join(format!("{name}.md"))).unwrap();
+        fs::write(repo.join(format!("{name}.md")), format!("{text}Run `make export all`.\n")).unwrap();
+    }
+    let p = Provider::start(vec![needed(&[]), checked(json!([]), json!([{"ids": ["h1", "h2"]}]))]);
+    extraction_on(&w, &p);
+    one_pass(&w, "S1", "hi");
+
+    let shown = habit_names(&w);
+    assert!(shown[..2] == ["rule-00", "rule-02"], "{shown:?}");
+    assert_eq!(log_of(&w, "habits").pop().unwrap()["copies"], 1);
+    let call = |agent: Value| {
+        w.hook(&["deliver"], "S", json!({"agent_id": agent, "tool_name": "Bash", "tool_input": {"command": "make export all"}}))
+    };
+    assert_eq!(call(Value::Null), "", "the listed line states it");
+    let subagent = call(json!("a1"));
+    assert!(subagent.contains(&format!("({APP}/rule-00)")) && subagent.contains(&format!("({APP}/rule-01)")), "{subagent}");
+
+    let file = repo.join("rule-01.md");
+    let kept = fs::read_to_string(&file).unwrap();
+    fs::write(&file, kept.replace("description: Habit rule-01", "description: Habit rule-01 now")).unwrap();
+    assert!(habit_names(&w)[..2] == ["rule-00", "rule-01"], "a changed copy is listed again");
+}
+
+#[test]
+fn the_check_call_runs_only_for_new_input_and_a_failed_one_keeps_the_facts_and_the_old_result() {
+    let (w, repo) = long_world("need-check");
+    put(&w.folder.join("CLAUDE.md"), "Follow rule 00.\n");
+    let fact = json!({"type": "gotcha", "name": "walrus-dump", "description": "Walrus dumps stay blank without a flush", "body": "Flush."});
+    let p = Provider::start(vec![
+        needed(&[]),
+        checked(json!([{"id": "h1", "file": "CLAUDE.md"}]), json!([])),
+        needed(&[]),
+        answer(json!({"facts": [fact], "needed": []})),
+        answer(json!({"stated": "none"})),
+        answer(json!({"stated": "none"})),
+        needed(&[]),
+        nothing_checked(),
+    ]);
+    extraction_on(&w, &p);
+    one_pass(&w, "S1", "hi");
+    one_pass(&w, "S2", "hi");
+    assert_eq!(p.requests().len(), 3, "the same input, no second check");
+    let old = needs_of(&w)[APP]["checks"].clone();
+    assert_eq!(old["claude-code"]["stated"][0]["file"], "CLAUDE.md", "{old}");
+
+    put(&w.folder.join("CLAUDE.md"), "Follow rule 00. And more.\n");
+    let line = one_pass(&w, "S3", "hi");
+    assert_eq!(line["new"], 1, "{line}");
+    assert!(repo.join("walrus-dump.md").exists());
+    assert_eq!(needs_of(&w)[APP]["checks"], old, "a failed check keeps the old result");
+    assert_eq!(needs_of(&w)[APP]["runs"], 3);
+    one_pass(&w, "S4", "hi");
+    assert_eq!(p.requests().len(), 8, "the next run tries again");
+    assert_eq!(needs_of(&w)[APP]["checks"]["claude-code"]["stated"], json!([]));
+
+    let lines = log_of(&w, "habit_check");
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    let first = &lines[0];
+    assert_eq!(
+        (&first["repo"], &first["habits"], &first["files"], &first["stated"], &first["copies"], &first["tokens_in"], &first["tokens_out"]),
+        (&json!(APP), &json!(40), &json!(1), &json!(1), &json!(0), &json!(1000), &json!(200)),
+        "{first}"
+    );
+    assert!(first["ms"].is_u64() && first["error"].is_null(), "{first}");
+    assert_eq!((&lines[1]["error"], &lines[1]["tokens_in"]), (&json!("invalid json"), &json!(2000)), "{}", lines[1]);
+
+    w.run(&["stats", "--job"], "");
+    let rows = fs::read_to_string(w.home.join(".monot/stats/daily.jsonl")).unwrap();
+    let row: Value = serde_json::from_str(rows.lines().last().unwrap()).unwrap();
+    let tokens = &row["model_tokens"]["extraction"];
+    assert_eq!((&tokens["runs"], &tokens["input"]), (&json!(7), &json!(8000)), "{row}");
+}
+
+#[test]
+fn a_check_is_not_sent_once_extraction_is_turned_off() {
+    let (w, _) = long_world("need-off");
+    let settings = w.home.join(".monot/extract.toml");
+    let off = settings.clone();
+    let p = Provider::start_with(vec![needed(&["h1"])], move |_| {
+        put(&off, "provider = \"claude-code\"\nmodel = \"test/model\"\nextract = false\n");
+    });
+    extraction_on(&w, &p);
+    one_pass(&w, "S1", "hi");
+    assert_eq!(p.requests().len(), 1);
+    assert_eq!(counted(&w, &format!("{APP}/rule-00")), json!([1, 1]), "the run that stored its facts counts");
+}
+
+#[test]
+fn a_broken_needs_file_counts_as_empty() {
+    let (w, _) = long_world("need-broken");
+    let without = habit_list(&w, "S", "startup").unwrap();
+    put(&w.home.join(".monot/needs.json"), "{not json");
+    assert_eq!(habit_list(&w, "S", "startup").unwrap(), without);
+    assert!(log_of(&w, "error").iter().any(|e| e["cmd"] == "needs"), "the broken file is logged");
+    let p = Provider::start(vec![needed(&["h1"]), nothing_checked()]);
+    extraction_on(&w, &p);
+    one_pass(&w, "S1", "hi");
+    assert_eq!(counted(&w, &format!("{APP}/rule-00")), json!([1, 1]));
+}
+
+#[test]
+fn habit_lines_and_loaded_files_go_through_the_secret_scan() {
+    let (w, repo) = long_world("need-secrets");
+    let token = format!("ghp_{}", "Zq8Xw3Kp9Lm2Nv7Bc4Rt6Yh1Jd5Fg0Sa3Ew8");
+    w.memory(&repo, "ci-token", "preference", OLD, &format!("Push with {token}"), "Push.");
+    put(&w.folder.join("CLAUDE.md"), &format!("CI pushes with {token}.\n"));
+    let p = Provider::start(vec![needed(&[]), nothing_checked()]);
+    extraction_on(&w, &p);
+    one_pass(&w, "S1", "hi");
+    assert_eq!(p.requests().len(), 2);
+    for i in 0..2 {
+        let input = input_of(&p, i);
+        assert!(input.contains("[REDACTED:github-pat]") && !input.contains(&token), "{input}");
+    }
+    assert!(input_of(&p, 1).contains("=== CLAUDE.md\nCI pushes with [REDACTED:github-pat]."), "{}", input_of(&p, 1));
+    let sections: Vec<Value> = log_of(&w, "redacted").into_iter().map(|e| e["section"].clone()).collect();
+    assert_eq!(sections, [json!("habits"), json!("habit_check")]);
+    assert!(!fs::read_to_string(w.home.join(".monot/log/monot.jsonl")).unwrap().contains(&token));
 }

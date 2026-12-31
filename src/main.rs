@@ -6,6 +6,7 @@ mod extract;
 mod git;
 mod github;
 mod grep;
+mod habits;
 mod history;
 mod index;
 mod mcp;
@@ -578,12 +579,6 @@ fn codex_unread() -> Option<String> {
     ))
 }
 
-/// Stays under Claude Code's 10,000-character hook cap.
-const HABIT_LIST_MAX_CHARS: usize = 9_900;
-
-/// Ends the line of a repo rule that the person's typed words do not hold.
-const PASTED_MARK: &str = " (from pasted text)";
-
 /// SessionStart: the habit list on startup, clear and compact: global preferences first, newest change first, then the
 /// repo's in the order of `index::repo_rules`, cut to fit the hook cap. On resume and fork the context still holds it.
 fn habits() -> Result<()> {
@@ -597,82 +592,31 @@ fn habits() -> Result<()> {
     }
     let repo = git::Repo::find(input["cwd"].as_str().unwrap_or(""));
     let (ix, scopes) = index::open_for(&home(), &user_home(), repo.as_ref())?;
-    let own = repo.as_ref().map(|r| format!("{}/", r.identity));
-    let now = now_ms() as i64;
-    let (mut list, rest): (Vec<_>, Vec<_>) = ix.all(&scopes)?.into_iter().partition(|c| c.address.starts_with("global/"));
-    list.retain(|c| c.kind == "preference" && index::flag_note(c, now).is_none());
-    list.sort_by_key(|c| (std::cmp::Reverse(index::changed_at(c).to_string()), c.address.clone()));
-    let global = list.len();
-    let rules = own.as_ref().map(|own| index::repo_rules(&home(), rest, own, now)).unwrap_or_default();
-    let ranks: Vec<index::Rank> = rules.iter().map(|(m, _)| m.by).collect();
+    let list = habits::Habits::load(&ix, &scopes, repo.as_ref().map(|r| r.identity.as_str()))?;
     let folder = repo.as_ref().map(|r| r.folder.as_path());
-    let list: Vec<&index::Candidate> = list.iter().chain(rules.iter().map(|(_, c)| c)).collect();
-    if list.is_empty() {
-        return rules::arm(&sid, folder, &rules, 0);
-    }
-    let (here, order) = own.map_or((String::new(), ""), |o| {
-        (format!("; {o} ones apply in this repo"), " When two lines of this repo disagree, follow the earlier one.")
-    });
-    // The repo's rules follow the global lines, and are sorted so that the pasted ones come last.
-    let first_pasted = global + ranks.iter().position(|r| *r == index::Rank::Brief).unwrap_or(ranks.len());
-    let lines: Vec<String> = list
-        .iter()
-        .enumerate()
-        .map(|(i, c)| format!("- {}: {}{}", c.address, c.description, if i < first_pasted { "" } else { PASTED_MARK }))
-        .collect();
-    let cut = if ranks.is_empty() {
-        ", the ones changed longest ago."
-    } else {
-        ". Cut first are this repo's lines that are not from the user's own words, then ones of unknown origin, then the \
-         user's own, then global ones; in each group the ones changed longest ago go first. Monot shows a left-out rule of this \
-         repo that names files or commands when the work touches them."
-    };
-    let text_of = |shown: usize| {
-        let both = global > 0 && shown > global;
-        // Else the sentence that puts repo lines first would also put a pasted one over a global line.
-        let also = if both { ", also to a global line" } else { "" };
-        let gives_way = if shown > first_pasted { format!(" A line marked{PASTED_MARK} gives way to every other line{also}.") } else { String::new() };
-        let local = if both { " When a line of this repo and a global line disagree, follow the line of this repo." } else { "" };
-        let head = format!(
-            "{}\n{}",
-            said(&format!(
-                "Monot: the user's standing habits. global/ ones apply in every repo{here}. Follow a habit when the task touches it. \
-                 For a line that says to read the rule, call mcp__plugin_monot_monot__recall with `query` set to its address first.{order}{local}{gives_way}"
-            )),
-            lines[..shown].join("\n")
-        );
-        match lines.len() - shown {
-            0 => head,
-            left => format!(
-                "{head}\n{}",
-                said(&format!(
-                    "{left} more habits did not fit{cut} To look for one, call mcp__plugin_monot_monot__recall with words of the task as `query`."
-                ))
-            ),
-        }
-    };
-    let mut shown = lines.len();
-    if text_of(shown).chars().count() > HABIT_LIST_MAX_CHARS {
-        shown = 0;
-        while shown < lines.len() && text_of(shown + 1).chars().count() <= HABIT_LIST_MAX_CHARS {
-            shown += 1;
-        }
-    }
-    let (seen, left_out) = ranks.split_at(shown.saturating_sub(global));
     // The context holds the list of an earlier day, so none of today's rules counts as listed in it.
-    if !starts {
-        return rules::arm(&sid, folder, &rules, 0);
+    if !starts || list.global.is_empty() && list.rules.is_empty() {
+        return rules::arm(&sid, folder, &list.rules, &[]);
     }
-    let text = text_of(shown);
-    let count = |ranks: &[index::Rank]| {
-        let of = |rank| ranks.iter().filter(|r| **r == rank).count();
+    let chosen = list.choose(&user_home(), folder);
+    let global = list.global.len();
+    let ranks = |listed: &[bool], want: bool| {
+        let of = |rank| list.rules.iter().zip(listed).filter(|((m, _), l)| m.by == rank && **l == want).count();
         json!({"you": of(index::Rank::You), "unknown": of(index::Rank::Unknown), "brief": of(index::Rank::Brief)})
     };
-    log(json!({"event": "habits", "session": sid, "lines": shown, "global": shown.min(global), "repo": seen.len(),
-               "rules": count(seen), "rules_left_out": count(left_out),
-               "chars": text.chars().count(), "left_out": lines.len() - shown}));
-    emit(&json!({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}}));
-    rules::arm(&sid, folder, &rules, seen.len())
+    let count = |shown: &[bool]| shown.iter().filter(|s| **s).count();
+    let mut line = json!({"event": "habits", "session": sid, "lines": count(&chosen.shown),
+                          "global": count(&chosen.shown[..global]), "repo": count(&chosen.shown[global..]),
+                          "rules": ranks(&chosen.shown[global..], true), "rules_left_out": ranks(&chosen.listed[global..], false),
+                          "chars": chosen.text.chars().count(), "left_out": chosen.left});
+    if let Some((copies, stated, runs)) = chosen.skipped {
+        line["copies"] = json!(copies);
+        line["stated"] = json!(stated);
+        line["runs"] = json!(runs);
+    }
+    log(line);
+    emit(&json!({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": chosen.text}}));
+    rules::arm(&sid, folder, &list.rules, &chosen.listed[global..])
 }
 
 /// What is due, the history line and the hot cache, in one JSON object. Only Claude Code tells Monot its plugin's version.

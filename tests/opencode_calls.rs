@@ -608,3 +608,35 @@ fn a_typed_import_leaves_no_turn_that_a_later_run_could_read() {
     assert_eq!(w.record("feat--x"), "");
     assert_eq!(work(&w, &[]).len(), 0);
 }
+
+#[test]
+fn an_opencode_run_counts_need_and_one_that_is_turned_off_does_not() {
+    let w = world("need");
+    for i in 0..40 {
+        let text = format!("Habit {i:02} {}", "is written out at length ".repeat(10));
+        w.memory(&format!("repos/{APP}"), &format!("rule-{i:02}"), "preference", &text, "A rule.");
+    }
+    fs::write(w.folder.join("AGENTS.md"), "Always follow rule 00.\n").unwrap();
+    fs::write(w.folder.join("CLAUDE.md"), "OpenCode reads AGENTS.md first.\n").unwrap();
+    for (path, text) in [(".config/opencode/AGENTS.md", "Answer first.\n"), (".claude/CLAUDE.md", "Not read beside it.\n")] {
+        let path = w.home.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+    let marked = || json!({"text": r#"{"facts": [], "needed": ["h1"]}"#});
+    w.live(S1, 0, ASK, ANSWER);
+    let calls = work(&w, &[marked(), json!({"text": r#"{"stated": [], "copies": []}"#})]);
+    let check = prompt_of(&calls[1]);
+    let files = "\n\n## Files\n=== ~/.config/opencode/AGENTS.md\nAnswer first.\n\n=== AGENTS.md\nAlways follow rule 00.\n";
+    assert!(check.ends_with(files), "{check}");
+    let counted = w.read("needs.json");
+    assert!(counted.contains(r#""seen":1"#), "{counted}");
+
+    w.live(S1, 1, "and again", ANSWER);
+    w.plugin(&["extract", "--job", "--opencode"], &Value::Null, |_| {
+        w.hook("off", S1, json!({}));
+        marked()
+    });
+    assert_eq!(w.log_of("extract").last().unwrap()["skip"], "off");
+    assert_eq!(w.read("needs.json"), counted, "a run that was turned off counts nothing");
+}

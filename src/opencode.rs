@@ -109,12 +109,22 @@ pub fn note_database() -> crate::Result<()> {
     Ok(())
 }
 
+fn xdg_config(user_home: &Path) -> PathBuf {
+    std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map_or_else(|| user_home.join(".config"), PathBuf::from)
+}
+
+/// The folder of OpenCode's global settings and `AGENTS.md`.
+pub fn config_dir(user_home: &Path) -> PathBuf {
+    let set = std::env::var_os("OPENCODE_CONFIG_DIR").filter(|v| !v.is_empty());
+    set.map_or_else(|| xdg_config(user_home).join("opencode"), PathBuf::from)
+}
+
 /// Monot is installed in OpenCode: the global settings name its repo. A project's own settings are not read.
 pub fn installed(user_home: &Path) -> bool {
     // A string stays, because it can hold `//`. A comment goes, and then the comma before a closing bracket.
     static COMMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?s)("(?:[^"\\]|\\.)*")|//[^\n]*|/\*.*?\*/"#).expect("a fixed pattern"));
     static COMMA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?s)("(?:[^"\\]|\\.)*")|,(\s*[\]}])"#).expect("a fixed pattern"));
-    let config = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map_or_else(|| user_home.join(".config"), PathBuf::from);
+    let config = xdg_config(user_home);
     let mut on = false;
     for name in ["opencode.json", "opencode.jsonc"] {
         let text = fs::read_to_string(config.join("opencode").join(name)).unwrap_or_default();

@@ -614,6 +614,11 @@ pub(crate) fn count(lines: &[&Value]) -> Row {
                 r.model_tokens.extraction.add(e);
                 extraction_ms.extend(e["ms"].as_i64());
             }
+            // Cost and tokens only: its time is no extraction run's time.
+            "habit_check" => {
+                r.extraction_cost += e["cost"].as_f64().unwrap_or(0.0);
+                r.model_tokens.extraction.add(e);
+            }
             "redacted" => r.redactions += 1,
             "mcp" => bump(&mut r.own_tool_calls, &e["tool"]),
             "update" => {

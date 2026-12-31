@@ -289,8 +289,8 @@ pub fn armed(sid: &str) -> bool {
 }
 
 /// A new context: what was shown is forgotten, and the repo's rules that have entries go into the session's rule file.
-/// The first `listed` of `rules` are on the start list.
-pub fn arm(sid: &str, root: Option<&Path>, rules: &[(Memory, Candidate)], listed: usize) -> crate::Result<()> {
+/// `listed` says for each of `rules` whether the start list holds it, or a line that says the same.
+pub fn arm(sid: &str, root: Option<&Path>, rules: &[(Memory, Candidate)], listed: &[bool]) -> crate::Result<()> {
     let own = format!("{sid}.");
     for file in fs::read_dir(folder()).into_iter().flatten().flatten() {
         let name = file.file_name();
@@ -310,7 +310,7 @@ pub fn arm(sid: &str, root: Option<&Path>, rules: &[(Memory, Candidate)], listed
                 Rank::Unknown => "",
             };
             (!when.is_empty())
-                .then(|| json!({"address": c.address, "description": c.description, "when": when, "by": by, "listed": i < listed}))
+                .then(|| json!({"address": c.address, "description": c.description, "when": when, "by": by, "listed": listed.get(i) == Some(&true)}))
         })
         .collect();
     let file = folder().join(format!("{sid}.rules"));

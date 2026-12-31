@@ -195,6 +195,64 @@ fn codex_reads_claude_md(codex_home: &Path) -> bool {
         })
 }
 
+/// A larger instruction file is left out of the check of the habits.
+const LOADED_BYTES: u64 = 64 * 1024;
+
+/// The files of the checkout at `folder` that the coding agent reads by itself at the start of a session.
+fn repo_files(agent: &str, folder: &Path, codex_reads_claude_md: bool) -> Vec<&'static str> {
+    let has = |name: &str| folder.join(name).exists();
+    match agent {
+        "codex" if !has("AGENTS.md") && codex_reads_claude_md => vec!["CLAUDE.md"],
+        "codex" => vec!["AGENTS.md"],
+        // https://github.com/anomalyco/opencode/blob/v2.7.0/packages/core/src/session/instructions.ts
+        "opencode" => vec![if has("AGENTS.md") { "AGENTS.md" } else { "CLAUDE.md" }],
+        // https://code.claude.com/docs/en/memory#agents-md
+        _ => {
+            let mut files = vec!["CLAUDE.md", ".claude/CLAUDE.md", "CLAUDE.local.md"];
+            files.retain(|name| has(name));
+            let agents = folder.join("AGENTS.md");
+            if files.is_empty() || files.iter().any(|name| includes(&folder.join(name), &agents)) {
+                files.push("AGENTS.md");
+            }
+            files
+        }
+    }
+}
+
+/// The instruction files that the coding agent reads by itself, as (name, text): those of the user's home, then those of
+/// the checkout at `repo`. A name is the same in every checkout of a repo.
+pub(crate) fn loaded_files(agent: &str, repo: Option<&Path>, user_home: &Path) -> Vec<(String, String)> {
+    let claude = user_home.join(".claude/CLAUDE.md");
+    let global = match agent {
+        "codex" => Some(codex::home(user_home).join("AGENTS.md")),
+        // OpenCode reads the first of the two only.
+        "opencode" => [opencode::config_dir(user_home).join("AGENTS.md"), claude].into_iter().find(|f| f.is_file()),
+        _ => Some(claude),
+    };
+    let name = |path: &Path| match path.strip_prefix(user_home) {
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => path.display().to_string(),
+    };
+    let fallback = agent == "codex" && codex_reads_claude_md(&codex::home(user_home));
+    let of_repo = repo.map(|folder| repo_files(agent, folder, fallback).into_iter().map(move |f| (f.to_string(), folder.join(f))));
+    let mut seen = vec![];
+    global
+        .map(|path| (name(&path), path))
+        .into_iter()
+        .chain(of_repo.into_iter().flatten())
+        .filter_map(|(name, path)| {
+            // A FIFO would block the read.
+            fs::metadata(&path).ok().filter(|m| m.is_file() && m.len() <= LOADED_BYTES)?;
+            let real = fs::canonicalize(&path).ok()?;
+            if seen.contains(&real) {
+                return None;
+            }
+            seen.push(real);
+            Some((name, fs::read_to_string(&path).ok()?))
+        })
+        .collect()
+}
+
 /// The files that a suggested line goes into: for each coding agent that has Monot, the one it reads in `folder`.
 /// `other` is Some when Monot is installed in Codex or OpenCode, and says whether that one reads `CLAUDE.md` where no
 /// `AGENTS.md` is.
@@ -357,6 +415,32 @@ pub fn suggestions_in(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn each_coding_agent_reads_its_own_files_of_a_checkout() {
+        let root = std::env::temp_dir().join(format!("monot-repo-files-{}", std::process::id()));
+        let case = |name: &str, files: &[(&str, &str)]| {
+            let folder = root.join(name);
+            std::fs::create_dir_all(folder.join(".claude")).unwrap();
+            for (file, text) in files {
+                std::fs::write(folder.join(file), text).unwrap();
+            }
+            folder
+        };
+        let claude = |folder: &std::path::Path| super::repo_files("claude-code", folder, false);
+        assert_eq!(claude(&case("lone", &[("AGENTS.md", "")])), ["AGENTS.md"]);
+        assert_eq!(claude(&case("both", &[("AGENTS.md", ""), ("CLAUDE.md", "")])), ["CLAUDE.md"]);
+        assert_eq!(claude(&case("local", &[("AGENTS.md", ""), ("CLAUDE.local.md", "")])), ["CLAUDE.local.md"]);
+        let included = case("included", &[("AGENTS.md", ""), (".claude/CLAUDE.md", "@../AGENTS.md"), ("CLAUDE.local.md", "")]);
+        assert_eq!(claude(&included), [".claude/CLAUDE.md", "CLAUDE.local.md", "AGENTS.md"]);
+        let only = case("only", &[("CLAUDE.md", "")]);
+        assert_eq!(super::repo_files("codex", &only, false), ["AGENTS.md"]);
+        assert_eq!(super::repo_files("codex", &only, true), ["CLAUDE.md"]);
+        assert_eq!(super::repo_files("codex", &included, true), ["AGENTS.md"]);
+        assert_eq!(super::repo_files("opencode", &only, false), ["CLAUDE.md"]);
+        assert_eq!(super::repo_files("opencode", &included, false), ["AGENTS.md"]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn a_local_claude_file_keeps_claude_from_agents_md() {
         let folder = std::env::temp_dir().join(format!("monot-local-claude-{}", std::process::id()));
