@@ -531,7 +531,7 @@ The first step of the update check: it finds a newer release, downloads its bina
 _Avoid_: self-update, download step
 
 **Plugin step**:
-The second step of the update check: it asks Claude Code to update its plugin when that plugin is older than the binary. Codex updates its own plugin, so a Codex session has no plugin step. An OpenCode session has none either: the user runs `opencode plugin update`.
+The second step of the update check: it asks Claude Code to update its plugin when that plugin is older than the binary. Codex updates its own plugin, so a Codex session has no plugin step. An OpenCode session has none either: OpenCode updates its plugins itself, about once a day.
 _Avoid_: plugin sync, marketplace update
 
 **Off switch**:

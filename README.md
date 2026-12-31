@@ -113,7 +113,7 @@ monot doctor
 
 It prints one line per check: `ok`, `fail`, or `skip` (the check could not run). Each `fail` line ends with the fix. To watch Monot live, run `monot dashboard` in your own terminal ([dashboard docs](https://monot.dev/docs/dashboard.html)); to inspect added context tokens and Monot's own model tokens, run `monot stats`.
 
-Monot updates its binary and its Claude Code plugin in the background at most once every 24 hours. Codex updates its plugin itself when it starts. For OpenCode, run `opencode plugin update`. The [install docs](https://monot.dev/docs/install.html) cover updates, troubleshooting, and a pasteable prompt that lets your coding agent run the install for you.
+Monot updates its binary and its Claude Code plugin in the background at most once every 24 hours. Codex updates its plugin itself when it starts, and OpenCode does so about once a day. The [install docs](https://monot.dev/docs/install.html) cover updates, troubleshooting, and a pasteable prompt that lets your coding agent run the install for you.
 
 ### Build from source
 
