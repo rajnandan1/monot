@@ -1,6 +1,6 @@
 //! A repo rule's `when` entries, and the showing of a rule that the start list left out, once a tool call touches them.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -347,42 +347,47 @@ pub fn due(input: &Value, sid: &str) -> Option<(String, Value)> {
     let _ = fs::File::options().write(true).open(&file).and_then(|f| f.set_modified(std::time::SystemTime::now()));
     let agent = &input["agent_id"];
     let context = if agent.is_null() { "main" } else { agent.as_str().filter(|a| crate::plain(a))? };
-    let mut tops: Vec<PathBuf> = list["roots"].as_array()?.iter().filter_map(|r| r.as_str().map(PathBuf::from)).collect();
+    let start: Vec<PathBuf> = list["roots"].as_array()?.iter().filter_map(|r| r.as_str().map(PathBuf::from)).collect();
     let rules = list["rules"].as_array()?;
     // Each address starts with the repo identity, because the file holds this repo's rules only.
     let (repo, _) = rules.first()?["address"].as_str()?.rsplit_once('/')?;
-    let (paths, ran) = touched(input, &tops, repo);
-    let search = searched(input);
-    // Another worktree of the repo is the repo too. Only a path outside the folders already known pays for the lookup.
-    let mut asked = HashSet::new();
-    for path in paths.iter().chain(ran.iter().map(|(dir, _)| dir)).chain(&search) {
-        // One lookup for each repo folder, because a lookup can start `git`.
-        if inside(path, &tops).is_none()
-            && let Some(top) = crate::git::clean(path).ancestors().find(|a| a.join(".git").exists())
-            && asked.insert(top.to_path_buf())
-            && let Some(found) = of_repo(top, repo)
-        {
-            tops.extend(roots(&found.folder));
+    let (paths, ran) = touched(input, &start, repo);
+    let first = start.first()?;
+    let mut asked = HashMap::new();
+    // The path from the top of the worktree of this repo that holds it, and that top. The nearest `.git` decides outside the
+    // start folder, so another repo stays out even below a worktree. One lookup for each, because a lookup can start `git`.
+    let mut below = |path: &Path| {
+        if let Some(rest) = inside(path, &start) {
+            return Some((rest, first.clone()));
         }
-    }
-    let files: Vec<String> = paths.iter().filter_map(|p| inside(p, &tops)).filter(|rest| !rest.is_empty()).collect();
-    let dir = search.and_then(|d| inside(&d, &tops));
-    let near = |dir: &str, folders: &[String]| {
+        let clean = crate::git::clean(path);
+        let top = clean.ancestors().find(|a| a.join(".git").exists())?.to_path_buf();
+        let ours = *asked.entry(top.clone()).or_insert_with(|| of_repo(&top, repo).is_some());
+        inside(path, &roots(&top)).filter(|_| ours).map(|rest| (rest, top))
+    };
+    let files: Vec<String> = paths.iter().filter_map(|p| Some(below(p)?.0)).filter(|rest| !rest.is_empty()).collect();
+    let dir = searched(input).and_then(|d| Some(below(&d)?.0));
+    let ran: Vec<_> = ran.into_iter().filter_map(|(dir, words)| Some((below(&dir)?, words))).collect();
+    let near = |dir: &str, root: &Path, folders: &[String]| {
         // A worktree inside the repo has a top folder of its own.
-        let top = Path::new(dir).ancestors().find(|a| tops[0].join(a).join(".git").exists()).unwrap_or(Path::new(""));
+        let top = Path::new(dir).ancestors().find(|a| root.join(a).join(".git").exists()).unwrap_or(Path::new(""));
         let dir = Path::new(dir).strip_prefix(top).unwrap_or(Path::new(dir));
         folders.iter().any(|f| Path::new(f).starts_with(dir) || dir.starts_with(f))
     };
-    // A command of two words, such as `make test`, does other work in each folder, so it counts only at, in or above one of
-    // `folders`, when there are any. A longer one names its own target.
-    let matches = |entry: &str, folders: &[String]| match entry.split_once(':') {
+    // A command of two words, such as `make test`, does other work in each folder, so it counts only at, in or above a folder
+    // that `text` names in its worktree, when it names any. A longer one names its own target.
+    let matches = |entry: &str, text: Option<&str>| match entry.split_once(':') {
         Some(("file", glob)) => files.iter().any(|f| file_matches(glob, f)) || dir.as_ref().is_some_and(|d| folder_matches(glob, d)),
         Some(("run", first)) => {
             let first: Vec<&str> = first.split(' ').collect();
-            ran.iter().any(|(dir, words)| {
+            ran.iter().any(|((dir, root), words)| {
+                let in_folder = |text| {
+                    let folders = folders_in(text, root);
+                    folders.is_empty() || near(dir, root, &folders)
+                };
                 words.len() >= first.len()
                     && words.iter().zip(&first).all(|(a, b)| a == b)
-                    && inside(dir, &tops).is_some_and(|dir| first.len() > 2 || folders.is_empty() || near(&dir, folders))
+                    && (first.len() > 2 || text.is_none_or(in_folder))
             })
         }
         _ => false,
@@ -397,7 +402,7 @@ pub fn due(input: &Value, sid: &str) -> Option<(String, Value)> {
             continue;
         }
         let when = rule["when"].as_array().into_iter().flatten().filter_map(Value::as_str);
-        let Some(address) = rule["address"].as_str().filter(|_| when.clone().any(|e| matches(e, &[]))) else {
+        let Some(address) = rule["address"].as_str().filter(|_| when.clone().any(|e| matches(e, None))) else {
             continue;
         };
         let claim = folder().join(format!("{sid}.{context}.{}.shown", address.rsplit('/').next().unwrap_or_default()));
@@ -412,8 +417,8 @@ pub fn due(input: &Value, sid: &str) -> Option<(String, Value)> {
         let memory = index::parse(&text);
         // The rule file holds the entries of the session's start, and the rule may name other work now.
         let current = entries_of(&memory, &memory.description);
-        let folders = if memory.when.is_empty() { folders_in(&format!("{}\n{}", memory.description, memory.body), &tops[0]) } else { vec![] };
-        let Some(hit) = when.clone().find(|e| matches(e, &folders) && current.iter().any(|c| c == e)) else { continue };
+        let text = memory.when.is_empty().then(|| format!("{}\n{}", memory.description, memory.body));
+        let Some(hit) = when.clone().find(|e| matches(e, text.as_deref()) && current.iter().any(|c| c == e)) else { continue };
         let (whose, yields) = match memory.by {
             Rank::You => ("the user's rule", ""),
             _ => ("a rule", " Where it disagrees with a rule in the user's own words, the user's rule wins."),

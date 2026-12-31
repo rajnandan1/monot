@@ -10367,10 +10367,12 @@ fn a_left_out_rule_arrives_in_a_second_worktree_of_the_repo_and_in_no_other_repo
     second_worktree(&w, &wt);
     second_worktree(&w, &home_wt);
     let other = w.repo("other", Some("git@github.com:someone/tools.git")).folder;
-    for top in [&w.folder, &wt] {
-        fs::create_dir_all(top.join("shop")).unwrap();
-        fs::create_dir_all(top.join("web")).unwrap();
-    }
+    // Only the second worktree has `shop/`, so the folder check must read that worktree.
+    fs::create_dir_all(wt.join("shop")).unwrap();
+    let nested = wt.join("vendor/other");
+    put(&nested.join(".git/config"), "[remote \"origin\"]\n\turl = git@github.com:someone/tools.git\n");
+    put(&nested.join(".git/HEAD"), "ref: refs/heads/main\n");
+    fs::create_dir_all(nested.join(".git/objects")).unwrap();
     old_rule(&w, &repo, "web-payments", 0, "when: file:web/**\nby: you\n", PAYMENTS);
     old_rule(&w, &repo, "tidy", 0, "when: run:cargo fmt\n", "Format with make tidy, never cargo fmt");
     old_rule(&w, &repo, "shop-seed", 0, "", "Seed the shop before `make test` in `shop/`");
@@ -10400,7 +10402,8 @@ fn a_left_out_rule_arrives_in_a_second_worktree_of_the_repo_and_in_no_other_repo
     assert!(text.contains("/web-payments)"), "{text}");
 
     habit_list(&w, "no", "startup").unwrap();
-    for (tool, input) in [edit(&other), run("cd ../other && cargo fmt"), run("cd ../wt2/lib && make test"), run("cd ../gone && cargo fmt")] {
+    for (tool, input) in [edit(&other), run("cd ../other && cargo fmt"), run("cd ../wt2/lib && make test"), run("cd ../gone && cargo fmt"),
+                          run("cd ../wt2 && echo ready && cd vendor/other && cargo fmt")] {
         assert_eq!(called(&w, "no", tool, input.clone(), json!({})), "", "{input}");
     }
 
