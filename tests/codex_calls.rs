@@ -1090,3 +1090,65 @@ fn a_long_codex_request_is_not_taken_as_a_paste() {
         assert_eq!(w.monot(&format!("repos/{APP}/red-mirror.md")).exists(), stored, "{trigger}: {}", w.log_text());
     }
 }
+
+/// Forty rules of the repo with long lines, so that their list is cut.
+fn long_rules(dir: PathBuf, chars: usize) {
+    fs::create_dir_all(&dir).unwrap();
+    for i in 0..40 {
+        let text = format!("Habit {i:02} {}", "x".repeat(chars));
+        let memory = format!("---\nname: rule-{i:02}\ndescription: {text}\nmetadata:\n  type: preference\nsource: s 2026-01-01T00:{:02}:00.000Z\n---\n\n{text}\n", 59 - i);
+        fs::write(dir.join(format!("rule-{i:02}.md")), memory).unwrap();
+    }
+}
+
+#[test]
+fn new_turns_that_only_fit_without_the_habit_lines_are_sent_without_them() {
+    let w = World::new("habits-room");
+    long_rules(w.monot(&format!("repos/{APP}")), 2_800);
+    w.reply(&in_turn(&[codex_says(NO_FACTS), codex_says(r#"{"stated": [], "copies": []}"#)]));
+    w.queue("S1", "codex", &(first_line("openai", None) + &asked("Read it all.") + &answered(&"x".repeat(650_000))), 0);
+    w.work_codex();
+    let sent = w.call(1, "stdin");
+    assert!(sent.contains("Read it all.") && !sent.contains("Standing habits:"));
+    let line = &w.log("extract")[0];
+    assert!(line["strike"].is_null() && line.get("habits").is_none(), "{line}");
+    assert!(!w.monot("needs.json").exists() || !fs::read_to_string(w.monot("needs.json")).unwrap().contains("seen"));
+}
+
+#[test]
+fn codex_cuts_a_long_instruction_file_so_the_check_leaves_it_out() {
+    let w = World::new("habits-doc");
+    long_rules(w.monot(&format!("repos/{APP}")), 400);
+    fs::write(w.root.join("w/AGENTS.md"), "y".repeat(40_000)).unwrap();
+    fs::write(w.root.join("codex/AGENTS.md"), "z".repeat(40_000)).unwrap();
+    w.reply(&in_turn(&[codex_says(r#"{"facts": [], "needed": []}"#), codex_says(r#"{"stated": [], "copies": []}"#)]));
+    w.queue("S1", "codex", &(first_line("openai", None) + &asked("Read it.") + &answered("Done.")), 0);
+    let entry = fs::read_to_string(w.monot("extract/S1.json")).unwrap();
+    let mut entry: Value = serde_json::from_str(&entry).unwrap();
+    entry["main"] = json!(w.root.join("w"));
+    fs::write(w.monot("extract/S1.json"), entry.to_string()).unwrap();
+    w.work_codex();
+    let checked = w.call(2, "stdin");
+    assert!(checked.contains(&"z".repeat(40_000)) && !checked.contains(&"y".repeat(100)), "the user's own file has no such limit");
+}
+
+#[test]
+fn a_long_habit_list_counts_against_the_codex_cap_and_is_checked_at_the_extraction_effort() {
+    let turn = |name: &str| asked(&format!("Look at the {name} file.")) + &answered(&format!("{name} {}", "x".repeat(150_000)));
+    let read: String = first_line("openai", None) + &["one", "two", "three", "four", "five", "six"].map(turn).concat();
+    let w = World::new("habits");
+    long_rules(w.monot(&format!("repos/{APP}")), 2_800);
+    fs::write(w.root.join("codex/AGENTS.md"), "Always follow rule 00.\n").unwrap();
+    fs::write(w.root.join("w/CLAUDE.md"), "Codex does not read this file.\n").unwrap();
+    w.reply(&in_turn(&[codex_says(r#"{"facts": [], "needed": ["h1"]}"#), codex_says(r#"{"stated": [], "copies": []}"#)]));
+    w.queue("S1", "codex", &(read.clone() + &turn("seven")), read.len());
+    w.work_codex();
+
+    let sent = w.call(1, "stdin");
+    let listed = sent.split_once("Standing habits:\n").unwrap().1;
+    assert!(listed.len() <= 700_100, "{}", listed.len());
+    assert!(!sent.contains("the three file.") && !sent.contains("the four file.") && sent.contains("the five file."));
+    let checked = w.call(2, "stdin");
+    assert!(checked.contains("=== ") && checked.contains("Always follow rule 00.") && !checked.contains("Codex does not read"), "{}", &checked[checked.len() - 400..]);
+    assert!(w.args(2).contains(&"model_reasoning_effort=xhigh".to_string()), "{:?}", w.args(2));
+}
