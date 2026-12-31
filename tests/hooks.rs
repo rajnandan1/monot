@@ -10182,6 +10182,45 @@ fn a_command_rule_arrives_only_for_its_command() {
 }
 
 #[test]
+fn a_rule_without_a_when_line_arrives_only_for_its_own_command_in_its_own_folder() {
+    let (w, repo) = crowded_world("midwork-folders");
+    for dir in ["shop/deep", "web", "tools", "test", "trees/one/shop", "trees/one/web"] {
+        fs::create_dir_all(w.folder.join(dir)).unwrap();
+    }
+    fs::write(w.folder.join("trees/one/.git"), "gitdir: x").unwrap();
+    old_rule(&w, &repo, "shop-seed", 0, "", "Seed the shop before `make test` in `shop/`");
+    old_rule(&w, &repo, "old-import", 0, "", "In tools/old-import, `make test` needs a seed");
+    old_rule(&w, &repo, "pages", 0, "", "Publish the web pages with `gh workflow run pages.yml --ref main`");
+    old_rule(&w, &repo, "check-log", 0, "", "Keep the log of `make checks`, for the SHOP too");
+    old_rule(&w, &repo, "npm-log", 0, "", "Keep the log of `npm test`");
+    old_rule(&w, &repo, "tidy", 0, "when: run:make tidy\n", "In shop, run `make tidy` last");
+    habit_list(&w, "no", "startup").unwrap();
+    for command in ["cd web && make test", "cd trees/one/web && make test", "gh workflow run evals.yml", "gh workflow list", "gh run list"] {
+        assert_eq!(bash(&w, "no", command), "", "{command}");
+    }
+    let calls: [(&str, &[&str]); 11] = [
+        ("make test", &["shop-seed", "old-import"]),
+        ("cd trees/one && make test", &["shop-seed", "old-import"]),
+        ("cd trees/one/shop && make test", &["shop-seed"]),
+        ("cd web && npm test", &["npm-log"]),
+        ("cd shop && make test -v", &["shop-seed"]),
+        ("cd shop/deep && make test", &["shop-seed"]),
+        ("gh workflow run pages.yml", &["pages"]),
+        ("cd shop && gh workflow run pages.yml --ref main", &["pages"]),
+        ("make checks", &["check-log"]),
+        ("cd web && make checks | tail", &["check-log"]),
+        ("cd web && make tidy", &["tidy"]),
+    ];
+    for (n, (command, names)) in calls.into_iter().enumerate() {
+        let sid = format!("yes{n}");
+        habit_list(&w, &sid, "startup").unwrap();
+        let text = bash(&w, &sid, command);
+        let shown = ["shop-seed", "old-import", "pages", "check-log", "npm-log", "tidy"].into_iter().filter(|name| text.contains(&format!("({APP}/{name})")));
+        assert_eq!(shown.collect::<Vec<_>>(), names, "{command}: {text}");
+    }
+}
+
+#[test]
 fn a_rule_is_shown_once_per_context_and_again_after_a_new_one() {
     let (w, repo) = crowded_world("midwork-once");
     old_rule(&w, &repo, "web-payments", 0, "when: file:web/**\nby: you\n", PAYMENTS);

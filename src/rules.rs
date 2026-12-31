@@ -36,7 +36,8 @@ fn entries_of(memory: &Memory, description: &str) -> Vec<String> {
     if memory.when.is_empty() { derived(&format!("{description}\n{}", memory.body)) } else { memory.when.clone() }
 }
 
-/// The entries of a rule without a `when` line: the repo paths that its text names, and its backticked commands.
+/// The entries of a rule without a `when` line: the repo paths that its text names, and its backticked commands, each as
+/// its first two words and the plain words right after them.
 fn derived(text: &str) -> Vec<String> {
     let paths = crate::turn::paths_in(text).into_iter().filter(|p| !p.starts_with(['/', '~']));
     let mut out: Vec<String> = paths.filter_map(|p| entry(&format!("file:{}", p.split(':').next()?))).collect();
@@ -47,12 +48,35 @@ fn derived(text: &str) -> Vec<String> {
             && first.starts_with(|c: char| c.is_ascii_alphabetic())
             && !first.contains(['/', ':', '='])
         {
-            out.extend(entry(&format!("run:{first} {second}")));
+            let plain = |w: &&str| {
+                w.starts_with(|c: char| c.is_ascii_alphabetic()) && w.chars().all(|c| c.is_ascii_alphanumeric() || "._:-".contains(c))
+            };
+            let rest: String = words.take_while(plain).map(|w| format!(" {w}")).collect();
+            out.extend(entry(&format!("run:{first} {second}{rest}")));
         }
     }
     out.sort();
     out.dedup();
     out
+}
+
+/// The folders of the repo at `root` that a rule's text names outside its commands, also one that is gone from a top
+/// folder that is still there.
+fn folders_in(text: &str, root: &Path) -> Vec<String> {
+    // Read, not asked for by name, because macOS finds `api` under the name `API`.
+    let files = fs::read_dir(root).into_iter().flatten().flatten();
+    let top: Vec<String> = files.filter(|f| f.path().is_dir()).map(|f| f.file_name().to_string_lossy().into_owned()).collect();
+    let prose = text.split('`').enumerate().filter(|(i, part)| i % 2 == 0 || part.split_whitespace().count() == 1);
+    prose
+        .flat_map(|(_, part)| part.split(|c: char| c.is_whitespace() || "'\",;:()".contains(c)))
+        .map(|w| w.trim_start_matches("./").trim_end_matches(['/', '.']))
+        .filter(|w| {
+            let (first, last) = (w.split('/').next().unwrap_or(""), w.rsplit('/').next().unwrap_or(""));
+            let path = root.join(w);
+            top.iter().any(|t| t == first) && !w.contains(['*', '<']) && (path.is_dir() || !path.exists() && !last.contains('.'))
+        })
+        .map(String::from)
+        .collect()
 }
 
 /// Whether `text` fits `pattern`, where a star is any run of items. It backtracks to the last star only.
@@ -318,12 +342,22 @@ pub fn due(input: &Value, sid: &str) -> Option<(String, Value)> {
     let (paths, ran) = touched(input, &roots);
     let files: Vec<String> = paths.iter().filter_map(|p| inside(p, &roots)).filter(|rest| !rest.is_empty()).collect();
     let dir = searched(input).and_then(|d| inside(&d, &roots));
-    let matches = |entry: &str| match entry.split_once(':') {
+    let near = |dir: &str, folders: &[String]| {
+        // A worktree inside the repo has a top folder of its own.
+        let top = Path::new(dir).ancestors().find(|a| roots[0].join(a).join(".git").exists()).unwrap_or(Path::new(""));
+        let dir = Path::new(dir).strip_prefix(top).unwrap_or(Path::new(dir));
+        folders.iter().any(|f| Path::new(f).starts_with(dir) || dir.starts_with(f))
+    };
+    // A command of two words, such as `make test`, does other work in each folder, so it counts only at, in or above one of
+    // `folders`, when there are any. A longer one names its own target.
+    let matches = |entry: &str, folders: &[String]| match entry.split_once(':') {
         Some(("file", glob)) => files.iter().any(|f| file_matches(glob, f)) || dir.as_ref().is_some_and(|d| folder_matches(glob, d)),
         Some(("run", first)) => {
             let first: Vec<&str> = first.split(' ').collect();
             ran.iter().any(|(dir, words)| {
-                words.len() >= first.len() && words.iter().zip(&first).all(|(a, b)| a == b) && inside(dir, &roots).is_some()
+                words.len() >= first.len()
+                    && words.iter().zip(&first).all(|(a, b)| a == b)
+                    && inside(dir, &roots).is_some_and(|dir| first.len() > 2 || folders.is_empty() || near(&dir, folders))
             })
         }
         _ => false,
@@ -338,7 +372,7 @@ pub fn due(input: &Value, sid: &str) -> Option<(String, Value)> {
             continue;
         }
         let when = rule["when"].as_array().into_iter().flatten().filter_map(Value::as_str);
-        let Some(address) = rule["address"].as_str().filter(|_| when.clone().any(&matches)) else {
+        let Some(address) = rule["address"].as_str().filter(|_| when.clone().any(|e| matches(e, &[]))) else {
             continue;
         };
         let claim = folder().join(format!("{sid}.{context}.{}.shown", address.rsplit('/').next().unwrap_or_default()));
@@ -353,7 +387,8 @@ pub fn due(input: &Value, sid: &str) -> Option<(String, Value)> {
         let memory = index::parse(&text);
         // The rule file holds the entries of the session's start, and the rule may name other work now.
         let current = entries_of(&memory, &memory.description);
-        let Some(hit) = when.clone().find(|e| matches(e) && current.iter().any(|c| c == e)) else { continue };
+        let folders = if memory.when.is_empty() { folders_in(&format!("{}\n{}", memory.description, memory.body), &roots[0]) } else { vec![] };
+        let Some(hit) = when.clone().find(|e| matches(e, &folders) && current.iter().any(|c| c == e)) else { continue };
         let (whose, yields) = match memory.by {
             Rank::You => ("the user's rule", ""),
             _ => ("a rule", " Where it disagrees with a rule in the user's own words, the user's rule wins."),
@@ -441,5 +476,16 @@ mod tests {
         }
         let text = "Edit src/web/routes.rs:12, not ~/notes/a.md. Run `make routes --all`, `by: you`, `src/x.sh -v` and `pnpm`.";
         assert_eq!(derived(text), ["file:src/web/routes.rs", "file:src/x.sh", "run:make routes"]);
+        for (code, run) in [
+            ("gh workflow run pages.yml --ref main", "gh workflow run pages.yml"),
+            ("gh pr view <n> --json state", "gh pr view"),
+            ("make -C web test", "make -C web test"),
+            ("make lint && make test", "make lint"),
+            ("cargo test -p web", "cargo test"),
+            ("npm test --silent", "npm test"),
+            ("app db copy users nightly --dry-run", "app db copy users nightly"),
+        ] {
+            assert_eq!(derived(&format!("Run `{code}`.")), [format!("run:{run}")], "{code}");
+        }
     }
 }
