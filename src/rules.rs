@@ -1,7 +1,8 @@
 //! A repo rule's `when` entries, and the showing of a rule that the start list left out, once a tool call touches them.
 
+use std::collections::HashSet;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
@@ -206,6 +207,10 @@ pub(crate) fn commands(line: &str) -> Vec<Vec<String>> {
     all
 }
 
+fn of_repo(path: &Path, repo: &str) -> Option<crate::git::Repo> {
+    crate::git::Repo::find(crate::git::clean(path).to_str()?).filter(|r| r.identity == repo)
+}
+
 /// Whether a `gh` command names another repo than `repo` with `-R` or `--repo`, so it does no work on this one.
 fn another_repo(words: &[String], repo: &str) -> bool {
     let mut named = words.iter().enumerate().filter_map(|(i, word)| match word.as_str() {
@@ -235,7 +240,7 @@ fn touched(input: &Value, roots: &[PathBuf], repo: &str) -> (Vec<PathBuf>, Vec<(
     if input["tool_name"] != "apply_patch" {
         // None once a `cd` has left the repo for a folder that relative paths must not be read from.
         let (mut dir, mut outer) = (Some(cwd.clone()), vec![]);
-        let under_home = |rest: &str| Some(crate::user_home().join(rest)).filter(|p| inside(p, roots).is_some());
+        let under_home = |rest: &str| Some(crate::user_home().join(rest)).filter(|p| inside(p, roots).is_some() || of_repo(p, repo).is_some());
         for words in commands(text) {
             match words.iter().map(String::as_str).collect::<Vec<_>>()[..] {
                 ["("] => outer.push(dir.clone()),
@@ -262,16 +267,7 @@ fn touched(input: &Value, roots: &[PathBuf], repo: &str) -> (Vec<PathBuf>, Vec<(
 
 /// The path from the repo root (empty for the root), or None for a path outside it.
 fn inside(path: &Path, roots: &[PathBuf]) -> Option<String> {
-    let mut clean = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                clean.pop();
-            }
-            part => clean.push(part),
-        }
-    }
+    let clean = crate::git::clean(path);
     let under = |p: &Path| roots.iter().find_map(|r| Some(p.strip_prefix(r).ok()?.to_string_lossy().into_owned()));
     under(&clean).or_else(|| under(&fs::canonicalize(&clean).ok()?))
 }
@@ -349,16 +345,29 @@ pub fn due(input: &Value, sid: &str) -> Option<(String, Value)> {
     let _ = fs::File::options().write(true).open(&file).and_then(|f| f.set_modified(std::time::SystemTime::now()));
     let agent = &input["agent_id"];
     let context = if agent.is_null() { "main" } else { agent.as_str().filter(|a| crate::plain(a))? };
-    let roots: Vec<PathBuf> = list["roots"].as_array()?.iter().filter_map(|r| r.as_str().map(PathBuf::from)).collect();
+    let mut tops: Vec<PathBuf> = list["roots"].as_array()?.iter().filter_map(|r| r.as_str().map(PathBuf::from)).collect();
     let rules = list["rules"].as_array()?;
     // Each address starts with the repo identity, because the file holds this repo's rules only.
     let (repo, _) = rules.first()?["address"].as_str()?.rsplit_once('/')?;
-    let (paths, ran) = touched(input, &roots, repo);
-    let files: Vec<String> = paths.iter().filter_map(|p| inside(p, &roots)).filter(|rest| !rest.is_empty()).collect();
-    let dir = searched(input).and_then(|d| inside(&d, &roots));
+    let (paths, ran) = touched(input, &tops, repo);
+    let search = searched(input);
+    // Another worktree of the repo is the repo too. Only a path outside the folders already known pays for the lookup.
+    let mut asked = HashSet::new();
+    for path in paths.iter().chain(ran.iter().map(|(dir, _)| dir)).chain(&search) {
+        // One lookup for each repo folder, because a lookup can start `git`.
+        if inside(path, &tops).is_none()
+            && let Some(top) = crate::git::clean(path).ancestors().find(|a| a.join(".git").exists())
+            && asked.insert(top.to_path_buf())
+            && let Some(found) = of_repo(top, repo)
+        {
+            tops.extend(roots(&found.folder));
+        }
+    }
+    let files: Vec<String> = paths.iter().filter_map(|p| inside(p, &tops)).filter(|rest| !rest.is_empty()).collect();
+    let dir = search.and_then(|d| inside(&d, &tops));
     let near = |dir: &str, folders: &[String]| {
         // A worktree inside the repo has a top folder of its own.
-        let top = Path::new(dir).ancestors().find(|a| roots[0].join(a).join(".git").exists()).unwrap_or(Path::new(""));
+        let top = Path::new(dir).ancestors().find(|a| tops[0].join(a).join(".git").exists()).unwrap_or(Path::new(""));
         let dir = Path::new(dir).strip_prefix(top).unwrap_or(Path::new(dir));
         folders.iter().any(|f| Path::new(f).starts_with(dir) || dir.starts_with(f))
     };
@@ -371,7 +380,7 @@ pub fn due(input: &Value, sid: &str) -> Option<(String, Value)> {
             ran.iter().any(|(dir, words)| {
                 words.len() >= first.len()
                     && words.iter().zip(&first).all(|(a, b)| a == b)
-                    && inside(dir, &roots).is_some_and(|dir| first.len() > 2 || folders.is_empty() || near(&dir, folders))
+                    && inside(dir, &tops).is_some_and(|dir| first.len() > 2 || folders.is_empty() || near(&dir, folders))
             })
         }
         _ => false,
@@ -401,7 +410,7 @@ pub fn due(input: &Value, sid: &str) -> Option<(String, Value)> {
         let memory = index::parse(&text);
         // The rule file holds the entries of the session's start, and the rule may name other work now.
         let current = entries_of(&memory, &memory.description);
-        let folders = if memory.when.is_empty() { folders_in(&format!("{}\n{}", memory.description, memory.body), &roots[0]) } else { vec![] };
+        let folders = if memory.when.is_empty() { folders_in(&format!("{}\n{}", memory.description, memory.body), &tops[0]) } else { vec![] };
         let Some(hit) = when.clone().find(|e| matches(e, &folders) && current.iter().any(|c| c == e)) else { continue };
         let (whose, yields) = match memory.by {
             Rank::You => ("the user's rule", ""),

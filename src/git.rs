@@ -428,7 +428,7 @@ pub fn normalize(url: &str) -> String {
     TAIL.replace(&u, "").to_lowercase()
 }
 
-fn clean(path: &Path) -> PathBuf {
+pub fn clean(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for c in path.components() {
         match c {

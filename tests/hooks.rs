@@ -10348,6 +10348,67 @@ fn a_gh_command_that_names_another_repo_brings_none_of_this_repos_rules() {
     assert_eq!(bash(&w, "grep", "grep -R other/repo web/a.js"), payments_text(), "-R means something else in grep");
 }
 
+/// A second worktree of the world's repo at `path`, laid out as `git worktree add` does it.
+fn second_worktree(w: &World, path: &Path) {
+    let name = path.file_name().unwrap().to_string_lossy();
+    let gitdir = w.folder.join(".git/worktrees").join(&*name);
+    put(&gitdir.join("commondir"), "../..\n");
+    put(&gitdir.join("HEAD"), &format!("ref: refs/heads/{name}\n"));
+    put(&path.join(".git"), &format!("gitdir: {}\n", gitdir.display()));
+}
+
+#[test]
+fn a_left_out_rule_arrives_in_a_second_worktree_of_the_repo_and_in_no_other_repo() {
+    let (w, repo) = crowded_world("midwork-worktree");
+    let (wt, home_wt) = (w.root.join("wt2"), w.home.join("wt3"));
+    second_worktree(&w, &wt);
+    second_worktree(&w, &home_wt);
+    let other = w.repo("other", Some("git@github.com:someone/tools.git")).folder;
+    for top in [&w.folder, &wt] {
+        fs::create_dir_all(top.join("shop")).unwrap();
+        fs::create_dir_all(top.join("web")).unwrap();
+    }
+    old_rule(&w, &repo, "web-payments", 0, "when: file:web/**\nby: you\n", PAYMENTS);
+    old_rule(&w, &repo, "tidy", 0, "when: run:cargo fmt\n", "Format with make tidy, never cargo fmt");
+    old_rule(&w, &repo, "shop-seed", 0, "", "Seed the shop before `make test` in `shop/`");
+    let edit = |top: &Path| ("Edit", json!({"file_path": top.join("web/a.js"), "old_string": "a", "new_string": "b"}));
+    let run = |command: &str| ("Bash", json!({"command": command}));
+    let calls = [
+        (edit(&wt), &w.folder, "web-payments"),
+        (edit(&wt), &wt, "web-payments"),
+        (("Read", json!({"file_path": "web/new/a.js"})), &wt, "web-payments"),
+        (("Grep", json!({"pattern": "x", "path": wt.join("web")})), &w.folder, "web-payments"),
+        (run("cat ../wt2/web/a.js"), &w.folder, "web-payments"),
+        (run("cd ../wt2 && cargo fmt"), &w.folder, "tidy"),
+        (run("cd ~/wt3 && cargo fmt"), &w.folder, "tidy"),
+        (run("cargo fmt"), &wt, "tidy"),
+        (run("cd ../wt2/shop && make test"), &w.folder, "shop-seed"),
+    ];
+    for (n, ((tool, input), cwd, name)) in calls.into_iter().enumerate() {
+        let sid = format!("yes{n}");
+        habit_list(&w, &sid, "startup").unwrap();
+        let text = called(&w, &sid, tool, input.clone(), json!({"cwd": cwd}));
+        assert!(text.contains(&format!("({APP}/{name})")), "{n} {input}: {text}");
+    }
+
+    habit_list(&w, "sub", "startup").unwrap();
+    let (tool, input) = edit(&wt);
+    let text = called(&w, "sub", tool, input, json!({"agent_id": "a1"}));
+    assert!(text.contains("/web-payments)"), "{text}");
+
+    habit_list(&w, "no", "startup").unwrap();
+    for (tool, input) in [edit(&other), run("cd ../other && cargo fmt"), run("cd ../wt2/lib && make test"), run("cd ../gone && cargo fmt")] {
+        assert_eq!(called(&w, "no", tool, input.clone(), json!({})), "", "{input}");
+    }
+
+    // A compaction while the shell is in the second worktree starts the rule file from there.
+    habit_list(&w, "C", "startup").unwrap();
+    w.hook(&["habits"], "C", json!({"source": "compact", "cwd": wt}));
+    let (tool, input) = edit(&w.folder);
+    let text = called(&w, "C", tool, input, json!({"cwd": wt}));
+    assert_eq!(text, payments_text(), "the start folder keeps its rules");
+}
+
 #[test]
 fn a_rule_is_shown_once_per_context_and_again_after_a_new_one() {
     let (w, repo) = crowded_world("midwork-once");
