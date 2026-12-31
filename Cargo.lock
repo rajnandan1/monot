@@ -663,7 +663,7 @@ dependencies = [
 
 [[package]]
 name = "monot"
-version = "0.44.0"
+version = "0.44.1"
 dependencies = [
  "ratatui",
  "regex",
