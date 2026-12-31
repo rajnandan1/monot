@@ -446,6 +446,74 @@ fn a_session_without_the_record_leaves_the_answer_and_the_next_one_is_warned() {
     assert!(latest.contains(goal) && latest.contains("later turn"), "{latest}");
 }
 
+fn compact(w: &World, sid: &str) {
+    w.hook(&["handoff"], sid, json!({"source": "compact"}));
+}
+
+/// The last ask and answer of the record of feat/x.
+fn last_turn(w: &World) -> String {
+    let rec = w.record("feat--x").unwrap();
+    rec[rec.find("## Last ask").unwrap()..].to_string()
+}
+
+fn saved(ask: &str, answer: &str) -> String {
+    format!("## Last ask\n{ask}\n## Last answer\n{answer}\n")
+}
+
+#[test]
+fn a_compaction_inside_a_turn_still_saves_the_answer_of_the_records_writer() {
+    let w = World::new("compact-writer");
+    w.branch("feat/x");
+    start(&w, "E");
+    turn(&w, "E", "build the export", "Built. Tests are not run.");
+    compact(&w, "E");
+    turn(&w, "E", "run the tests and release", "Released.");
+    assert_eq!(last_turn(&w), saved("run the tests and release", "Released."));
+
+    compact(&w, "E");
+    compact(&w, "E");
+    let note = "<task-notification><task-id>t1</task-id><status>completed</status></task-notification>";
+    turn(&w, "E", note, "The release run passed.");
+    assert_eq!(last_turn(&w), saved("run the tests and release", "The release run passed."));
+    assert!(w.pushed("E", "where were we?").is_some_and(|c| c.contains("The release run passed.")), "pushed again");
+
+    // A new context under the same id has not had the record.
+    w.hook(&["handoff"], "E", json!({"source": "clear"}));
+    turn(&w, "E", "something else", "Done something else.");
+    assert_eq!(last_turn(&w), saved("run the tests and release", "The release run passed."));
+    start(&w, "F");
+    compact(&w, "F");
+    turn(&w, "F", "another thing", "Done another thing.");
+    assert_eq!(last_turn(&w), saved("run the tests and release", "The release run passed."));
+}
+
+#[test]
+fn a_compaction_inside_a_turn_still_saves_the_answer_of_a_session_that_got_the_record_by_push() {
+    let w = World::new("compact-pushed");
+    w.branch("feat/x");
+    start(&w, "A");
+    turn(&w, "A", "build the export", "Built.");
+    start(&w, "B");
+    turn(&w, "B", "look around", "Looked.");
+    assert!(w.pushed("B", "what is left").is_some_and(|c| c.contains("Built.")));
+    compact(&w, "B");
+    turn(&w, "B", "release it", "Released.");
+    assert_eq!(last_turn(&w), saved("release it", "Released."));
+}
+
+#[test]
+fn a_compacted_session_still_saves_its_answer_after_a_branch_rename() {
+    for &format in ref_formats() {
+        let w = branch_world("compact-rename", format);
+        turn(&w, "S", "Fix ABC-12 in the export", "Export ready.");
+        compact(&w, "S");
+        run_git(&w, &["branch", "-m", "feat/export"]);
+        turn(&w, "S", "test it", "Tests passed.");
+        let rec = w.record("feat--export").expect(format);
+        assert!(rec.contains(&saved("test it", "Tests passed.")), "{format}: {rec}");
+    }
+}
+
 #[test]
 fn an_unconfirmed_turn_preserves_the_answer_and_warns_on_return() {
     let w = World::new("uncertain-correction");
@@ -9504,6 +9572,35 @@ fn waiting_lines_become_rules_in_one_call_after_an_extraction() {
 }
 
 #[test]
+fn waiting_lines_skipped_onto_one_gotcha_become_one_rule_and_a_sessions_facts_stay() {
+    let (w, repo) = rules_world("waiting-skip");
+    w.memory(&repo, "fmt-churn", "gotcha", OLD, "Running cargo fmt rewrites unrelated files", "Running cargo fmt rewrites unrelated files.");
+    let gotcha = format!("{APP}/fmt-churn");
+    waiting_file(
+        &repo,
+        "- Never run cargo fmt on unrelated files (A, 2026-03-01)\n\
+         - Running cargo fmt rewrites files, so skip it (B, 2026-03-02)\n\
+         - Do not run cargo fmt on the whole tree (C, 2026-03-03)\n",
+    );
+    let skip = |fact| verdict(fact, "skip", &gotcha);
+    let p = Provider::start(vec![
+        answer(json!({"facts": [a_rule("cargo-fmt-first", ""), a_rule("cargo-fmt-second", "")]})),
+        answer(json!({"decisions": [skip(0), skip(1)]})),
+        answer(json!({"decisions": [skip(0), skip(1), skip(2)]})),
+    ]);
+    extraction_on(&w, &p);
+    let run = one_session(&w, "S1", "carry on");
+    let batch = &batch_lines(&w, 1)[0];
+    worker_done(&w);
+
+    assert_eq!((run["new"].as_u64(), run["skipped"].as_u64()), (Some(2), Some(0)), "a session's facts would be lost: {run}");
+    assert_eq!((batch["new"].as_u64(), batch["skipped"].as_u64()), (Some(1), Some(2)), "{batch}");
+    let why = dedupe_lines(&w, "skip").into_iter().filter(|l| l["why"] == "one rule past it").count();
+    assert_eq!(why, 2, "a line that became no rule says why: {:?}", log_of(&w, "dedupe"));
+    assert_eq!(memory_files(&repo).len(), 5, "{:?}", memory_files(&repo));
+}
+
+#[test]
 fn what_was_asked_after_a_resume_with_monot_0_is_never_extracted() {
     let (mut w, _) = rules_world("hidden");
     let p = Provider::start(vec![answer(json!({"facts": []}))]);
@@ -10218,6 +10315,106 @@ fn a_rule_without_a_when_line_arrives_only_for_its_own_command_in_its_own_folder
         let shown = ["shop-seed", "old-import", "pages", "check-log", "npm-log", "tidy"].into_iter().filter(|name| text.contains(&format!("({APP}/{name})")));
         assert_eq!(shown.collect::<Vec<_>>(), names, "{command}: {text}");
     }
+}
+
+#[test]
+fn a_gh_command_that_names_another_repo_brings_none_of_this_repos_rules() {
+    let (w, repo) = crowded_world("midwork-gh");
+    old_rule(&w, &repo, "pr-title", 0, "when: run:gh pr create\n", "Start a PR title with the area");
+    old_rule(&w, &repo, "web-payments", 0, "when: file:web/**\nby: you\n", PAYMENTS);
+    habit_list(&w, "no", "startup").unwrap();
+    for command in [
+        "gh pr create -R other/repo",
+        "gh pr create --repo other/repo --fill",
+        "gh pr create --repo=other/repo",
+        "gh pr create -Rother/repo",
+        "gh pr create -R someone/apple",
+        "gh pr create -R example.invalid/someone/app",
+        "gh pr create -R other/repo --body-file web/notes.md",
+        "gh pr create -R other/repo --body '--repo=someone/app is this repo'",
+    ] {
+        assert_eq!(bash(&w, "no", command), "", "{command}");
+    }
+    let commands = [
+        "gh pr create -R someone/app",
+        "gh pr create --repo=Someone/App",
+        "gh pr create -R GitHub.com/someone/app",
+        "gh pr create --repo https://github.com/someone/app.git",
+        "gh pr create --title '-R is new'",
+        "gh pr create --title '-R/--repo handling'",
+        "gh pr create --fill -- -R other/repo",
+    ];
+    for (n, command) in commands.iter().enumerate() {
+        let sid = format!("yes{n}");
+        habit_list(&w, &sid, "startup").unwrap();
+        assert!(bash(&w, &sid, command).contains("/pr-title)"), "{command}");
+    }
+    habit_list(&w, "grep", "startup").unwrap();
+    assert_eq!(bash(&w, "grep", "grep -R other/repo web/a.js"), payments_text(), "-R means something else in grep");
+}
+
+/// A second worktree of the world's repo at `path`, laid out as `git worktree add` does it.
+fn second_worktree(w: &World, path: &Path) {
+    let name = path.file_name().unwrap().to_string_lossy();
+    let gitdir = w.folder.join(".git/worktrees").join(&*name);
+    put(&gitdir.join("commondir"), "../..\n");
+    put(&gitdir.join("HEAD"), &format!("ref: refs/heads/{name}\n"));
+    put(&path.join(".git"), &format!("gitdir: {}\n", gitdir.display()));
+}
+
+#[test]
+fn a_left_out_rule_arrives_in_a_second_worktree_of_the_repo_and_in_no_other_repo() {
+    let (w, repo) = crowded_world("midwork-worktree");
+    let (wt, home_wt) = (w.root.join("wt2"), w.home.join("wt3"));
+    second_worktree(&w, &wt);
+    second_worktree(&w, &home_wt);
+    let other = w.repo("other", Some("git@github.com:someone/tools.git")).folder;
+    // Only the second worktree has `shop/`, so the folder check must read that worktree.
+    fs::create_dir_all(wt.join("shop")).unwrap();
+    let nested = wt.join("vendor/other");
+    put(&nested.join(".git/config"), "[remote \"origin\"]\n\turl = git@github.com:someone/tools.git\n");
+    put(&nested.join(".git/HEAD"), "ref: refs/heads/main\n");
+    fs::create_dir_all(nested.join(".git/objects")).unwrap();
+    old_rule(&w, &repo, "web-payments", 0, "when: file:web/**\nby: you\n", PAYMENTS);
+    old_rule(&w, &repo, "tidy", 0, "when: run:cargo fmt\n", "Format with make tidy, never cargo fmt");
+    old_rule(&w, &repo, "shop-seed", 0, "", "Seed the shop before `make test` in `shop/`");
+    let edit = |top: &Path| ("Edit", json!({"file_path": top.join("web/a.js"), "old_string": "a", "new_string": "b"}));
+    let run = |command: &str| ("Bash", json!({"command": command}));
+    let calls = [
+        (edit(&wt), &w.folder, "web-payments"),
+        (edit(&wt), &wt, "web-payments"),
+        (("Read", json!({"file_path": "web/new/a.js"})), &wt, "web-payments"),
+        (("Grep", json!({"pattern": "x", "path": wt.join("web")})), &w.folder, "web-payments"),
+        (run("cat ../wt2/web/a.js"), &w.folder, "web-payments"),
+        (run("cd ../wt2 && cargo fmt"), &w.folder, "tidy"),
+        (run("cd ~/wt3 && cargo fmt"), &w.folder, "tidy"),
+        (run("cargo fmt"), &wt, "tidy"),
+        (run("cd ../wt2/shop && make test"), &w.folder, "shop-seed"),
+    ];
+    for (n, ((tool, input), cwd, name)) in calls.into_iter().enumerate() {
+        let sid = format!("yes{n}");
+        habit_list(&w, &sid, "startup").unwrap();
+        let text = called(&w, &sid, tool, input.clone(), json!({"cwd": cwd}));
+        assert!(text.contains(&format!("({APP}/{name})")), "{n} {input}: {text}");
+    }
+
+    habit_list(&w, "sub", "startup").unwrap();
+    let (tool, input) = edit(&wt);
+    let text = called(&w, "sub", tool, input, json!({"agent_id": "a1"}));
+    assert!(text.contains("/web-payments)"), "{text}");
+
+    habit_list(&w, "no", "startup").unwrap();
+    for (tool, input) in [edit(&other), run("cd ../other && cargo fmt"), run("cd ../wt2/lib && make test"), run("cd ../gone && cargo fmt"),
+                          run("cd ../wt2 && echo ready && cd vendor/other && cargo fmt")] {
+        assert_eq!(called(&w, "no", tool, input.clone(), json!({})), "", "{input}");
+    }
+
+    // A compaction while the shell is in the second worktree starts the rule file from there.
+    habit_list(&w, "C", "startup").unwrap();
+    w.hook(&["habits"], "C", json!({"source": "compact", "cwd": wt}));
+    let (tool, input) = edit(&w.folder);
+    let text = called(&w, "C", tool, input, json!({"cwd": wt}));
+    assert_eq!(text, payments_text(), "the start folder keeps its rules");
 }
 
 #[test]

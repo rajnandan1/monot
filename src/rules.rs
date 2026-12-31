@@ -1,7 +1,8 @@
 //! A repo rule's `when` entries, and the showing of a rule that the start list left out, once a tool call touches them.
 
+use std::collections::HashMap;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
@@ -206,9 +207,25 @@ pub(crate) fn commands(line: &str) -> Vec<Vec<String>> {
     all
 }
 
+fn of_repo(path: &Path, repo: &str) -> Option<crate::git::Repo> {
+    crate::git::Repo::find(crate::git::clean(path).to_str()?).filter(|r| r.identity == repo)
+}
+
+/// Whether a `gh` command names another repo than `repo` with `-R` or `--repo`, so it does no work on this one.
+fn another_repo(words: &[String], repo: &str) -> bool {
+    let options = &words[..words.iter().position(|word| word == "--").unwrap_or(words.len())];
+    let mut named = options.iter().enumerate().filter_map(|(i, word)| match word.as_str() {
+        "-R" | "--repo" => options.get(i + 1).map(String::as_str),
+        word => word.strip_prefix("--repo=").or_else(|| word.strip_prefix("-R")).map(|v| v.trim_start_matches('=')),
+    });
+    // A repo name has no space, which tells it from a title or a body that starts with the flag.
+    let named = named.rfind(|v| v.contains('/') && !v.contains(char::is_whitespace));
+    words[0] == "gh" && named.is_some_and(|v| !format!("/{repo}").ends_with(&format!("/{}", crate::git::normalize(v))))
+}
+
 /// The paths of one tool call, and its commands with the folder that each one runs in. Codex names a file only in a shell
 /// command or an apply_patch.
-fn touched(input: &Value, roots: &[PathBuf]) -> (Vec<PathBuf>, Vec<(PathBuf, Vec<String>)>) {
+fn touched(input: &Value, roots: &[PathBuf], repo: &str) -> (Vec<PathBuf>, Vec<(PathBuf, Vec<String>)>) {
     let cwd = PathBuf::from(input["cwd"].as_str().unwrap_or(""));
     let args = &input["tool_input"];
     let at = |dir: &Path, path: &str| match path.strip_prefix("~/") {
@@ -225,7 +242,7 @@ fn touched(input: &Value, roots: &[PathBuf]) -> (Vec<PathBuf>, Vec<(PathBuf, Vec
     if input["tool_name"] != "apply_patch" {
         // None once a `cd` has left the repo for a folder that relative paths must not be read from.
         let (mut dir, mut outer) = (Some(cwd.clone()), vec![]);
-        let under_home = |rest: &str| Some(crate::user_home().join(rest)).filter(|p| inside(p, roots).is_some());
+        let under_home = |rest: &str| Some(crate::user_home().join(rest)).filter(|p| inside(p, roots).is_some() || of_repo(p, repo).is_some());
         for words in commands(text) {
             match words.iter().map(String::as_str).collect::<Vec<_>>()[..] {
                 ["("] => outer.push(dir.clone()),
@@ -238,6 +255,7 @@ fn touched(input: &Value, roots: &[PathBuf]) -> (Vec<PathBuf>, Vec<(PathBuf, Vec
                         None => Some(dir.unwrap_or_default().join(to)).filter(|p| p.is_absolute()),
                     }
                 }
+                _ if another_repo(&words, repo) => {}
                 _ => {
                     let from = dir.clone().unwrap_or_default();
                     paths.extend(words.iter().filter(|w| !w.starts_with('-')).map(|w| at(&from, w)).filter(|p| p.is_absolute()));
@@ -251,16 +269,7 @@ fn touched(input: &Value, roots: &[PathBuf]) -> (Vec<PathBuf>, Vec<(PathBuf, Vec
 
 /// The path from the repo root (empty for the root), or None for a path outside it.
 fn inside(path: &Path, roots: &[PathBuf]) -> Option<String> {
-    let mut clean = PathBuf::new();
-    for part in path.components() {
-        match part {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                clean.pop();
-            }
-            part => clean.push(part),
-        }
-    }
+    let clean = crate::git::clean(path);
     let under = |p: &Path| roots.iter().find_map(|r| Some(p.strip_prefix(r).ok()?.to_string_lossy().into_owned()));
     under(&clean).or_else(|| under(&fs::canonicalize(&clean).ok()?))
 }
@@ -338,33 +347,54 @@ pub fn due(input: &Value, sid: &str) -> Option<(String, Value)> {
     let _ = fs::File::options().write(true).open(&file).and_then(|f| f.set_modified(std::time::SystemTime::now()));
     let agent = &input["agent_id"];
     let context = if agent.is_null() { "main" } else { agent.as_str().filter(|a| crate::plain(a))? };
-    let roots: Vec<PathBuf> = list["roots"].as_array()?.iter().filter_map(|r| r.as_str().map(PathBuf::from)).collect();
-    let (paths, ran) = touched(input, &roots);
-    let files: Vec<String> = paths.iter().filter_map(|p| inside(p, &roots)).filter(|rest| !rest.is_empty()).collect();
-    let dir = searched(input).and_then(|d| inside(&d, &roots));
-    let near = |dir: &str, folders: &[String]| {
+    let start: Vec<PathBuf> = list["roots"].as_array()?.iter().filter_map(|r| r.as_str().map(PathBuf::from)).collect();
+    let rules = list["rules"].as_array()?;
+    // Each address starts with the repo identity, because the file holds this repo's rules only.
+    let (repo, _) = rules.first()?["address"].as_str()?.rsplit_once('/')?;
+    let (paths, ran) = touched(input, &start, repo);
+    let first = start.first()?;
+    let mut asked = HashMap::new();
+    // The path from the top of the worktree of this repo that holds it, and that top. The nearest `.git` decides outside the
+    // start folder, so another repo stays out even below a worktree. One lookup for each, because a lookup can start `git`.
+    let mut below = |path: &Path| {
+        if let Some(rest) = inside(path, &start) {
+            return Some((rest, first.clone()));
+        }
+        let clean = crate::git::clean(path);
+        let top = clean.ancestors().find(|a| a.join(".git").exists())?.to_path_buf();
+        let ours = *asked.entry(top.clone()).or_insert_with(|| of_repo(&top, repo).is_some());
+        inside(path, &roots(&top)).filter(|_| ours).map(|rest| (rest, top))
+    };
+    let files: Vec<String> = paths.iter().filter_map(|p| Some(below(p)?.0)).filter(|rest| !rest.is_empty()).collect();
+    let dir = searched(input).and_then(|d| Some(below(&d)?.0));
+    let ran: Vec<_> = ran.into_iter().filter_map(|(dir, words)| Some((below(&dir)?, words))).collect();
+    let near = |dir: &str, root: &Path, folders: &[String]| {
         // A worktree inside the repo has a top folder of its own.
-        let top = Path::new(dir).ancestors().find(|a| roots[0].join(a).join(".git").exists()).unwrap_or(Path::new(""));
+        let top = Path::new(dir).ancestors().find(|a| root.join(a).join(".git").exists()).unwrap_or(Path::new(""));
         let dir = Path::new(dir).strip_prefix(top).unwrap_or(Path::new(dir));
         folders.iter().any(|f| Path::new(f).starts_with(dir) || dir.starts_with(f))
     };
-    // A command of two words, such as `make test`, does other work in each folder, so it counts only at, in or above one of
-    // `folders`, when there are any. A longer one names its own target.
-    let matches = |entry: &str, folders: &[String]| match entry.split_once(':') {
+    // A command of two words, such as `make test`, does other work in each folder, so it counts only at, in or above a folder
+    // that `text` names in its worktree, when it names any. A longer one names its own target.
+    let matches = |entry: &str, text: Option<&str>| match entry.split_once(':') {
         Some(("file", glob)) => files.iter().any(|f| file_matches(glob, f)) || dir.as_ref().is_some_and(|d| folder_matches(glob, d)),
         Some(("run", first)) => {
             let first: Vec<&str> = first.split(' ').collect();
-            ran.iter().any(|(dir, words)| {
+            ran.iter().any(|((dir, root), words)| {
+                let in_folder = |text| {
+                    let folders = folders_in(text, root);
+                    folders.is_empty() || near(dir, root, &folders)
+                };
                 words.len() >= first.len()
                     && words.iter().zip(&first).all(|(a, b)| a == b)
-                    && inside(dir, &roots).is_some_and(|dir| first.len() > 2 || folders.is_empty() || near(&dir, folders))
+                    && (first.len() > 2 || text.is_none_or(in_folder))
             })
         }
         _ => false,
     };
 
     let (mut lines, mut memories, mut entries, mut size) = (Vec::new(), Vec::new(), Vec::new(), 0);
-    for rule in list["rules"].as_array()? {
+    for rule in rules {
         if lines.len() == MAX_RULES {
             break;
         }
@@ -372,7 +402,7 @@ pub fn due(input: &Value, sid: &str) -> Option<(String, Value)> {
             continue;
         }
         let when = rule["when"].as_array().into_iter().flatten().filter_map(Value::as_str);
-        let Some(address) = rule["address"].as_str().filter(|_| when.clone().any(|e| matches(e, &[]))) else {
+        let Some(address) = rule["address"].as_str().filter(|_| when.clone().any(|e| matches(e, None))) else {
             continue;
         };
         let claim = folder().join(format!("{sid}.{context}.{}.shown", address.rsplit('/').next().unwrap_or_default()));
@@ -387,8 +417,8 @@ pub fn due(input: &Value, sid: &str) -> Option<(String, Value)> {
         let memory = index::parse(&text);
         // The rule file holds the entries of the session's start, and the rule may name other work now.
         let current = entries_of(&memory, &memory.description);
-        let folders = if memory.when.is_empty() { folders_in(&format!("{}\n{}", memory.description, memory.body), &roots[0]) } else { vec![] };
-        let Some(hit) = when.clone().find(|e| matches(e, &folders) && current.iter().any(|c| c == e)) else { continue };
+        let text = memory.when.is_empty().then(|| format!("{}\n{}", memory.description, memory.body));
+        let Some(hit) = when.clone().find(|e| matches(e, text.as_deref()) && current.iter().any(|c| c == e)) else { continue };
         let (whose, yields) = match memory.by {
             Rank::You => ("the user's rule", ""),
             _ => ("a rule", " Where it disagrees with a rule in the user's own words, the user's rule wins."),

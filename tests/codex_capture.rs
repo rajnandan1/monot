@@ -810,6 +810,20 @@ fn carry_a_fork_into_another_checkout_still_gets_its_parents_left_out_rules() {
 }
 
 #[test]
+fn carry_a_fork_of_a_compacted_session_still_saves_its_answer() {
+    let w = World::new("carry-compacted");
+    let mut a = Sess::new(&w, A, &w.folder, json!({}));
+    w.start(&a, "startup");
+    a.turn(&w, GOAL, "Step 1 done.");
+    w.start(&a, "compact");
+    let b = Sess::new(&w, B, &w.folder, json!({"forked_from_id": A}));
+    w.start(&b, "fork");
+    append(&b.path, &turn_lines(1, "go on", "Step 2 done."));
+    w.stop(&b, "Step 2 done.");
+    assert_eq!(answer_of(&w.record("feat--x").unwrap()), "Step 2 done.");
+}
+
+#[test]
 fn carry_hand_off_to_a_worktree_on_the_same_branch_goes_on_with_the_old_sessions_record() {
     let w = World::new("carry-back");
     let mut a = Sess::new(&w, A, &w.folder, json!({}));

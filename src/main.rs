@@ -713,6 +713,10 @@ fn begin(input: &Value, sid: &str) -> Result<Option<String>> {
     let (_lock, mut s) = load_session(sid)?;
     match source {
         "compact" => {
+            // The emptied ledger pushes each handoff record again, and the session still knows the ones it had.
+            let had = ["held", "ledger"].iter().filter_map(|key| s[*key].as_array()).flatten();
+            let held: HashSet<&str> = had.filter_map(Value::as_str).filter(|a| a.contains("/handoffs/")).collect();
+            s["held"] = json!(held);
             s["ledger"] = json!([]);
             s["picks"] = json!(0);
             s["grepped"] = json!([]);
@@ -765,8 +769,10 @@ fn fork_copy(input: &Value, sid: &str, s: &mut Value) {
     if old["repo"] != s["repo"] {
         return;
     }
-    if old["ledger"].is_array() {
-        s["ledger"] = old["ledger"].clone();
+    for key in ["ledger", "held"] {
+        if old[key].is_array() {
+            s[key] = old[key].clone();
+        }
     }
     if old["given"].is_array() {
         s["given"] = old["given"].clone();
@@ -1615,7 +1621,7 @@ fn read_record(path: &Path) -> Result<Option<Record>> {
     }
 }
 
-/// A context window that has not seen an existing record (neither pushed nor created it) merges partially,
+/// A session that has not had an existing record (pushed or created, also before a compaction) merges partially,
 /// so the record's last ask and answer stay the earlier session's until the push.
 fn write_record(
     repo: &git::Repo,
@@ -1699,7 +1705,8 @@ fn write_record(
         return Ok(());
     }
     let fresh = old.is_none();
-    let full = fresh || seen(s, &address);
+    let held = s["held"].as_array().is_some_and(|h| h.iter().any(|a| a == address.as_str()));
+    let full = fresh || held || seen(s, &address);
     let waiting = s["waiting"].as_str().map(Record::parse).filter(|p| p.repo == repo.identity);
     let now = record::iso_ms(now_ms());
     if current && !holds
@@ -1884,9 +1891,11 @@ fn move_handoff(repo: &git::Repo, dir: &Path, event: &git::Rename, new: &str, s:
 }
 
 fn move_ledger(s: &mut Value, old: &str, new: &str) {
-    if let Some(ledger) = s["ledger"].as_array_mut() {
-        for entry in ledger.iter_mut().filter(|entry| **entry == old) {
-            *entry = json!(new);
+    for key in ["ledger", "held"] {
+        if let Some(list) = s.get_mut(key).and_then(Value::as_array_mut) {
+            for entry in list.iter_mut().filter(|entry| **entry == old) {
+                *entry = json!(new);
+            }
         }
     }
 }
