@@ -10329,6 +10329,7 @@ fn a_gh_command_that_names_another_repo_brings_none_of_this_repos_rules() {
         "gh pr create -R someone/apple",
         "gh pr create -R example.invalid/someone/app",
         "gh pr create -R other/repo --body-file web/notes.md",
+        "gh pr create -R other/repo --body '--repo=someone/app is this repo'",
     ] {
         assert_eq!(bash(&w, "no", command), "", "{command}");
     }
@@ -10338,6 +10339,8 @@ fn a_gh_command_that_names_another_repo_brings_none_of_this_repos_rules() {
         "gh pr create -R GitHub.com/someone/app",
         "gh pr create --repo https://github.com/someone/app.git",
         "gh pr create --title '-R is new'",
+        "gh pr create --title '-R/--repo handling'",
+        "gh pr create --fill -- -R other/repo",
     ];
     for (n, command) in commands.iter().enumerate() {
         let sid = format!("yes{n}");

@@ -213,11 +213,13 @@ fn of_repo(path: &Path, repo: &str) -> Option<crate::git::Repo> {
 
 /// Whether a `gh` command names another repo than `repo` with `-R` or `--repo`, so it does no work on this one.
 fn another_repo(words: &[String], repo: &str) -> bool {
-    let mut named = words.iter().enumerate().filter_map(|(i, word)| match word.as_str() {
-        "-R" | "--repo" => words.get(i + 1).map(String::as_str),
+    let options = &words[..words.iter().position(|word| word == "--").unwrap_or(words.len())];
+    let mut named = options.iter().enumerate().filter_map(|(i, word)| match word.as_str() {
+        "-R" | "--repo" => options.get(i + 1).map(String::as_str),
         word => word.strip_prefix("--repo=").or_else(|| word.strip_prefix("-R")).map(|v| v.trim_start_matches('=')),
     });
-    let named = named.rfind(|v| v.contains('/'));
+    // A repo name has no space, which tells it from a title or a body that starts with the flag.
+    let named = named.rfind(|v| v.contains('/') && !v.contains(char::is_whitespace));
     words[0] == "gh" && named.is_some_and(|v| !format!("/{repo}").ends_with(&format!("/{}", crate::git::normalize(v))))
 }
 
