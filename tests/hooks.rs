@@ -10316,6 +10316,39 @@ fn a_rule_without_a_when_line_arrives_only_for_its_own_command_in_its_own_folder
 }
 
 #[test]
+fn a_gh_command_that_names_another_repo_brings_none_of_this_repos_rules() {
+    let (w, repo) = crowded_world("midwork-gh");
+    old_rule(&w, &repo, "pr-title", 0, "when: run:gh pr create\n", "Start a PR title with the area");
+    old_rule(&w, &repo, "web-payments", 0, "when: file:web/**\nby: you\n", PAYMENTS);
+    habit_list(&w, "no", "startup").unwrap();
+    for command in [
+        "gh pr create -R other/repo",
+        "gh pr create --repo other/repo --fill",
+        "gh pr create --repo=other/repo",
+        "gh pr create -Rother/repo",
+        "gh pr create -R someone/apple",
+        "gh pr create -R example.invalid/someone/app",
+        "gh pr create -R other/repo --body-file web/notes.md",
+    ] {
+        assert_eq!(bash(&w, "no", command), "", "{command}");
+    }
+    let commands = [
+        "gh pr create -R someone/app",
+        "gh pr create --repo=Someone/App",
+        "gh pr create -R GitHub.com/someone/app",
+        "gh pr create --repo https://github.com/someone/app.git",
+        "gh pr create --title '-R is new'",
+    ];
+    for (n, command) in commands.iter().enumerate() {
+        let sid = format!("yes{n}");
+        habit_list(&w, &sid, "startup").unwrap();
+        assert!(bash(&w, &sid, command).contains("/pr-title)"), "{command}");
+    }
+    habit_list(&w, "grep", "startup").unwrap();
+    assert_eq!(bash(&w, "grep", "grep -R other/repo web/a.js"), payments_text(), "-R means something else in grep");
+}
+
+#[test]
 fn a_rule_is_shown_once_per_context_and_again_after_a_new_one() {
     let (w, repo) = crowded_world("midwork-once");
     old_rule(&w, &repo, "web-payments", 0, "when: file:web/**\nby: you\n", PAYMENTS);

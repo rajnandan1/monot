@@ -206,9 +206,19 @@ pub(crate) fn commands(line: &str) -> Vec<Vec<String>> {
     all
 }
 
+/// Whether a `gh` command names another repo than `repo` with `-R` or `--repo`, so it does no work on this one.
+fn another_repo(words: &[String], repo: &str) -> bool {
+    let mut named = words.iter().enumerate().filter_map(|(i, word)| match word.as_str() {
+        "-R" | "--repo" => words.get(i + 1).map(String::as_str),
+        word => word.strip_prefix("--repo=").or_else(|| word.strip_prefix("-R")).map(|v| v.trim_start_matches('=')),
+    });
+    let named = named.rfind(|v| v.contains('/'));
+    words[0] == "gh" && named.is_some_and(|v| !format!("/{repo}").ends_with(&format!("/{}", crate::git::normalize(v))))
+}
+
 /// The paths of one tool call, and its commands with the folder that each one runs in. Codex names a file only in a shell
 /// command or an apply_patch.
-fn touched(input: &Value, roots: &[PathBuf]) -> (Vec<PathBuf>, Vec<(PathBuf, Vec<String>)>) {
+fn touched(input: &Value, roots: &[PathBuf], repo: &str) -> (Vec<PathBuf>, Vec<(PathBuf, Vec<String>)>) {
     let cwd = PathBuf::from(input["cwd"].as_str().unwrap_or(""));
     let args = &input["tool_input"];
     let at = |dir: &Path, path: &str| match path.strip_prefix("~/") {
@@ -238,6 +248,7 @@ fn touched(input: &Value, roots: &[PathBuf]) -> (Vec<PathBuf>, Vec<(PathBuf, Vec
                         None => Some(dir.unwrap_or_default().join(to)).filter(|p| p.is_absolute()),
                     }
                 }
+                _ if another_repo(&words, repo) => {}
                 _ => {
                     let from = dir.clone().unwrap_or_default();
                     paths.extend(words.iter().filter(|w| !w.starts_with('-')).map(|w| at(&from, w)).filter(|p| p.is_absolute()));
@@ -339,7 +350,10 @@ pub fn due(input: &Value, sid: &str) -> Option<(String, Value)> {
     let agent = &input["agent_id"];
     let context = if agent.is_null() { "main" } else { agent.as_str().filter(|a| crate::plain(a))? };
     let roots: Vec<PathBuf> = list["roots"].as_array()?.iter().filter_map(|r| r.as_str().map(PathBuf::from)).collect();
-    let (paths, ran) = touched(input, &roots);
+    let rules = list["rules"].as_array()?;
+    // Each address starts with the repo identity, because the file holds this repo's rules only.
+    let (repo, _) = rules.first()?["address"].as_str()?.rsplit_once('/')?;
+    let (paths, ran) = touched(input, &roots, repo);
     let files: Vec<String> = paths.iter().filter_map(|p| inside(p, &roots)).filter(|rest| !rest.is_empty()).collect();
     let dir = searched(input).and_then(|d| inside(&d, &roots));
     let near = |dir: &str, folders: &[String]| {
@@ -364,7 +378,7 @@ pub fn due(input: &Value, sid: &str) -> Option<(String, Value)> {
     };
 
     let (mut lines, mut memories, mut entries, mut size) = (Vec::new(), Vec::new(), Vec::new(), 0);
-    for rule in list["rules"].as_array()? {
+    for rule in rules {
         if lines.len() == MAX_RULES {
             break;
         }
