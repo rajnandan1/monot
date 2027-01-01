@@ -25,7 +25,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7.0.1
       - name: Self-check the fill script
         run: sh .github/scripts/fill-site.test.sh
       - name: Fill in the star count, the version and the eval numbers
