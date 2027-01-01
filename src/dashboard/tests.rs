@@ -2636,7 +2636,11 @@ fn the_token_panel_says_when_tokens_are_not_counted() {
     let calls = json!({"model_tokens": {"picks": {"runs": 3, "input": 0, "output": 0}}});
     d.daily.rows.last_mut().unwrap().1["opencode"] = calls;
     let got = screen(&mut d, 100, 36);
-    assert!(got.contains("own tokens without OpenCode · 5.7M · 0.90 USD "), "{got}");
+    assert!(got.contains("own model tokens · at least 5.7M · 0.90 USD "), "{got}");
+    let mut d = month();
+    d.daily.rows[0].1.as_object_mut().unwrap().remove("model_tokens");
+    let got = screen(&mut d, 100, 36);
+    assert!(got.contains("own model tokens · at least 5.6M · 0.90 USD "), "{got}");
     for (_, row) in &mut d.daily.rows {
         row.as_object_mut().unwrap().remove("model_tokens");
         (row["extraction_cost"], row["pick_cost"]) = (json!(0.0), json!(0.0));
