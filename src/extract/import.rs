@@ -556,7 +556,7 @@ fn import(repo: &git::Repo, input: &Value) -> Result<(Value, String), Fail> {
                 continue;
             }
             let handed: Vec<_> = named().flat_map(|r| r.handed.iter().cloned()).collect();
-            let Some(mut f) = screen.fact(v, &own, &scanner).filter(|_| screen.adopted(v, &own, &handed)) else { continue };
+            let Some(mut f) = screen.fact(v, &own, &[], &scanner).filter(|_| screen.adopted(v, &own, &handed)) else { continue };
             if f.kind == "state" && index::expires_from((row.at / 1000) as u64).as_str() <= today {
                 *screen.dropped.entry("expired").or_default() += 1;
                 continue;
