@@ -1,7 +1,7 @@
 {
   "name": "monot",
   "version": "0.45.0",
-  "description": "Tells your next coding session about the branch, the repo and you. Memory for Claude Code, Codex and OpenCode, with one handoff record per feature branch.",
+  "description": "Hands a new Claude Code session the state its task was left in by the last session",
   "author": {
     "name": "Raj Nandan Sharma"
   },
