@@ -1,6 +1,6 @@
 {
   "name": "monot",
-  "description": "Monot, a recall layer for Claude Code",
+  "description": "Tells your next coding session about the branch, the repo and you. Memory for Claude Code, Codex and OpenCode, with one handoff record per feature branch.",
   "owner": {
     "name": "Raj Nandan Sharma"
   },
@@ -8,7 +8,7 @@
     {
       "name": "monot",
       "source": "./plugin",
-      "description": "Hands a new Claude Code session the state its task was left in by the last session"
+      "description": "Tells your next coding session about the branch, the repo and you. Memory for Claude Code, Codex and OpenCode, with one handoff record per feature branch."
     }
   ]
 }
