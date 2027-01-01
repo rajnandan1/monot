@@ -1,6 +1,6 @@
 # Monot
 
-Monot gives a new Claude Code session the memory of your earlier ones.
+Monot tells your next Claude Code session about the branch, the repo and you.
 
 - It keeps one handoff record per Git branch: the goal, the tickets and PRs, the commands that Claude ran, your last request and Claude's last answer. When you open a new session and your prompt names the ticket, the PR or a file from that record, Claude gets the record together with your prompt.
 - It saves decisions, preferences and other lasting facts from past sessions as memories. With each prompt, Claude gets the few memories that match it. A model can choose one more in the background, which is called a pick.
