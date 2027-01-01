@@ -17,3 +17,9 @@ tokio = { version = "1", features = ["rt"] }
 sha2 = "0.11.0"
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "widget-calendar"] }
 time = { version = "0.3", default-features = false }
+
+# The tests start the debug binary again and again, and each start compiles regexes, which is slow in unoptimized crates.
+[profile.dev.package]
+aho-corasick.opt-level = 1
+regex-automata.opt-level = 1
+regex-syntax.opt-level = 1
