@@ -124,7 +124,7 @@ fn pick(input: &Value, sid: &str, line: &mut Value) -> crate::Result<Option<Valu
         .into_iter()
         .filter(|c| !crate::seen(&s, &c.address) && index::flag_note(c, now).is_none())
         .filter(|c| {
-            let why = crate::drop_reason(c, sid, repo.as_ref()).or_else(|| index::echo(c, prompt).then_some("echo"));
+            let why = crate::drop_reason(c, sid, repo.as_ref()).or_else(|| index::echo(c, prompt, true).then_some("echo"));
             if let Some(why) = why {
                 *left_out.entry(why).or_insert(0) += 1;
             }

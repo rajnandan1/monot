@@ -206,7 +206,9 @@ The one line that stands for a memory in an injection, a pick or a search result
 _Avoid_: injected line, memory line
 
 **Echo**:
-A candidate whose recall line names a path that the prompt also names, and adds at most 2 identifiers that the prompt lacks. An echo is never injected, and a pick never lists one.
+A candidate whose recall line names a path that the prompt also names and adds at most 2 identifiers that the prompt lacks. Local recall skips an echo, and a pick never lists one.
+
+For a pointer, Monot can match the same file without a final period, a leading `./` or a line number. For example, `Read src/retry.py` makes `The retry loop is in src/retry.py.` an echo.
 _Avoid_: repeat (that is a fact dedupe skips), skip rule (that stops a session or a prompt), duplicate
 
 **Score**:

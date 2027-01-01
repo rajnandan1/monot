@@ -71,7 +71,10 @@ Recalled memories from earlier sessions (Monot). They reflect what was true when
 <h2 id="the-gate">The gate</h2>
 <p>The gate decides which matches Monot injects:</p>
 <ul><li>At most 3 memories, about 400 tokens in all.</li><li>A score of 1.50 or more, the threshold.</li><li>Or a lower score when the memory shares a ticket ID, PR number or path with the prompt: the identifier rule.</li><li>Nothing while the index holds fewer than 10 memories, across all repos.</li></ul>
-<details class="more"><summary>Details</summary><p>Monot skips an echo: a memory whose line only points at a path that the prompt already names. Recall reads a PR URL as its number, such as 345, when it has 3 to 6 digits.</p></details>
+<details class="more"><summary>Details</summary>
+<p>Local recall and the background pick list skip an echo. Its recall line names a path in the prompt and adds at most 2 identifiers that the prompt lacks.</p>
+<p>For a pointer, Monot can match the same file without a final period, a leading <code>./</code> or a line number. For example, <code>Read src/retry.py</code> makes <code>The retry loop is in src/retry.py.</code> an echo.</p>
+<p>Recall reads a PR URL as its number, such as 345, when it has 3 to 6 digits.</p></details>
 <h2 id="grep-matches">Grep matches</h2>
 <p>When the assistant greps your old sessions, Monot adds up to 3 memories that hold the words it searches for. No model runs.</p>
 <div class="code code-wrap" data-copy-root><div class="code-bar"><span>example</span><button class="copy" type="button" aria-label="copy this code"><span>Copy</span></button></div><pre><code><span class="c"># the assistant runs</span>
