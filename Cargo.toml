@@ -2,7 +2,7 @@
 name = "monot"
 version = "0.45.0"
 edition = "2024"
-description = "A recall layer for Claude Code and Codex: hands a session the right past context, fast"
+description = "Tells your next coding session about the branch, the repo and you. Memory for Claude Code, Codex and OpenCode, with one handoff record per feature branch."
 repository = "https://github.com/rajnandan1/monot"
 license = "MIT"
 

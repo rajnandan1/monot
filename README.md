@@ -6,9 +6,23 @@
 
 **New session. Same train of thought.**
 
-Monot carries the goal, ticket, PR, commands and lessons from a Git branch into a fresh Claude Code, Codex or OpenCode session — without retyping them.
+Remembers the branch, the repo and you.
 
-Unlike resume, which continues an old conversation, Monot gives a fresh session branch-specific context.
+Monot is a memory plugin for Claude Code, Codex and OpenCode. A new session can read your code. It does not know that PR #48 is open, that you turned down the Redis lock because you run in two regions, or that you like small commits. So you type all of it again.
+
+Monot keeps that for the next session, in three places.
+
+- **The branch.** Each active feature branch has one handoff record: the goal, the ticket, the PR, the commands and the assistant's last answer. Monot updates it after every turn, without a model call.
+- **The repo.** Decisions with their reasons, approaches you rejected, and surprises in the code. Every branch shares them.
+- **You.** How you like to work, such as "keep commits small". Each new session gets that list at the start.
+
+On a prompt, Monot adds the few memories that match, and often none. When a memory is too short, the assistant can search your past sessions. A note about the status of work expires after 14 days, and a pointer to a deleted file is dropped.
+
+Claude Code, Codex and OpenCode share these memories, so a branch that you start in one can continue in another. Each memory is a Markdown file on your disk that you can read, edit or delete. To write and choose memories, Monot sends condensed session text to the model company that your session already uses, and [you can turn that off](#what-leaves-your-machine).
+
+Sometimes a memory that would help does not reach the session. [The public benchmark](https://monot.dev/#evals) shows each such case.
+
+Unlike `claude --resume`, which continues an old conversation, Monot gives a fresh session what it needs from the earlier ones.
 
 **Example (made up):** A fresh session on abc-12-empty-rows sees ticket ABC-12, PR #48 and the cargo test export command from an earlier handoff.
 
@@ -20,9 +34,9 @@ Unlike resume, which continues an old conversation, Monot gives a fresh session 
 
 About the name: from Assamese *mon* (মন, mind) + locative *-ot* — *monot* (মনত) means "in mind", the root of everyday phrases for remembering (*monot rakha*).
 
-Monot is a branch-aware memory plugin for Claude Code, Codex and OpenCode, the three coding agents that it supports, shipped as one Rust binary (`monot`). Codex here means the CLI and the desktop app on your own machine, not Codex cloud. Monot remembers what you were building, what you tried, and where you left off, so a fresh session gets the context of your Git branch back with your prompt. A task is one feature branch of one repo; `main` and `master` are never tasks.
+Monot supports Claude Code, Codex and OpenCode and ships as one Rust binary (`monot`). Codex here means the CLI and the desktop app on your own machine, not Codex cloud. A task is one feature branch of one repo; `main` and `master` are never tasks.
 
-Without Monot, opening a fresh context window (all the text the assistant sees at one time) means re-typing the ticket, PR number, commands, and debugging lessons. `claude --resume` helps when you want to continue an old conversation: it restores that session's history, or its compacted summary and the messages after it. In Codex, `codex resume` continues one. Monot helps when you want a fresh one. It works alongside `CLAUDE.md`, `AGENTS.md` and Claude Code's built-in auto memory (indexing built-in topic files read-only). It does not read Codex's own memories.
+`claude --resume` helps when you want to continue an old conversation: it restores that session's history, or its compacted summary and the messages after it. In Codex, `codex resume` continues one. Monot helps when you want a fresh one. It works alongside `CLAUDE.md`, `AGENTS.md` and Claude Code's built-in auto memory (indexing built-in topic files read-only). It does not read Codex's own memories.
 
 Everything Monot writes lives as plain Markdown files under `~/.monot/`, or under the folder named by `MONOT_HOME`. The paths below assume `~/.monot/`.
 

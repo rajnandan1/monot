@@ -4,21 +4,21 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Monot: Persistent Memory for Claude Code, Codex and OpenCode</title>
-<meta name="description" content="Monot gives Claude Code, Codex and OpenCode branch-aware memory across sessions. Recall decisions, commands and unfinished work with one Rust binary and local Markdown storage.">
+<meta name="description" content="Tells your next coding session about the branch, the repo and you. Memory for Claude Code, Codex and OpenCode, with one handoff record per feature branch.">
 <link rel="canonical" href="https://monot.dev/">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Monot">
 <meta property="og:title" content="Monot: Persistent Memory for Claude Code, Codex and OpenCode">
-<meta property="og:description" content="Monot gives Claude Code, Codex and OpenCode branch-aware memory across sessions. Recall decisions, commands and unfinished work with one Rust binary and local Markdown storage.">
+<meta property="og:description" content="Tells your next coding session about the branch, the repo and you. Memory for Claude Code, Codex and OpenCode, with one handoff record per feature branch.">
 <meta property="og:url" content="https://monot.dev/">
-<meta property="og:image" content="https://monot.dev/assets/og/home.png?v=2">
+<meta property="og:image" content="https://monot.dev/assets/og/home.png?v=3">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
-<meta property="og:image:alt" content="Monot: New session. Same train of thought. Branch-aware memory for Claude Code and Codex.">
+<meta property="og:image:alt" content="Monot: New session. Same train of thought. Remembers the branch, the repo and you.">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Monot: Persistent Memory for Claude Code, Codex and OpenCode">
-<meta name="twitter:description" content="Monot gives Claude Code, Codex and OpenCode branch-aware memory across sessions. Recall decisions, commands and unfinished work with one Rust binary and local Markdown storage.">
-<meta name="twitter:image" content="https://monot.dev/assets/og/home.png?v=2">
+<meta name="twitter:description" content="Tells your next coding session about the branch, the repo and you. Memory for Claude Code, Codex and OpenCode, with one handoff record per feature branch.">
+<meta name="twitter:image" content="https://monot.dev/assets/og/home.png?v=3">
 <meta name="theme-color" content="#FBFEE9">
 <link rel="icon" href="assets/favicon.svg?v=2" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -32,7 +32,7 @@
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
   "name": "Monot",
-  "description": "Branch-aware memory plugin for Claude Code, Codex and OpenCode. Keeps per-branch handoff records, extracts lasting project facts, and recalls relevant context from local Markdown files using one Rust binary.",
+  "description": "Tells your next coding session about the branch, the repo and you. Memory for Claude Code, Codex and OpenCode, with one handoff record per feature branch.",
   "url": "https://monot.dev/",
   "downloadUrl": "https://github.com/rajnandan1/monot/releases",
   "softwareVersion": "0.25.0",
@@ -70,7 +70,8 @@
     <div class="hero-band">
       <h1>New session.<br>Same train of thought.</h1>
       <div class="hero-side">
-        <p>Monot is a memory plugin for Claude Code, Codex and OpenCode. It writes down the state of each feature branch and the facts your project has taught you, then adds the matching ones to your prompt.</p>
+        <p><strong>Remembers the branch, the repo and you.</strong></p>
+        <p>Monot is a memory plugin for Claude Code, Codex and OpenCode. A new session can read your code. It does not know that PR #48 is open, that you turned down the Redis lock, or that you like small commits. Monot keeps that for the next session.</p>
         <div class="actions"><a class="btn" href="#install">Install Monot</a><a class="btn btn-quiet" id="film" href="assets/video/monot-launch.mp4">Watch in 42 seconds</a><noscript><a class="btn btn-quiet" href="#film-dialog">Film transcript</a></noscript></div>
       </div>
     </div>
@@ -118,21 +119,21 @@
   <section class="section wrap" id="how-it-works">
     <div class="lead">
       <h2>Git remembers what changed. <span>Monot helps your coding agent remember why.</span></h2>
-      <p>Monot keeps three kinds of memory, and your assistant can search your past sessions too. Each memory is a Markdown file that you can open, edit or delete.</p>
+      <p>Monot keeps what the next session needs in three places, and your assistant can search your past sessions too. Each memory is a Markdown file that you can open, edit or delete.</p>
     </div>
     <div class="cells">
       <div class="cell"><pre aria-hidden="true">handoffs/
 fix--ABC-12-empty-rows.md<mark>prs: #48</mark>paths: src/export.rs
 - cargo test export</pre>
-        <p><strong>The branch.</strong> Its goal, tickets, pull requests, paths and last answer. Saved after every turn, without a model call.</p></div>
+        <p><strong>The branch.</strong> Each active feature branch has one handoff record: the goal, tickets, pull requests, commands and last answer. Updated after every turn, without a model call.</p></div>
       <div class="cell"><pre aria-hidden="true">acme/exporter/
 no-redis-locks.md<mark>type: decision</mark>Rejected Redis locks to
 prevent duplicate exports</pre>
-        <p><strong>The repository.</strong> Decisions, gotchas and failed approaches, shared by every branch and worktree.</p></div>
+        <p><strong>The repo.</strong> Decisions with their reasons, approaches you rejected, and surprises in the code. Every branch and worktree shares them.</p></div>
       <div class="cell"><pre aria-hidden="true">global/
 small-commits.md<mark>type: preference</mark>Keep each commit to one
 logical change</pre>
-        <p><strong>Your habits.</strong> Preferences that you typed yourself, listed at the start of every session in every repository.</p></div>
+        <p><strong>You.</strong> How you like to work, in preferences that you typed yourself. Every new session gets that list at the start, in every repository.</p></div>
       <div class="cell"><pre aria-hidden="true">history
 query: "redis lock"<mark>1 turn found</mark>"Drop the Redis lock.
 Requests can reach two"</pre>

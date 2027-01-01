@@ -1,6 +1,6 @@
 # Monot
 
-> Persistent, branch-aware memory plugin for Claude Code, Codex and OpenCode. One Rust binary (`monot`), local Markdown storage under `~/.monot/`, seven hooks in Claude Code, six in Codex and a plugin in OpenCode, and six MCP tools. MIT licensed.
+> Tells your next coding session about the branch, the repo and you. Memory for Claude Code, Codex and OpenCode, with one handoff record per feature branch. One Rust binary (`monot`), local Markdown storage under `~/.monot/`, seven hooks in Claude Code, six in Codex and a plugin in OpenCode, and six MCP tools. MIT licensed.
 
 Repository: https://github.com/rajnandan1/monot
 Releases: https://github.com/rajnandan1/monot/releases

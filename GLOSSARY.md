@@ -1,6 +1,6 @@
 # Monot
 
-A recall layer for Claude Code, Codex and OpenCode: it hands a session the right past context at the right moment, without slowing the prompt. Where an entry says Claude, it means the assistant of the session, in Codex and OpenCode too.
+Memory for Claude Code, Codex and OpenCode: it tells your next coding session about the branch, the repo and you, without slowing the prompt. Where an entry says Claude, it means the assistant of the session, in Codex and OpenCode too.
 
 ## Language
 

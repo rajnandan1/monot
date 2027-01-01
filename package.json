@@ -1,7 +1,7 @@
 {
   "name": "@rajnandan1/monot",
   "version": "1.0.0",
-  "description": "Memory across sessions: a new session knows the decisions, preferences and open work of earlier ones",
+  "description": "Tells your next coding session about the branch, the repo and you. Memory for Claude Code, Codex and OpenCode, with one handoff record per feature branch.",
   "keywords": [
     "opencode",
     "opencode-plugin",
