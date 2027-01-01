@@ -70,7 +70,7 @@ monot doctor
 - `monot version` — print binary version
 - `monot import [--codex]` — read the repo's old sessions in the background and save their lasting facts as memories; in a session, type `monot import` as a prompt, or `/monot import` in OpenCode
 - `monot doctor` — check the install (binary, plugin, settings, login, repo, GitHub check; in Codex also hooks and sessions, in OpenCode sessions) and print the fix for each failure
-- `monot dashboard` — live terminal TUI (Overview 24 h, Live feed, Trends 30 d, health checks)
+- `monot dashboard` — live terminal TUI (Overview 24 h with what Monot learned, Live feed, Trends 30 d, health checks)
 - `monot why [N]`: for the last N prompts of this repo (default 5), which memories the search found, whether the assistant got each one, and why not
 - `monot stats [--memories] [FROM [TO]]` — daily counts, used signal, added tokens, and model tokens
 - `monot restore <address> [--to <n|time>]` — list and restore previous copies of rewritten memories

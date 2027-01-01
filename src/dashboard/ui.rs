@@ -17,7 +17,6 @@ pub(super) const RED: Color = Color::Rgb(248, 113, 113);
 pub(super) const TEXT: Color = Color::Rgb(215, 220, 229);
 pub(super) const DIM: Color = Color::Rgb(112, 121, 140);
 pub(super) const BORDER: Color = Color::Rgb(58, 66, 86);
-pub(super) const TRACK: Color = Color::Rgb(45, 49, 37);
 
 pub(super) fn fg(color: Color) -> Style {
     Style::new().fg(color)
@@ -58,29 +57,49 @@ pub(super) fn keyed(title: &str, items: &[(&'static str, Color)], width: u16) ->
     }
 }
 
+/// The columns that a text takes on screen. A Chinese or Japanese character takes two.
+fn columns(text: &str) -> usize {
+    text.chars().map(column).sum()
+}
+
+fn column(c: char) -> usize {
+    match c {
+        // It turns the character before it into an emoji of two columns.
+        '\u{fe0f}' => 1,
+        c if c.is_control() => 1,
+        c => Span::raw(c.encode_utf8(&mut [0; 4]) as &str).width(),
+    }
+}
+
+/// The longest start of a text that fits in `width` columns.
+fn start(text: &str, width: usize) -> &str {
+    let mut used = 0;
+    let end = text.char_indices().find(|(_, c)| {
+        used += column(*c);
+        used > width
+    });
+    &text[..end.map_or(text.len(), |(i, _)| i)]
+}
+
 pub(crate) fn cut(text: &str, width: usize) -> String {
     // Logged error text comes from outside, so no control character may reach the terminal.
     let clean: String = text
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
-    if clean.chars().count() <= width {
+    if columns(&clean) <= width {
         return clean;
     }
-    clean
-        .chars()
-        .take(width.saturating_sub(1))
-        .chain(['…'])
-        .collect()
+    format!("{}…", start(&clean, width.saturating_sub(1)))
 }
 
 /// Cuts a styled line to `width` columns.
 pub(super) fn fit(spans: Vec<Span<'static>>, width: usize) -> Line<'static> {
-    let total: usize = spans.iter().map(|s| s.content.chars().count()).sum();
+    let total: usize = spans.iter().map(|s| columns(&s.content)).sum();
     let mut left = width;
     let mut out = vec![];
     for s in spans {
-        let n = s.content.chars().count();
+        let n = columns(&s.content);
         if total <= width || n < left {
             left = left.saturating_sub(n);
             out.push(Span::styled(cut(&s.content, n), s.style));
@@ -96,20 +115,22 @@ pub(super) fn fit(spans: Vec<Span<'static>>, width: usize) -> Line<'static> {
 /// is split, so no character is dropped.
 pub(super) fn wrap(text: &str, first: usize, width: usize) -> Vec<String> {
     let mut out = vec![String::new()];
-    for word in cut(text, usize::MAX).split(' ') {
-        let mut word: Vec<char> = word.chars().collect();
+    for mut word in cut(text, usize::MAX).split(' ') {
         loop {
             let room = if out.len() == 1 { first } else { width };
             let line = out.last_mut().unwrap();
-            let used = line.chars().count();
-            let gap = usize::from(used > 0);
-            if used + gap + word.len() <= room {
-                line.extend((gap == 1).then_some(' ').into_iter().chain(word));
+            let used = columns(line);
+            let gap = if used > 0 { " " } else { "" };
+            if used + gap.len() + columns(word) <= room {
+                *line += gap;
+                *line += word;
                 break;
             }
             if used == 0 {
-                let rest = word.split_off(room.max(1).min(word.len()));
-                line.extend(word);
+                // At least one character, also where it does not fit, so that the loop ends.
+                let one = word.chars().next().map_or(0, char::len_utf8);
+                let (part, rest) = word.split_at(start(word, room).len().max(one));
+                *line += part;
                 word = rest;
                 if word.is_empty() {
                     break;
@@ -123,18 +144,18 @@ pub(super) fn wrap(text: &str, first: usize, width: usize) -> Vec<String> {
 
 /// `cut`, but a version that the cut would split is dropped whole.
 pub(super) fn cut_whole(text: &str, width: usize) -> String {
-    if text.chars().count() <= width {
+    if columns(text) <= width {
         return cut(text, width);
     }
-    let kept: String = text.chars().take(width.saturating_sub(1)).collect();
-    let start = kept.rfind(' ').map_or(0, |i| i + 1);
-    let token = text[start..].split(' ').next().unwrap_or("");
+    let kept = start(text, width.saturating_sub(1));
+    let from = kept.rfind(' ').map_or(0, |i| i + 1);
+    let token = text[from..].split(' ').next().unwrap_or("");
     let version = token
         .as_bytes()
         .windows(3)
         .any(|w| w[0].is_ascii_digit() && w[1] == b'.' && w[2].is_ascii_digit());
-    let end = if version && start + token.len() > kept.len() {
-        start
+    let end = if version && from + token.len() > kept.len() {
+        from
     } else {
         kept.len()
     };

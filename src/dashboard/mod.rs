@@ -6,7 +6,7 @@ mod trends;
 mod ui;
 
 use crate::doctor::waiting_line;
-use crate::{codex, extract, git, opencode, record, stats, update};
+use crate::{codex, extract, git, index, mcp, opencode, record, stats, update};
 use ratatui::Frame;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::layout::{Constraint, Layout, Rect};
@@ -30,9 +30,10 @@ pub const HELP: &str = "\
 Usage: monot dashboard
 
 Opens a live screen of what Monot does. The Overview tab shows how many prompts got a memory
-in the last 24 h, with three health checks. The Live feed tab shows what Monot did, one
-line at a time. The Trends tab shows the last 30 days. It only reads Monot's files and changes
-nothing. The keys are on its last line. Docs: https://monot.dev/docs/dashboard.html
+and what Monot learned in the last 24 h, the most used memories and the health checks. The
+Live feed tab shows what Monot did, one line at a time. The Trends tab shows the last 30 days.
+It only reads Monot's files and changes nothing. The keys are on its last line.
+Docs: https://monot.dev/docs/dashboard.html
 ";
 
 const HOUR_MS: i64 = 3_600_000;
@@ -120,6 +121,11 @@ fn day_number(day: &str) -> Option<i64> {
 /// The coding agents, as the log and the user name them. A log line of Claude Code names none.
 const AGENTS: [(&str, &str); 3] = [("", "Claude Code"), ("codex", "Codex"), ("opencode", "OpenCode")];
 
+/// The place in `AGENTS` of the coding agent that a log line names.
+fn agent_of(v: &Value) -> usize {
+    AGENTS.iter().position(|(agent, _)| v["coding_agent"] == *agent).unwrap_or(0)
+}
+
 #[derive(Clone)]
 struct Entry {
     seq: u64,
@@ -164,6 +170,8 @@ struct Log {
     /// Prompts, and prompts that got a memory, of each local day.
     days: HashMap<i64, (u64, u64)>,
     uses: Vec<Use>,
+    /// The time of the newest prompt that recall added a memory to.
+    found_at: Option<i64>,
 }
 
 impl Log {
@@ -242,13 +250,16 @@ impl Log {
             }
             Some("extract") => {
                 self.extract_arrived = true;
-                let worker = AGENTS.iter().position(|(agent, _)| v["coding_agent"] == *agent).unwrap_or(0);
+                let worker = agent_of(&v);
                 if v["skip"].is_null() && newer(&self.extract[worker]) {
                     self.extract[worker] = Some((at, v.clone()));
                 }
             }
             Some("recall") => {
                 let injected: Vec<&str> = injected(&v).collect();
+                if !stats::gate_injections(&v).is_empty() {
+                    self.found_at = Some(at);
+                }
                 for address in &injected {
                     self.used(at, now, &v, address);
                 }
@@ -346,6 +357,29 @@ impl Log {
             }
         }
     }
+}
+
+/// The memory that a log line wrote, and whether it changed an older one.
+fn learned(v: &Value) -> Option<(&str, bool)> {
+    let changed = match (v["event"].as_str()?, v["action"].as_str(), v["outcome"].as_str()) {
+        ("dedupe", Some("new"), _) | ("mcp", _, Some("stored")) => false,
+        ("dedupe", Some("replace"), _) | ("mcp", _, Some("replaced")) => true,
+        // A reconcile with a `why` was refused.
+        ("dedupe", Some("reconcile"), _) if v["why"].is_null() => true,
+        _ => return None,
+    };
+    Some((v["address"].as_str()?, changed))
+}
+
+/// What the memory at an address says, in one sentence. None when its file is gone.
+fn says(address: &str, home: &Path) -> Option<String> {
+    let (path, kind) = mcp::file_of(address, home, &crate::user_home())?;
+    let memory = index::parse(&fs::read_to_string(path).ok()?);
+    Some(match kind {
+        mcp::Kind::Handoff => "where the work on this branch stopped".into(),
+        _ if memory.description.is_empty() => memory.body.lines().next().unwrap_or("").into(),
+        _ => memory.description,
+    })
 }
 
 fn injected(v: &Value) -> impl Iterator<Item = &str> {
@@ -472,9 +506,13 @@ impl Tab {
     }
 }
 
+/// What each memory that a tab names says, by address. None for a memory whose file is gone.
+type Texts = HashMap<String, Option<String>>;
+
 /// What the live feed shows while it is paused.
 struct Paused {
     lines: Vec<Entry>,
+    texts: Texts,
     now: i64,
     newest_at: Option<i64>,
     since: u64,
@@ -501,6 +539,7 @@ struct Dash {
     unread: Vec<(&'static str, String)>,
     scanned_at: i64,
     daily: Daily,
+    texts: Texts,
     tab: Tab,
     narrow: bool,
     unfolded: bool,
@@ -529,6 +568,7 @@ impl Dash {
             unread: vec![],
             scanned_at: 0,
             daily: Daily::default(),
+            texts: HashMap::new(),
             tab: Tab::Overview,
             narrow: false,
             unfolded: false,
@@ -595,6 +635,26 @@ impl Dash {
         self.read_daily();
         self.log.lines.retain(|e| e.at >= now - DAY_MS);
         self.log.uses.retain(|u| u.at >= now - USES_MS);
+        self.read_texts(seq);
+    }
+
+    /// Reads each memory that a tab names once, and again after a log line that names it as written, flagged or deleted.
+    fn read_texts(&mut self, since: u64) {
+        for e in self.log.lines.iter().filter(|e| e.seq > since) {
+            if let Some(address) = e.v["address"].as_str() {
+                self.texts.remove(address);
+            }
+        }
+        let written = self.log.lines.iter().filter_map(|e| learned(&e.v)).map(|(address, _)| address);
+        for address in written.chain(self.log.uses.iter().map(|u| u.address.as_str())) {
+            if !self.texts.contains_key(address) {
+                self.texts.insert(address.to_string(), says(address, &self.home));
+            }
+        }
+    }
+
+    fn text(&self, address: &str) -> Option<&str> {
+        self.texts.get(address)?.as_deref()
     }
 
     /// The rows that the dashboard counted itself. The signature of the rows file stays, so only a newer file replaces them.
@@ -637,6 +697,7 @@ impl Dash {
     fn pause(&mut self) -> &mut Paused {
         self.paused.get_or_insert_with(|| Paused {
             lines: self.log.lines.clone(),
+            texts: self.texts.clone(),
             now: self.now,
             newest_at: self.log.newest_at,
             since: self.log.seq,
@@ -650,8 +711,7 @@ impl Dash {
         }
         self.pause();
         let rows = self.feed_height();
-        let paused = self.paused.as_ref().map_or(&self.log.lines, |p| &p.lines);
-        let view = self.feed(paused, true);
+        let view = self.feed(true);
         let anchor = self.paused.as_ref().map_or(u64::MAX, |p| p.anchor);
         let top = view.len().min(rows);
         let to = (feed::bottom(&view, anchor, rows) as isize)
@@ -710,7 +770,7 @@ impl Dash {
         false
     }
 
-    fn health(&self) -> [(&'static str, bool, String); 3] {
+    fn health(&self) -> [(&'static str, bool, String); 4] {
         let now = self.now;
         let errors: Vec<&Entry> = self
             .log
@@ -795,10 +855,16 @@ impl Dash {
                 );
             }
         }
+        let recall = match self.log.found_at {
+            Some(at) => format!("on · last added a memory {} ago", age(now - at)),
+            None => "on · added no memory yet".into(),
+        };
         [
             ("errors", !errors.is_empty(), error_text),
             ("extraction", late, text),
             ("updates", update_failed, binary),
+            // Never a warning: a long run of prompts that no memory fits is normal.
+            ("recall", false, recall),
         ]
     }
 

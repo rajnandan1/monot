@@ -1,30 +1,22 @@
 use super::ui::{
-    CYAN, DIM, GREEN, LIME, PEACH, SLATE, TEXT, TRACK, VIOLET, axis, bold, counted, cut, ends, fg,
-    keyed, line_set, nice_max, panel, short_name, span, spread, wrap,
+    CYAN, DIM, GREEN, LIME, PEACH, SLATE, TEXT, VIOLET, bold, counted, cut, fg, panel, short_name, span, wrap,
 };
-use super::{DAY_MS, Dash, HOUR_MS, injected};
+use super::{AGENTS, DAY_MS, Dash, agent_of, injected, last_part, learned};
 use crate::stats;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Style};
-use ratatui::symbols::Marker;
+use ratatui::style::Color;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::canvas::{Canvas, Points};
-use ratatui::widgets::{
-    Bar, BarChart, BarGroup, Chart, Gauge, Padding, Paragraph, Sparkline, Wrap,
-};
-use serde_json::Value;
+use ratatui::widgets::{Block, Padding, Paragraph, Wrap};
 use std::collections::{HashMap, HashSet};
-use std::f64::consts::TAU;
 
 pub(super) struct Prompt {
-    /// 0..24 for the 24 clock hours that end with the running one. The first one also holds what
-    /// is less than 24 h old and from before it.
-    slot: usize,
     pub(super) recall: bool,
     pub(super) pick_only: bool,
     /// Its recall line injected only pushed records, and no pick followed.
     pub(super) handoff: bool,
+    /// Its place in `AGENTS`.
+    agent: usize,
 }
 
 impl Prompt {
@@ -33,93 +25,58 @@ impl Prompt {
     }
 }
 
-/// The angle of each slice of the pie, or none when there is nothing to show.
-pub(super) fn slices(counts: [u64; 4]) -> Option<[f64; 4]> {
-    let total: u64 = counts.iter().sum();
-    (total > 0).then(|| counts.map(|c| c as f64 / total as f64 * TAU))
+/// The marks of the bar and its legend. Each has its own shade, so they also match without colour.
+const MARKS: [(&str, Color); 4] = [("█", LIME), ("▓", CYAN), ("▒", VIOLET), ("░", SLATE)];
+
+/// The columns of each part of a bar. They always add up to `width`.
+pub(super) fn parts(counts: [u64; 4], width: u64) -> [u64; 4] {
+    let total = counts.iter().sum::<u64>().max(1);
+    let (mut sum, mut from) = (0, 0);
+    counts.map(|count| {
+        sum += count;
+        let to = (sum * width + total / 2) / total;
+        to - std::mem::replace(&mut from, to)
+    })
 }
 
-/// The legend marks of the slices, each like the dots of its slice, so they match without colour.
-const MARKS: [(&str, Color); 4] = [("⣿", LIME), ("⠭", CYAN), ("⡇", VIOLET), ("⠅", SLATE)];
+/// The most used memories that the tab counts; more would push out the learned ones.
+const MOST_USED: usize = 10;
 
-/// A donut of braille dots, clockwise from the top: all dots, rows, columns, then a quarter.
-fn pie(frame: &mut Frame, area: Rect, angles: [f64; 4]) {
-    let (width, height) = (area.width * 2, area.height * 4);
-    let (cx, cy) = (f64::from(width - 1) / 2.0, f64::from(height - 1) / 2.0);
-    let outer = f64::from(width.min(height)) / 2.0;
-    let mut dots: [Vec<(f64, f64)>; 4] = Default::default();
-    let last = angles.iter().rposition(|&a| a > 0.0).unwrap_or(0);
-    for x in 0..width {
-        for y in 0..height {
-            let (dx, dy) = (f64::from(x) - cx, f64::from(y) - cy);
-            if !(outer * 0.5..=outer).contains(&dx.hypot(dy)) {
-                continue;
-            }
-            let angle = dx.atan2(dy).rem_euclid(TAU);
-            let mut end = 0.0;
-            let slice = angles.iter().position(|a| {
-                end += a;
-                angle < end
-            });
-            let slice = slice.unwrap_or(last);
-            // `y` counts from the bottom and `height` is a multiple of 4.
-            let painted = match slice {
-                0 => true,
-                1 => y % 2 == 1,
-                2 => x % 2 == 0,
-                _ => x % 2 == 0 && y % 2 == 1,
-            };
-            if painted {
-                dots[slice].push((f64::from(x), f64::from(y)));
-            }
-        }
+/// A head, then a label and a text beside it. A whole text wraps under its own start, and another is cut at one line.
+fn entry(head: Vec<Span<'static>>, label: (&str, Color), text: &str, width: usize, whole: bool) -> Vec<Line<'static>> {
+    let indent = Line::from(head.clone()).width();
+    let room = width.saturating_sub(indent);
+    let all = format!("{}{text}", label.0);
+    let mut parts = if whole { wrap(&all, room, room) } else { vec![cut(&all, room)] }.into_iter();
+    let first = parts.next().unwrap_or_default();
+    let split = first.char_indices().nth(label.0.chars().count()).map_or(first.len(), |(i, _)| i);
+    let mut line = head;
+    line.extend([span(first[..split].to_string(), label.1), span(first[split..].to_string(), TEXT)]);
+    let rest = parts.map(|part| Line::from(span(format!("{:indent$}{part}", ""), TEXT)));
+    std::iter::once(Line::from(line)).chain(rest).collect()
+}
+
+/// A panel of entries. Only whole entries show, and the last row counts the ones left out and says where they are.
+fn entries(frame: &mut Frame, area: Rect, block: Block, list: Vec<Vec<Line<'static>>>, none: &str, more: &str) {
+    let height = usize::from(block.inner(area).height);
+    if list.is_empty() {
+        frame.render_widget(Paragraph::new(none).wrap(Wrap { trim: true }).block(block), area);
+        return;
     }
-    let canvas = Canvas::default()
-        .marker(Marker::Braille)
-        .x_bounds([0.0, f64::from(width - 1)])
-        .y_bounds([0.0, f64::from(height - 1)])
-        .paint(|context| {
-            for (coords, (_, color)) in dots.iter().zip(MARKS) {
-                context.draw(&Points { coords, color });
-            }
-        });
-    frame.render_widget(canvas, area);
-}
-
-const DIGITS: [[&str; 3]; 11] = [
-    ["█▀█", "█ █", "▀▀▀"],
-    ["▀█ ", " █ ", "▀▀▀"],
-    ["▀▀█", "█▀▀", "▀▀▀"],
-    ["▀▀█", " ▀█", "▀▀▀"],
-    ["█ █", "▀▀█", "  ▀"],
-    ["█▀▀", "▀▀█", "▀▀▀"],
-    ["█▀▀", "█▀█", "▀▀▀"],
-    ["▀▀█", "  █", "  ▀"],
-    ["█▀█", "█▀█", "▀▀▀"],
-    ["█▀█", "▀▀█", "▀▀▀"],
-    ["▀ █", " █ ", "█ ▄"],
-];
-
-/// A percent in block digits, each pixel two cells wide.
-fn big(percent: u64) -> Vec<Line<'static>> {
-    let glyphs: Vec<usize> = percent
-        .to_string()
-        .bytes()
-        .map(|b| usize::from(b - b'0'))
-        .chain([10])
-        .collect();
-    (0..3)
-        .map(|row| {
-            let text: String = glyphs
-                .iter()
-                .map(|&g| {
-                    let wide: String = DIGITS[g][row].chars().flat_map(|c| [c, c]).collect();
-                    wide + "  "
-                })
-                .collect();
-            Line::styled(text, fg(LIME))
-        })
-        .collect()
+    let all: usize = list.iter().map(Vec::len).sum();
+    let room = if all > height && !more.is_empty() { height.saturating_sub(1) } else { height };
+    let (total, mut shown, mut lines) = (list.len(), 0, vec![]);
+    for entry in list {
+        if lines.len() + entry.len() > room {
+            break;
+        }
+        lines.extend(entry);
+        shown += 1;
+    }
+    if shown < total && !more.is_empty() {
+        lines.push(Line::from(span(format!("… {} more{more}", total - shown), DIM)));
+    }
+    frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
 fn dot((mark, color): (&'static str, Color), name: &str, count: u64) -> Vec<Span<'static>> {
@@ -149,97 +106,53 @@ impl Dash {
     /// The prompts of the last 24 h, by the reached rule.
     pub(super) fn prompts(&self) -> Vec<Prompt> {
         let picked: HashSet<u64> = self.log.lines.iter().filter_map(|e| e.owner).collect();
-        // The start of the running clock hour, from the local time of `now`.
-        let part = |at: usize| -> i64 {
-            self.clock
-                .get(at..at + 2)
-                .and_then(|p| p.parse().ok())
-                .unwrap_or(0)
-        };
-        let hour_start = self.now - (part(3) * 60 + part(6)) * 1000 - self.now.rem_euclid(1000);
         self.log
             .lines
             .iter()
             .filter(|e| e.v["event"] == "recall" && !self.elsewhere(e.repo.as_deref()))
             .map(|e| {
-                let back = if e.at >= hour_start {
-                    0
-                } else {
-                    (hour_start - e.at - 1) / HOUR_MS + 1
-                };
                 let recall = !stats::gate_injections(&e.v).is_empty();
                 let pick_only = !recall && picked.contains(&e.seq);
                 Prompt {
-                    slot: 23 - back.min(23) as usize,
                     recall,
                     pick_only,
                     handoff: !recall && !pick_only && injected(&e.v).next().is_some(),
+                    agent: agent_of(&e.v),
                 }
             })
             .collect()
     }
 
-    /// The local clock hour of a slot of the last 24.
-    fn slot_hour(&self, slot: usize) -> usize {
-        let now: usize = self
-            .clock
-            .get(..2)
-            .and_then(|h| h.parse().ok())
-            .unwrap_or(0);
-        (now + 1 + slot) % 24
-    }
-
     pub(super) fn overview(&self, frame: &mut Frame, area: Rect) {
-        let tall = area.height >= 30;
-        let large = tall && area.width >= 100;
         let prompts = self.prompts();
-        let legend = self.legend(&prompts);
-        // Below the large layout the legend wraps, inside 2 borders and 2 columns of padding.
-        let legend = if large {
-            legend.into_iter().map(Line::from).collect()
-        } else {
-            flow(legend, usize::from(area.width.saturating_sub(6)))
-        };
-        let hero_height = if large { 10 } else { 3 + legend.len() as u16 };
-        let columns = if area.width >= 110 {
-            [Constraint::Length(73), Constraint::Fill(1)]
-        } else {
-            [Constraint::Fill(1), Constraint::Fill(1)]
-        };
-        // Below 110 columns health gets 3 of 5 columns, and the rows its text needs.
-        let below = if area.width >= 110 {
-            columns
-        } else {
-            [Constraint::Fill(2), Constraint::Fill(3)]
-        };
-        let [_, health] = Layout::horizontal(below).areas(area);
-        // The charts above keep at least 4 rows.
-        let room = area.height.saturating_sub(hero_height + 4);
-        // The rows of the health panel: its lines, 2 borders; its text has 2 columns of padding.
-        let needed = |width: u16| self.health_lines(usize::from(width) - 4, true).len() as u16 + 2;
-        // Text too long for its column takes the whole row, in place of the most used memories.
-        let wide = needed(health.width) > room;
-        let usual = if tall { 13 } else { 8.min(area.height / 2) };
-        let bottom_height = needed(if wide { area.width } else { health.width })
-            .min(room)
-            .max(usual);
-        let [hero, middle, bottom] = Layout::vertical([
-            Constraint::Length(hero_height),
+        // 2 borders and 2 columns of padding on each side.
+        let facts = self.hero_lines(&prompts, usize::from(area.width.saturating_sub(6)));
+        let width = usize::from(area.width) - 4;
+        let hero = 2 + facts.len() as u16;
+        // A tall screen has room for whole sentences and each health check. A small one cuts a sentence at one line, and
+        // folds the checks that are fine.
+        let whole = area.height >= 30;
+        let checks = self.health_lines(width, whole);
+        let health = (checks.len() as u16 + 2).min(area.height.saturating_sub(hero + 3));
+        let (learned, used) = (self.learned(width, whole), self.most_used(width, whole));
+        let needed = |entries: &[Vec<Line>]| entries.iter().map(Vec::len).sum::<usize>().max(1) as u16 + 2;
+        let room = area.height - hero - health;
+        // Below 10 rows two panels would show a line or two each, so the learned memories take them all.
+        let used_height = if room < 10 { 0 } else { needed(&used).min((room / 2).max(room.saturating_sub(needed(&learned)))) };
+        let [top, middle, bottom, last] = Layout::vertical([
+            Constraint::Length(hero),
             Constraint::Fill(1),
-            Constraint::Length(bottom_height),
+            Constraint::Length(used_height),
+            Constraint::Length(health),
         ])
         .areas(area);
-        self.hero(frame, hero, &prompts, legend, large);
-        let [hours, time] = Layout::horizontal(columns).areas(middle);
-        self.per_hour(frame, hours, &prompts);
-        self.hook_time(frame, time, &prompts);
-        let [used, health] = Layout::horizontal(below).areas(bottom);
-        if wide {
-            self.health_panel(frame, bottom);
-        } else {
-            self.most_used(frame, used);
-            self.health_panel(frame, health);
+        self.hero(frame, top, &prompts, facts);
+        self.learned_panel(frame, middle, learned);
+        if used_height > 0 {
+            let block = panel("most used memories · 7 days").padding(Padding::horizontal(1));
+            entries(frame, bottom, block, used, "No memory used in the last 7 days.", "");
         }
+        health_panel(frame, last, checks);
     }
 
     /// By recall, by pick only, handoff record, no memory.
@@ -253,213 +166,102 @@ impl Dash {
         ]
     }
 
-    fn legend(&self, prompts: &[Prompt]) -> Vec<Vec<Span<'static>>> {
-        let [recall, pick, handoff, none] = Self::counts(prompts);
-        let pushes = self
-            .log
-            .lines
-            .iter()
-            .filter(|e| e.v["event"] == "pushed" && !self.elsewhere(e.repo.as_deref()))
-            .count() as u64;
-        vec![
-            dot(MARKS[0], "by recall", recall),
-            dot(MARKS[1], "by pick only", pick),
-            dot(MARKS[2], "handoff record", handoff),
-            dot(MARKS[3], "no memory", none),
-            // Pushes are no slice of the pie.
-            dot((" ", VIOLET), "pushes", pushes),
-        ]
-    }
-
-    fn hero(
-        &self,
-        frame: &mut Frame,
-        area: Rect,
-        prompts: &[Prompt],
-        legend: Vec<Line<'static>>,
-        large: bool,
-    ) {
-        let block = panel("prompts that got a memory · last 24 h").padding(Padding::horizontal(2));
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-        let all = prompts.len() as u64;
-        if all == 0 {
+    /// The lines under the title of the first panel: the bar, its legend, the coding agents and the useful rate.
+    fn hero_lines(&self, prompts: &[Prompt], width: usize) -> Vec<Line<'static>> {
+        if prompts.is_empty() {
             let message = self
                 .quiet_message(&self.log.lines, self.log.newest_at)
                 .filter(|_| self.log.error.is_some() || self.log.newest_at.is_none())
                 .unwrap_or_else(|| "No prompts in the last 24 h.".into());
-            frame.render_widget(Paragraph::new(message).wrap(Wrap { trim: true }), inner);
-            return;
+            let message = wrap(&message, width, width).into_iter().map(Line::from);
+            return message.chain(self.useful_line(width)).collect();
         }
         let counts = Self::counts(prompts);
-        let reached = all - counts[3];
-        let percent = reached * 100 / all;
-        let gauge = Gauge::default()
-            .ratio(reached as f64 / all as f64)
-            .use_unicode(true)
-            .gauge_style(Style::new().fg(LIME).bg(TRACK));
-        let count = format!(
-            "{reached} of {}",
-            counted(all as usize, "prompt", "prompts")
-        );
-        if !large {
-            let [bar, parts] =
-                Layout::vertical([Constraint::Length(1), Constraint::Fill(1)]).areas(inner);
-            let label = format!("{count} · {percent}%");
-            frame.render_widget(gauge.label(Span::styled(label, bold(TEXT))), bar);
-            frame.render_widget(Paragraph::new(legend), parts);
-            return;
-        }
-        let [donut, figure, rest] = Layout::horizontal([
-            Constraint::Length(18),
-            Constraint::Length(34),
-            Constraint::Fill(1),
-        ])
-        .areas(inner);
-        if let Some(angles) = slices(counts) {
-            pie(frame, donut, angles);
-        }
-        let [_, figure] =
-            Layout::vertical([Constraint::Length(2), Constraint::Length(3)]).areas(Rect {
-                x: figure.x + 2,
-                width: figure.width - 2,
-                ..figure
-            });
-        frame.render_widget(Paragraph::new(big(percent)), figure);
-        let [headline, _, bar, parts] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Length(5),
-        ])
-        .areas(rest);
-        let line = Line::from(vec![
-            Span::styled(count, bold(TEXT)),
-            span(" got a memory", DIM),
-        ]);
-        frame.render_widget(Paragraph::new(line), headline);
-        frame.render_widget(gauge.label(""), bar);
-        frame.render_widget(Paragraph::new(legend), parts);
-    }
+        let bar: Vec<Span> = MARKS
+            .into_iter()
+            .zip(parts(counts, width as u64))
+            .map(|((mark, color), columns)| span(mark.repeat(columns as usize), color))
+            .collect();
+        let names = ["by recall", "by pick only", "handoff record", "no memory"];
+        let legend = MARKS.into_iter().zip(names).zip(counts);
+        let mut lines = vec![Line::from(bar)];
+        lines.extend(flow(legend.map(|((mark, name), count)| dot(mark, name, count)).collect(), width));
 
-    fn per_hour(&self, frame: &mut Frame, area: Rect, prompts: &[Prompt]) {
-        let (mut all, mut reached) = ([0u64; 24], [0u64; 24]);
-        for p in prompts {
-            all[p.slot] += 1;
-            reached[p.slot] += u64::from(p.reached());
-        }
-        let peak = all.iter().copied().max().unwrap_or(0);
-        let title = if area.width >= 50 {
-            "prompts per hour · 24 h"
-        } else {
-            "per hour · 24 h"
-        };
-        let block = keyed(title, &[("all", SLATE), ("reached", LIME)], area.width)
-            .title_bottom(Line::styled(format!(" peak {peak} "), fg(DIM)).right_aligned());
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-        let peak = peak.max(1);
-        if inner.width >= 71 {
-            let bar = |n: u64, color| {
-                Bar::default()
-                    .value(n)
-                    .style(fg(color))
-                    .text_value(String::new())
-            };
-            let mut chart = BarChart::default()
-                .bar_width(1)
-                .bar_gap(0)
-                .group_gap(1)
-                .max(peak)
-                .label_style(fg(DIM));
-            for slot in 0..24 {
-                let name = if slot % 2 == 1 {
-                    format!("{:02}", self.slot_hour(slot))
-                } else {
-                    String::new()
-                };
-                chart = chart.data(
-                    BarGroup::default()
-                        .label(Line::from(name))
-                        .bars(&[bar(all[slot], SLATE), bar(reached[slot], LIME)]),
-                );
-            }
-            frame.render_widget(chart, inner);
-        } else {
-            let [top, bottom, axis] = Layout::vertical([
-                Constraint::Fill(1),
-                Constraint::Fill(1),
-                Constraint::Length(1),
-            ])
-            .areas(inner);
-            for (values, color, at) in [(&all, SLATE, top), (&reached, LIME, bottom)] {
-                let line = Sparkline::default()
-                    .data(spread(values, at.width))
-                    .max(peak)
-                    .style(fg(color));
-                frame.render_widget(line, at);
-            }
-            ends(frame, axis, &format!("{:02}:00", self.slot_hour(0)), "now");
-        }
-    }
-
-    fn hook_time(&self, frame: &mut Frame, area: Rect, prompts: &[Prompt]) {
-        let mut slots: Vec<Vec<&Value>> = vec![vec![]; 24];
-        let recalls = self
-            .log
-            .lines
-            .iter()
-            .filter(|e| e.v["event"] == "recall" && !self.elsewhere(e.repo.as_deref()));
-        for (e, p) in recalls.zip(prompts) {
-            slots[p.slot].push(&e.v);
-        }
-        let rows: Vec<(f64, i64, i64)> = slots
-            .iter()
-            .enumerate()
-            .filter(|(_, lines)| !lines.is_empty())
-            .map(|(slot, lines)| {
-                let row = serde_json::to_value(stats::count(lines)).unwrap_or_default();
-                let ms = |p: &str| row.pointer(p).and_then(Value::as_i64).unwrap_or(0);
-                (slot as f64, ms("/hook_ms/median"), ms("/hook_ms/p95"))
+        let agents: Vec<Vec<Span>> = (AGENTS.iter().enumerate())
+            .filter_map(|(i, (_, name))| {
+                let own: Vec<&Prompt> = prompts.iter().filter(|p| p.agent == i).collect();
+                let reached = own.iter().filter(|p| p.reached()).count();
+                (!own.is_empty()).then(|| vec![span(format!("{name} {reached} of {}", own.len()), TEXT)])
             })
             .collect();
-        let title = if area.width >= 40 {
-            "hook time · 24 h · log"
-        } else {
-            "hook ms · log"
-        };
-        let block = panel(title);
-        if rows.is_empty() {
-            let text = Paragraph::new("no recall in the last 24 h").block(block);
-            frame.render_widget(text, area);
-            return;
+        if agents.len() > 1 {
+            lines.extend(flow([vec![vec![span("by coding agent:", DIM)]], agents].concat(), width));
         }
-        // A log scale from 10 ms; anything faster sits on the axis.
-        let log = |ms: i64| (ms.max(10) as f64).log10();
-        let slowest = rows.iter().map(|r| r.2).max().unwrap_or(0);
-        let top = nice_max(slowest.max(100) as f64);
-        let p50: Vec<(f64, f64)> = rows.iter().map(|r| (r.0, log(r.1))).collect();
-        let p95: Vec<(f64, f64)> = rows.iter().map(|r| (r.0, log(r.2))).collect();
-        let block = keyed(title, &[("p50", LIME), ("p95", VIOLET)], area.width);
-        let chart = Chart::new(vec![line_set(&p95, VIOLET), line_set(&p50, LIME)])
-            .block(block)
-            .legend_position(None)
-            .x_axis(axis(
-                [0.0, 23.0],
-                vec![
-                    format!("{:02}:00", self.slot_hour(0)),
-                    format!("{:02}:00", self.slot_hour(12)),
-                    "now".into(),
-                ],
-            ))
-            .y_axis(axis(
-                [1.0, top.log10()],
-                vec!["10 ms".into(), format!("{top} ms")],
-            ));
-        frame.render_widget(chart, area);
+        lines.extend(self.useful_line(width));
+        lines
     }
 
-    fn most_used(&self, frame: &mut Frame, area: Rect) {
+    /// The useful rate of the last 30 days and of all repos, in the longest form that fits. None before the first
+    /// judged memory.
+    fn useful_line(&self, width: usize) -> Option<Line<'static>> {
+        let (yes, judged) = self.useful();
+        let percent = (yes * 100).checked_div(judged)?;
+        let rate = Span::styled(format!("useful rate {percent}%"), bold(GREEN));
+        let repos = if self.narrow { ", all repos" } else { "" };
+        let long = format!("the assistant used {yes} of the {judged} memories that Monot judged in 30 days{repos}");
+        let middle = format!("{yes} of {judged} judged memories used in 30 days{repos}");
+        let room = width.saturating_sub(rate.width() + 2);
+        let why = [long, middle].into_iter().find(|w| w.len() <= room).unwrap_or(format!("30 days{repos}"));
+        Some(Line::from(vec![rate, span(format!("  {why}"), DIM)]))
+    }
+
+    fn hero(&self, frame: &mut Frame, area: Rect, prompts: &[Prompt], lines: Vec<Line<'static>>) {
+        let counts = Self::counts(prompts);
+        let all: u64 = counts.iter().sum();
+        let mut block = panel("prompts that got a memory · last 24 h").padding(Padding::horizontal(2));
+        if let Some(percent) = ((all - counts[3]) * 100).checked_div(all) {
+            let share = format!(" {} of {all} · {percent}% ", all - counts[3]);
+            block = block.title(Line::styled(share, bold(LIME)).right_aligned());
+        }
+        frame.render_widget(Paragraph::new(lines).block(block), area);
+    }
+
+    /// The memories written in the last 24 h, newest first, each once. One whose file is gone is left out.
+    fn learned(&self, width: usize, whole: bool) -> Vec<Vec<Line<'static>>> {
+        let mut seen = HashSet::new();
+        let lines = self.log.lines.iter().rev().filter_map(|e| Some((e, learned(&e.v)?)));
+        lines
+            .filter(|(e, (address, _))| {
+                let home = address.rsplit_once('/').map(|(home, _)| home);
+                (!self.elsewhere(e.repo.as_deref()) || !self.elsewhere(home)) && seen.insert(*address)
+            })
+            .filter_map(|(e, (address, changed))| {
+                let repo = match address.rsplit_once('/')?.0 {
+                    "global" => "all repos",
+                    home => last_part(home),
+                };
+                let head = vec![
+                    span(format!("{}  ", e.time.get(..5).unwrap_or(&e.time)), DIM),
+                    span(format!("{:<13}", cut(repo, 12)), SLATE),
+                ];
+                let mark = if changed { "changed: " } else { "" };
+                Some(entry(head, (mark, DIM), self.text(address)?, width, whole))
+            })
+            .collect()
+    }
+
+    fn learned_panel(&self, frame: &mut Frame, area: Rect, learned: Vec<Vec<Line<'static>>>) {
+        let mut block = panel("learned · last 24 h").padding(Padding::horizontal(1));
+        if !learned.is_empty() {
+            let count = counted(learned.len(), "memory", "memories");
+            block = block.title(Line::styled(format!(" {count} "), bold(LIME)).right_aligned());
+        }
+        let none = "Nothing new in the last 24 h. Monot learns from a session after it ends, or when you ask to remember something.";
+        entries(frame, area, block, learned, none, " in the Live feed");
+    }
+
+    /// The memories that reached the assistant most often in 7 days, with what each says.
+    fn most_used(&self, width: usize, whole: bool) -> Vec<Vec<Line<'static>>> {
         let mut counts: HashMap<&str, u64> = HashMap::new();
         for u in &self.log.uses {
             if u.at >= self.now - 7 * DAY_MS && !self.elsewhere(u.repo.as_deref()) {
@@ -468,55 +270,21 @@ impl Dash {
         }
         let mut top: Vec<(&str, u64)> = counts.into_iter().collect();
         top.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-        let title = if area.width >= 31 {
-            "most used memories · 7 days"
-        } else {
-            "most used · 7 days"
-        };
-        let block = panel(title).padding(Padding::horizontal(1));
-        let inner = block.inner(area);
-        if top.is_empty() {
-            let text =
-                Paragraph::new("No memory used in the last 7 days.").wrap(Wrap { trim: true });
-            frame.render_widget(text.block(block), area);
-            return;
-        }
-        top.truncate(usize::from(inner.height));
-        let names: Vec<&str> = top.iter().map(|t| short_name(t.0)).collect();
-        let longest = names.iter().map(|n| n.chars().count()).max().unwrap_or(0);
-        let width = longest.min(usize::from(inner.width) * 3 / 5);
-        let bars: Vec<Bar> = top
-            .iter()
-            .zip(names)
-            .enumerate()
-            .map(|(rank, (&(_, n), name))| {
-                let color = if rank < 3 {
-                    LIME
-                } else {
-                    Color::Rgb(150, 166, 80)
-                };
-                Bar::default()
-                    .value(n)
-                    .label(Line::from(vec![
-                        span(format!("{:<width$}", cut(name, width)), TEXT),
-                        Span::styled(format!(" {n:>3}"), bold(color)),
-                    ]))
-                    .style(fg(color))
-                    .text_value(String::new())
+        top.truncate(MOST_USED);
+        top.iter()
+            .map(|&(address, n)| {
+                let (name, text) = (short_name(address), self.text(address).unwrap_or(""));
+                let name = if text.is_empty() { name.to_string() } else { format!("{name}: ") };
+                entry(vec![Span::styled(format!("{n:>3}  "), bold(LIME))], (&name, LIME), text, width, whole)
             })
-            .collect();
-        let chart = BarChart::horizontal(bars)
-            .bar_width(1)
-            .bar_gap(0)
-            .block(block);
-        frame.render_widget(chart, area);
+            .collect()
     }
 
-    /// The health checks as lines of `width` columns, none of them cut. The compact form starts
-    /// the text on the line of the check's name.
-    fn health_lines(&self, width: usize, compact: bool) -> Vec<Line<'static>> {
+    /// The health checks as lines of `width` columns, none of them cut. Without `whole`, one line names all that are fine.
+    fn health_lines(&self, width: usize, whole: bool) -> Vec<Line<'static>> {
+        let (shown, folded): (Vec<_>, Vec<_>) = self.health().into_iter().partition(|(_, warns, _)| whole || *warns);
         let mut lines = vec![];
-        for (name, warns, text) in self.health() {
+        for (name, warns, text) in shown {
             let (color, state, style) = if warns {
                 (PEACH, "warning", bold(PEACH))
             } else {
@@ -525,45 +293,29 @@ impl Dash {
             let mut head = vec![
                 span("● ", color),
                 Span::styled(format!("{name:<11}"), bold(TEXT)),
-                Span::styled(state, style),
+                Span::styled(format!("{state:<8}"), style),
             ];
-            let indent = width.saturating_sub(2);
-            let first = if compact {
-                // The dot, the name, the state and the space after it take 14 columns and the state.
-                width.saturating_sub(14 + state.len())
-            } else {
-                indent
-            };
-            let mut parts = wrap(&text, first, indent).into_iter();
-            if compact && let Some(part) = parts.next() {
-                head.push(span(format!(" {part}"), DIM));
-            }
+            // The dot, the name and the state take 21 columns.
+            let mut parts = wrap(&text, width.saturating_sub(21), width.saturating_sub(2)).into_iter();
+            head.extend(parts.next().map(|part| span(part, DIM)));
             lines.push(Line::from(head));
             lines.extend(parts.map(|part| Line::from(span(format!("  {part}"), DIM))));
         }
+        if !folded.is_empty() {
+            let names: Vec<&str> = folded.iter().map(|(name, ..)| *name).collect();
+            let names = Span::styled(names.join(", "), bold(TEXT));
+            lines.push(Line::from(vec![span("● ", GREEN), names, span(" fine", GREEN)]));
+        }
         lines
     }
+}
 
-    fn health_panel(&self, frame: &mut Frame, area: Rect) {
-        let block = panel("health").padding(Padding::horizontal(1));
-        let inner = block.inner(area);
-        frame.render_widget(block, area);
-        let (width, height) = (usize::from(inner.width), usize::from(inner.height));
-        let mut lines = self.health_lines(width, false);
-        if lines.len() > height {
-            lines = self.health_lines(width, true);
-        } else if height >= 12 && lines.len() + 2 <= height {
-            // A blank line before the second and the third check.
-            for i in (1..lines.len()).rev() {
-                if lines[i].spans[0].content == "● " {
-                    lines.insert(i, Line::default());
-                }
-            }
-        }
-        if lines.len() > height && height > 0 {
-            lines.truncate(height);
-            lines[height - 1] = Line::from(span("  …", DIM));
-        }
-        frame.render_widget(Paragraph::new(lines), inner);
+fn health_panel(frame: &mut Frame, area: Rect, mut lines: Vec<Line<'static>>) {
+    let block = panel("health").padding(Padding::horizontal(1));
+    let height = usize::from(block.inner(area).height);
+    if lines.len() > height && height > 0 {
+        lines.truncate(height);
+        lines[height - 1] = Line::from(span("  …", DIM));
     }
+    frame.render_widget(Paragraph::new(lines).block(block), area);
 }
