@@ -10,9 +10,10 @@ on:
 permissions:
   contents: write
 
+# A new push to a pull request cancels its older run. Runs on main wait for each other, so releases stay in order.
 concurrency:
   group: release-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   check:
@@ -89,7 +90,8 @@ jobs:
         if: runner.os == 'macOS'
         env:
           MONOT_BINARY: ${{ github.workspace }}/target/${{ matrix.target }}/release/monot
-        run: cd eval && python3 -m unittest
+        # Three files at a time. xargs fails when one file fails.
+        run: cd eval && printf '%s\n' test_*.py | xargs -P 3 -n 1 python3 -m unittest
 
       - name: Check that the binary prints the version
         run: test "$(target/${{ matrix.target }}/release/monot version)" = "$VERSION"
