@@ -5,7 +5,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use serde_json::json;
 use std::io::Write;
-use ui::{age, counted};
+use ui::{age, counted, fit, wrap};
 
 const APP: &str = "github.com/acme/app";
 const SHOP: &str = "github.com/acme/shop";
@@ -2628,4 +2628,70 @@ fn the_token_panel_names_a_cost_only_when_there_is_one() {
     assert!(got.contains("model tokens · 5.7M ") && !got.contains("USD"), "{got}");
     assert!(!screen(&mut d, 99, 36).contains("model tokens"));
     assert_eq!([950, 9999, 45_600, 5_000_000, 5_640_000].map(short), ["950", "9999", "45k", "5M", "5.6M"]);
+}
+
+#[test]
+fn the_token_panel_says_when_tokens_are_not_counted() {
+    let mut d = month();
+    let calls = json!({"model_tokens": {"picks": {"runs": 3, "input": 0, "output": 0}}});
+    d.daily.rows.last_mut().unwrap().1["opencode"] = calls;
+    let got = screen(&mut d, 100, 36);
+    assert!(got.contains("own tokens without OpenCode · 5.7M · 0.90 USD "), "{got}");
+    for (_, row) in &mut d.daily.rows {
+        row.as_object_mut().unwrap().remove("model_tokens");
+        (row["extraction_cost"], row["pick_cost"]) = (json!(0.0), json!(0.0));
+    }
+    let got = screen(&mut d, 100, 36);
+    assert!(got.contains("Monot's own model tokens · none counted "), "{got}");
+}
+
+#[test]
+fn a_memory_that_changes_does_not_change_the_paused_feed() {
+    let mut d = on(Tab::Live);
+    fact(&mut d, "14:24:00", APP, A, ("new", "port", "The port is 5432."));
+    d.filter = "5432".into();
+    press(&mut d, KeyCode::Char(' '));
+    let before = rows(&mut d, 120, 36);
+    assert!(before.iter().any(|r| r.contains("The port is 5432.")), "{before:?}");
+    fact(&mut d, "14:24:10", APP, A, ("replace", "port", "The port is 5433."));
+    assert_eq!(rows(&mut d, 120, 36), before);
+    press(&mut d, KeyCode::Char(' '));
+    assert!(!screen(&mut d, 120, 36).contains("The port is"));
+}
+
+#[test]
+fn the_filter_finds_the_coding_agent_of_a_line_without_a_session() {
+    let mut d = state();
+    d.tab = Tab::Live;
+    add(&mut d, "14:24:00", "", json!({"event": "extract", "stop": "new binary", "coding_agent": "codex"}));
+    d.filter = "codex".into();
+    assert_eq!(d.feed(true).len(), 1);
+}
+
+#[test]
+fn the_useful_rate_shows_on_a_day_without_prompts_and_always_with_its_days() {
+    let mut d = state();
+    d.daily.rows = vec![(d.today, judged_row(183, 310))];
+    d.log.newest_at = Some(now() - 2 * DAY_MS);
+    let got = screen(&mut d, 120, 36);
+    assert!(got.contains("No prompts in the last 24 h.") && got.contains("useful rate 59%  the assistant used 183 of the 310"), "{got}");
+    d.narrow = true;
+    let got = screen(&mut d, 70, 36);
+    assert!(got.contains("useful rate 59%  30 days, all repos"), "{got}");
+}
+
+#[test]
+fn a_wide_character_takes_two_columns() {
+    let says = "測試資料庫使用連接埠5433";
+    assert_eq!(cut(says, 24), says);
+    assert_eq!(cut(says, 23), "測試資料庫使用連接埠54…");
+    assert_eq!(cut(says, 8), "測試資…");
+    assert_eq!(wrap(says, 10, 10), ["測試資料庫", "使用連接埠", "5433"]);
+    assert_eq!(wrap("測試", 1, 1), ["測", "試"]);
+    assert_eq!(fit(vec!["測試".into(), "資料庫".into()], 8).width(), 7);
+
+    let mut d = state();
+    fact(&mut d, "14:24:00", APP, A, ("new", "port", &says.repeat(8)));
+    let got = screen(&mut d, 120, 36).replace([' ', '│', '\n'], "");
+    assert!(got.contains(&says.repeat(8)), "{got}");
 }

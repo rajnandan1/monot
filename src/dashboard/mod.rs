@@ -506,9 +506,13 @@ impl Tab {
     }
 }
 
+/// What each memory that a tab names says, by address. None for a memory whose file is gone.
+type Texts = HashMap<String, Option<String>>;
+
 /// What the live feed shows while it is paused.
 struct Paused {
     lines: Vec<Entry>,
+    texts: Texts,
     now: i64,
     newest_at: Option<i64>,
     since: u64,
@@ -535,8 +539,7 @@ struct Dash {
     unread: Vec<(&'static str, String)>,
     scanned_at: i64,
     daily: Daily,
-    /// What each memory that a tab names says, by address. None for a memory whose file is gone.
-    texts: HashMap<String, Option<String>>,
+    texts: Texts,
     tab: Tab,
     narrow: bool,
     unfolded: bool,
@@ -694,6 +697,7 @@ impl Dash {
     fn pause(&mut self) -> &mut Paused {
         self.paused.get_or_insert_with(|| Paused {
             lines: self.log.lines.clone(),
+            texts: self.texts.clone(),
             now: self.now,
             newest_at: self.log.newest_at,
             since: self.log.seq,
@@ -707,8 +711,7 @@ impl Dash {
         }
         self.pause();
         let rows = self.feed_height();
-        let paused = self.paused.as_ref().map_or(&self.log.lines, |p| &p.lines);
-        let view = self.feed(paused, true);
+        let view = self.feed(true);
         let anchor = self.paused.as_ref().map_or(u64::MAX, |p| p.anchor);
         let top = view.len().min(rows);
         let to = (feed::bottom(&view, anchor, rows) as isize)

@@ -345,12 +345,19 @@ fn memory_count(frame: &mut Frame, area: Rect, first: i64, rows: &[(i64, &Value)
     frame.render_widget(chart, area);
 }
 
-/// What Monot's own model calls used: tokens with cached input, and the cost when the provider names one.
+/// What Monot's own model calls used: tokens with cached input, and the cost when the provider names one. OpenCode
+/// gives neither.
 fn own_tokens(frame: &mut Frame, area: Rect, first: i64, rows: &[(i64, &Value)]) {
     let tokens = |row: &Value, of: &str| ["input", "output"].map(|k| num(row, &format!("/model_tokens/{of}/{k}"))).iter().sum();
     let days: Vec<(i64, [u64; 2])> = rows.iter().map(|&(i, row)| (i, TOKENS.map(|(of, _)| tokens(row, of)))).collect();
     let cost: f64 = rows.iter().flat_map(|(_, row)| [&row["extraction_cost"], &row["pick_cost"]]).filter_map(Value::as_f64).sum();
-    let mut title = format!("Monot's own model tokens · {}", short(days.iter().flat_map(|(_, day)| day).sum()));
+    let opencode = rows.iter().any(|(_, row)| TOKENS.iter().any(|(of, _)| num(row, &format!("/opencode/model_tokens/{of}/runs")) > 0));
+    let mut title = match days.iter().flat_map(|(_, day)| day).sum() {
+        0 => "Monot's own model tokens · none counted".into(),
+        // The long name does not fit beside a cost.
+        sum if opencode => format!("own tokens without OpenCode · {}", short(sum)),
+        sum => format!("Monot's own model tokens · {}", short(sum)),
+    };
     if cost > 0.0 {
         title += &format!(" · {cost:.2} USD");
     }

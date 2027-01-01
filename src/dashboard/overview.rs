@@ -173,7 +173,8 @@ impl Dash {
                 .quiet_message(&self.log.lines, self.log.newest_at)
                 .filter(|_| self.log.error.is_some() || self.log.newest_at.is_none())
                 .unwrap_or_else(|| "No prompts in the last 24 h.".into());
-            return wrap(&message, width, width).into_iter().map(Line::from).collect();
+            let message = wrap(&message, width, width).into_iter().map(Line::from);
+            return message.chain(self.useful_line(width)).collect();
         }
         let counts = Self::counts(prompts);
         let bar: Vec<Span> = MARKS
@@ -196,19 +197,22 @@ impl Dash {
         if agents.len() > 1 {
             lines.extend(flow([vec![vec![span("by coding agent:", DIM)]], agents].concat(), width));
         }
-        let (yes, judged) = self.useful();
-        if let Some(percent) = (yes * 100).checked_div(judged) {
-            let rate = Span::styled(format!("useful rate {percent}%"), bold(GREEN));
-            let repos = if self.narrow { ", all repos" } else { "" };
-            let why = [
-                format!("the assistant used {yes} of the {judged} memories that Monot judged in 30 days{repos}"),
-                format!("{yes} of {judged} judged memories used in 30 days{repos}"),
-            ];
-            let room = width.saturating_sub(rate.width() + 2);
-            let why = why.into_iter().find(|w| w.chars().count() <= room).unwrap_or_default();
-            lines.push(Line::from(vec![rate, span(format!("  {why}"), DIM)]));
-        }
+        lines.extend(self.useful_line(width));
         lines
+    }
+
+    /// The useful rate of the last 30 days and of all repos, in the longest form that fits. None before the first
+    /// judged memory.
+    fn useful_line(&self, width: usize) -> Option<Line<'static>> {
+        let (yes, judged) = self.useful();
+        let percent = (yes * 100).checked_div(judged)?;
+        let rate = Span::styled(format!("useful rate {percent}%"), bold(GREEN));
+        let repos = if self.narrow { ", all repos" } else { "" };
+        let long = format!("the assistant used {yes} of the {judged} memories that Monot judged in 30 days{repos}");
+        let middle = format!("{yes} of {judged} judged memories used in 30 days{repos}");
+        let room = width.saturating_sub(rate.width() + 2);
+        let why = [long, middle].into_iter().find(|w| w.len() <= room).unwrap_or(format!("30 days{repos}"));
+        Some(Line::from(vec![rate, span(format!("  {why}"), DIM)]))
     }
 
     fn hero(&self, frame: &mut Frame, area: Rect, prompts: &[Prompt], lines: Vec<Line<'static>>) {

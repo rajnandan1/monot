@@ -2,7 +2,7 @@ use super::ui::{
     BORDER, CYAN, DIM, GREEN, LIME, PEACH, RED, SLATE, TEXT, VIOLET, bold, counted, cut, cut_whole,
     fit, keyed, panel, short_name, span, spread,
 };
-use super::{Dash, Entry, injected, last_part, learned};
+use super::{Dash, Entry, Texts, injected, last_part, learned};
 use crate::doctor::waiting_line;
 use crate::{extract, stats};
 use ratatui::Frame;
@@ -207,9 +207,9 @@ impl Row<'_> {
     }
 }
 
-/// The coding agent of a line that names a session.
+/// The coding agent of a line that names it or a session.
 fn agent(e: &Entry) -> Option<&'static str> {
-    e.v["session"].as_str()?;
+    e.v["coding_agent"].as_str().or(e.v["session"].as_str())?;
     Some(super::AGENTS[super::agent_of(&e.v)].1)
 }
 
@@ -536,7 +536,15 @@ fn run_detail(v: &Value) -> String {
 }
 
 impl Dash {
-    pub(super) fn feed<'a>(&self, lines: &'a [Entry], filtered: bool) -> Vec<Row<'a>> {
+    /// The rows that the live feed shows, which stay the same while it is paused.
+    pub(super) fn feed(&self, filtered: bool) -> Vec<Row<'_>> {
+        match &self.paused {
+            Some(p) => self.rows_of(&p.lines, &p.texts, filtered),
+            None => self.rows_of(&self.log.lines, &self.texts, filtered),
+        }
+    }
+
+    fn rows_of<'a>(&self, lines: &'a [Entry], texts: &Texts, filtered: bool) -> Vec<Row<'a>> {
         let filter = self.filter.to_lowercase();
         let here = |i: &Item| {
             i.machine || i.first.repo.is_none() || !self.elsewhere(i.first.repo.as_deref())
@@ -544,7 +552,7 @@ impl Dash {
         let mut out = vec![];
         for mut item in items(lines).into_iter().filter(here) {
             if item.written() {
-                item.tail = self.text(item.addresses[0]).unwrap_or("").into();
+                item.tail = texts.get(item.addresses[0]).cloned().flatten().unwrap_or_default();
             }
             if filtered && !filter.is_empty() && !item.full().contains(&filter) {
                 continue;
@@ -584,8 +592,8 @@ impl Dash {
             self.per_minute(frame, spark, lines, now);
         }
 
-        let total = self.feed(lines, false).len();
-        let view = self.feed(lines, true);
+        let total = self.feed(false).len();
+        let view = self.feed(true);
         let mut title = "what Monot did · 24 h".to_string();
         if !self.filter.is_empty() {
             title += &format!(
@@ -596,7 +604,7 @@ impl Dash {
             );
         }
         if let Some(p) = &self.paused {
-            let live = self.feed(&self.log.lines, true);
+            let live = self.rows_of(&self.log.lines, &self.texts, true);
             let new = live.iter().filter(|r| r.seq() > p.since).count();
             title += &format!(" · PAUSED, {new} new");
         }
