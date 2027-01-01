@@ -6491,6 +6491,38 @@ fn pick_cap_in_extract_toml_sets_the_calls_a_session_makes() {
 }
 
 #[test]
+fn echo_keeps_the_baseline_pointer_suppression_for_a_longer_file_name() {
+    let w = World::new("echo-file");
+    w.branch("feat/x");
+    fs::create_dir_all(w.folder.join("src")).unwrap();
+    fs::write(w.folder.join("src/retry.py"), "").unwrap();
+    let repo = w.home.join(".monot/repos/github.com/someone/app");
+    w.fillers(&repo);
+    w.memory(&repo, "retry-loop", "pointer", "source: E 2026-01-02T03:04:05Z\n",
+        "Retry requirement for src/retry.py", "The retry loop is in src/retry.py");
+    let ctx = w.pushed("T", "Where is the retry loop?").expect("the pointer passes");
+    assert!(ctx.contains("/retry-loop: The retry loop is in src/retry.py"), "{ctx}");
+    assert_eq!(w.pushed("S", "Adjust retries in src/retry.py.bak"), None);
+    assert_eq!(log_of(&w, "recall").last().unwrap()["dropped"]["echo"], 1);
+}
+
+#[test]
+fn a_pointer_with_a_final_period_is_an_echo_only_when_the_prompt_names_the_path() {
+    let w = World::new("echo-period");
+    w.branch("feat/x");
+    fs::create_dir_all(w.folder.join("src")).unwrap();
+    fs::write(w.folder.join("src/retry.py"), "").unwrap();
+    let repo = w.home.join(".monot/repos/github.com/someone/app");
+    w.fillers(&repo);
+    w.memory(&repo, "retry-loop", "pointer", "source: E 2026-01-02T03:04:05Z\n",
+        "Retry requirement for src/retry.py", "The retry loop is in src/retry.py.");
+    let ctx = w.pushed("T", "Where is the retry loop?").expect("the pointer passes");
+    assert!(ctx.contains("/retry-loop: The retry loop is in src/retry.py."), "{ctx}");
+    assert_eq!(w.pushed("S", "Adjust retries in src/retry.py"), None);
+    assert_eq!(log_of(&w, "recall").last().unwrap()["dropped"]["echo"], 1);
+}
+
+#[test]
 fn a_pick_lists_no_own_expired_rotted_or_echo_memory() {
     let w = World::new("pick-drop");
     w.branch("feat/x");
@@ -6502,6 +6534,7 @@ fn a_pick_lists_no_own_expired_rotted_or_echo_memory() {
     w.memory(&repo, "b-expired", "state", &format!("{old}expires: 2020-01-01\n"), "An old state", "PR #345 waits for review.");
     w.memory(&repo, "c-rot", "pointer", old, "The walrus code", "The walrus export lives in src/gone.py.");
     w.memory(&repo, "d-echo", "pointer", old, "The walrus map", "The walrus migration map lives in .scratch/x/map.md");
+    w.memory(&repo, "f-period", "pointer", old, "The migration map", "The map lives in .scratch/x/map.md.");
     w.memory(&repo, "e-header", "decision", old, "The walrus export puts the header row first", "The header row comes first.");
     let p = Provider::start(vec![answer(json!({"ids": ["m1"]}))]);
     picks_on(&w, &p);
@@ -6510,8 +6543,8 @@ fn a_pick_lists_no_own_expired_rotted_or_echo_memory() {
     let line = pick_line(&w, "p1");
     let lines = list_lines(p.requests()[0].1["messages"][1]["content"].as_str().unwrap());
     assert_eq!(lines, ["- m1: e-header: The walrus export puts the header row first"]);
-    assert_eq!((&line["memories"], &line["listed"]), (&json!(5), &json!(1)), "{line}");
-    assert_eq!(line["left_out"], json!({"own": 1, "expired": 1, "rot": 1, "echo": 1}), "{line}");
+    assert_eq!((&line["memories"], &line["listed"]), (&json!(6), &json!(1)), "{line}");
+    assert_eq!(line["left_out"], json!({"own": 1, "expired": 1, "rot": 1, "echo": 2}), "{line}");
     assert_eq!((&line["memory"], &line["skip"]), (&json!("github.com/someone/app/e-header"), &Value::Null), "{line}");
     let out = w.hook(&["deliver"], "S", json!({"prompt_id": "p1", "tool_name": "Bash"}));
     assert!(out.contains("github.com/someone/app/e-header: "), "{out}");

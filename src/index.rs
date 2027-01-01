@@ -1155,9 +1155,40 @@ pub(crate) fn identifiers_in(text: &str) -> Vec<String> {
 
 /// Issue 19: the line names a path that the query names, and at most 2 identifiers that it lacks.
 pub fn echo(c: &Candidate, query: &str) -> bool {
-    let ids = identifiers(c, &line_with(c, "", LINE_TEXT, 0));
-    ids.iter().any(|i| i.contains('/') && !i.starts_with("http") && query.contains(i.as_str()))
+    let line = line_with(c, "", LINE_TEXT, 0);
+    let ids = identifiers(c, &line);
+    if ids.iter().any(|i| i.contains('/') && !i.starts_with("http") && query.contains(i.as_str()))
         && ids.iter().filter(|i| !query.contains(i.as_str())).count() <= 2
+    {
+        return true;
+    }
+    // Transcript searches pass the searched words as backticked tokens, not prose.
+    if c.kind == "pointer" && !BACKTICK.find(query).is_some_and(|m| m.as_str() == query) {
+        let paths = echo_paths(query);
+        return echo_paths(&line[prefix(c).len()..]).iter().any(|p| paths.contains(p))
+            && ids.iter().filter(|i| !query.contains(i.as_str())
+                && !paths.contains(&echo_path(i.trim_matches('`').trim_end_matches('.')))).count() <= 2;
+    }
+    false
+}
+
+fn echo_paths(text: &str) -> Vec<&str> {
+    let mut paths = vec![];
+    for token in text.split_whitespace().filter(|t| t.contains('/') && !t.contains("://")) {
+        let end = token.trim_end_matches(|c| "`'\")]}>,;:!?.".contains(c));
+        for path in turn::paths_in(token) {
+            if end.ends_with(path) {
+                paths.push(echo_path(path));
+            }
+        }
+    }
+    paths
+}
+
+fn echo_path(path: &str) -> &str {
+    let end = turn::LINE_SUFFIX.find(path).map_or(path.len(), |m| m.start());
+    let path = &path[..end];
+    path.strip_prefix("./").unwrap_or(path)
 }
 
 fn head(s: &str, bytes: usize) -> &str {
@@ -1259,6 +1290,46 @@ mod tests {
         assert!(!echo_of("The map is .scratch/x/map.md for ABC-12, PR #345 and abc1234def"), "3 the query lacks");
         assert!(!echo_of("The map is .scratch/y/map.md"), "another path");
         assert!(!echo(&candidate("d", "The map is https://example.com/x/map.md"), "see https://example.com/x/map.md"), "a URL");
+    }
+
+    #[test]
+    fn echo_matches_a_whole_pointer_path_without_sentence_punctuation() {
+        let mut pointer = candidate("Map", "The map lives in .scratch/x/map.v2.md.");
+        pointer.kind = "pointer".into();
+        for query in ["read .scratch/x/map.v2.md", "see `.scratch/x/map.v2.md`.", "(.scratch/x/map.v2.md),", ".scratch/x/map.v2.md?"] {
+            assert!(echo(&pointer, query), "{query}");
+        }
+        // The old substring rule already hides some longer names. Exercise only new matches here.
+        pointer.body = "The map lives in `.scratch/x/map.v2.md`.".into();
+        for query in [
+            ".scratch/x/map.md", ".scratch/x/map.v2.md.bak", ".scratch/x/map.v2.md-old",
+            ".scratch/x/map.v2.md#top", "other/.scratch/x/map.v2.md",
+            "https://example.org/.scratch/x/map.v2.md", "https://example.org/?file=.scratch/x/map.v2.md",
+            ".scratch/x/map.v2.md2", ".scratch/x/map.v2.md?raw=1",
+        ] {
+            assert!(!echo(&pointer, query), "{query}");
+        }
+        pointer.body = "See https://example.org/.scratch/x/map.v2.md.".into();
+        assert!(!echo(&pointer, "read .scratch/x/map.v2.md"));
+    }
+
+    #[test]
+    fn echo_compares_files_without_line_numbers_or_the_recall_address() {
+        let mut pointer = candidate("Retry", "Retry lives in ./src/retry.py:12-15.");
+        pointer.kind = "pointer".into();
+        pointer.address = "global/docs/map.md".into();
+        assert!(echo(&pointer, "read src/retry.py"));
+        assert!(echo(&pointer, "read src/retry.py:80"));
+        assert!(!echo(&pointer, "read global/docs/map.md"));
+        pointer.body = "Retry lives in src/retry.py.".into();
+        assert!(!echo(&pointer, "`src/retry.py`"));
+        assert!(echo(&pointer, "read ./src/retry.py:12"));
+        pointer.body = "Retry lives in src/retry.py. See ABC-12 and PR #345.".into();
+        assert!(echo(&pointer, "read src/retry.py"));
+        pointer.body.push_str(" See abc1234def.");
+        assert!(!echo(&pointer, "read src/retry.py"));
+        pointer.body = "Retry lives in `src/retry.py:30`.".into();
+        assert!(!echo(&pointer, "read ./src/retry.py.bak:12"));
     }
 
     #[test]
