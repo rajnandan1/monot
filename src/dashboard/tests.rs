@@ -1,10 +1,9 @@
-use super::overview::slices;
-use super::trends::{date, level, percent_runs};
+use super::overview::parts;
+use super::trends::{date, level, percent_runs, short};
 use super::*;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use serde_json::json;
-use std::f64::consts::TAU;
 use std::io::Write;
 use ui::{age, counted};
 
@@ -93,6 +92,19 @@ fn mcp(sid: &str, tool: &str, mut detail: Value) -> Value {
 const A: &str = "app00001-session";
 const S: &str = "shop0001-session";
 
+/// A line for a fact of an extraction, and what its memory says now.
+fn fact(d: &mut Dash, time: &str, repo: &str, sid: &str, (action, name, says): (&str, &str, &str)) {
+    let address = format!("{repo}/{name}");
+    let line = json!({"event": "dedupe", "session": sid, "action": action, "name": name, "address": address});
+    add(d, time, repo, if sid == S { coded(line) } else { line });
+    d.texts.insert(address, Some(says.into()));
+}
+
+/// A daily row of a day with `yes` used memories of `judged`.
+fn judged_row(yes: u64, judged: u64) -> Value {
+    json!({"day": "2026-12-10", "index_size": 1, "used_signal": {"yes": yes, "judged": judged}})
+}
+
 /// A made-up day: prompts in most of the last 24 hours, then each kind of feed line.
 fn busy() -> Dash {
     let mut d = state();
@@ -136,6 +148,15 @@ fn busy() -> Dash {
             add_at(&mut d, when, APP, pushed(&sid, 40, &[&fix], &[]));
         }
     }
+    for (time, repo, sid, line) in [
+        ("09:40:00", APP, A, ("new", "seed-before-e2e", "Run make seed before the browser tests, because they log in as a seeded user.")),
+        ("11:20:00", SHOP, S, ("new", "stock-check-at-payment", "Stock is checked again at payment, not only when an item goes into the cart.")),
+        ("11:20:00", SHOP, S, ("new", "search-index-nightly", "The search index is rebuilt each night at 02:00 UTC, so a new product can be missing until then.")),
+    ] {
+        fact(&mut d, time, repo, sid, line);
+    }
+    add(&mut d, "12:10:00", APP, mcp(A, "remember", json!({"outcome": "stored", "address": "global/short-commit-messages"})));
+    d.texts.insert("global/short-commit-messages".into(), Some("Keep a commit message to one short line in the imperative.".into()));
     add(
         &mut d,
         "14:02:00",
@@ -178,15 +199,29 @@ fn busy() -> Dash {
         APP,
         json!({"event": "pick_drop", "session": A, "memory": port, "reason": "no_tool_call"}),
     );
-    add(&mut d, "14:04:40", SHOP, recall(S, 30, &[]));
+    add(
+        &mut d,
+        "14:03:20",
+        APP,
+        json!({"event": "rule", "session": A, "memories": [app("no-force-push")], "entries": ["run:git push"]}),
+    );
+    add(&mut d, "14:04:40", SHOP, coded(recall(S, 30, &[])));
     add(
         &mut d,
         "14:05:12",
         SHOP,
-        mcp(S, "history", json!({"mode": "search", "hits": 8})),
+        coded(mcp(S, "history", json!({"mode": "search", "hits": 8}))),
     );
     add(&mut d, "14:06:00", APP, recall(A, 28, &[]));
     add(&mut d, "14:06:30", APP, deliver(A, &steps));
+    for line in [
+        ("new", "login-cookie-lax", "The login cookie is SameSite=Lax, because the payment page returns with a cross-site redirect."),
+        ("new", "rate-limit-in-proxy", "The rate limit of /login is in the proxy config, not in the app."),
+        ("new", "session-ttl-30-days", "A session lives 30 days and is renewed on each visit."),
+        ("replace", "test-db-port", "The test database listens on port 5433, so it can run beside a local Postgres."),
+    ] {
+        fact(&mut d, "14:08:20", APP, A, line);
+    }
     add(
         &mut d,
         "14:08:20",
@@ -208,15 +243,21 @@ fn busy() -> Dash {
         "",
         json!({"event": "extract", "stop": "new binary"}),
     );
-    add(&mut d, "14:12:10", SHOP, recall(S, 22, &[]));
-    add(&mut d, "14:13:40", SHOP, pushed(S, 25, &[&cart], &[]));
+    add(&mut d, "14:12:10", SHOP, coded(recall(S, 22, &[])));
+    add(&mut d, "14:13:40", SHOP, coded(pushed(S, 25, &[&cart], &[])));
     add(&mut d, "14:15:00", APP, recall(A, 31, &[]));
+    for line in [
+        ("new", "cart-merge-on-login", "A guest cart is merged into the account cart at login, and the newer quantity wins."),
+        ("replace", "prices-in-cents", "The cart API sends prices as integer cents, and only the page formats them."),
+    ] {
+        fact(&mut d, "14:15:31", SHOP, S, line);
+    }
     add(
         &mut d,
         "14:15:31",
         SHOP,
-        json!({"event": "extract", "session": S, "to": 9, "proposed": 4, "new": 1,
-               "replaced": 2, "reconciled": 1, "skipped": 1, "ms": 57_800}),
+        coded(json!({"event": "extract", "session": S, "to": 9, "proposed": 3, "new": 1,
+               "replaced": 1, "skipped": 1, "ms": 57_800})),
     );
     add(
         &mut d,
@@ -235,7 +276,7 @@ fn busy() -> Dash {
         &mut d,
         "14:19:44",
         SHOP,
-        pushed(S, 41, &[&cart, "global/use-pnpm"], &["global/use-pnpm"]),
+        coded(pushed(S, 41, &[&cart, "global/use-pnpm"], &["global/use-pnpm"])),
     );
     add(
         &mut d,
@@ -244,6 +285,15 @@ fn busy() -> Dash {
         mcp(A, "recall", json!({"address": steps})),
     );
     add(&mut d, "14:22:30", APP, recall(A, 37, &[]));
+    for (address, says) in [
+        (steps.as_str(), "Deploy with make release, and only from main, because the tag starts the build."),
+        ("global/use-pnpm", "Use pnpm, never npm or yarn."),
+        (&fix, "where the work on this branch stopped"),
+        (&cart, "where the work on this branch stopped"),
+    ] {
+        d.texts.insert(address.into(), Some(says.into()));
+    }
+    d.daily.rows = vec![(d.today - 1, judged_row(183, 310))];
     d.failed = 3;
     d
 }
@@ -302,7 +352,8 @@ fn month() -> Dash {
             );
         }
         let row = json!({"day": &record::iso((when / 1000) as u64)[..10], "index_size": 120 + i * 9,
-            "used_signal": {"yes": 2 + i % 4, "judged": 6},
+            "used_signal": {"yes": 2 + i % 4, "judged": 6}, "extraction_cost": 0.02, "pick_cost": 0.01,
+            "model_tokens": {"extraction": {"input": 90_000 + i * 4000, "output": 9000}, "picks": {"input": 20_000 + (i * 7) % 9 * 3000, "output": 400}},
             "facts": {"new": 3 + i % 6, "replaced": 1 + i % 3, "reconciled": i % 2, "skipped": (i * 5) % 4}});
         daily += &format!("{row}\n");
     }
@@ -312,91 +363,91 @@ fn month() -> Dash {
 
 const OVERVIEW: [&str; 36] = [
     " ◆ monot 0.21.0   Overview │ Live feed │ Trends                                   all repos · newest log line 2 min ago",
-    "╭ prompts that got a memory · last 24 h ───────────────────────────────────────────────────────────────────────────────╮",
-    "│       ⠄⠄⠅⠅⣿⣿⣶⣦⣄                                      64 of 128 prompts got a memory                                  │",
-    "│     ⠄⠅⠅⠅⠅⠅⣿⣿⣿⣿⣿⣷⣄                                                                                                    │",
-    "│    ⠅⠅⠅⠅⠁⠁  ⠈⠙⢿⣿⣿⣿⡆   ██▀▀▀▀  ██▀▀██  ▀▀  ██          ███████████████████████████████                                 │",
-    "│   ⠅⠅⠅⠅⠁      ⠈⣿⣿⣿⣿   ▀▀▀▀██  ██  ██    ██            ⣿ by recall 36                                                  │",
-    "│   ⠅⠅⠅⠅        ⠿⠿⠿⠿   ▀▀▀▀▀▀  ▀▀▀▀▀▀  ██  ▄▄          ⠭ by pick only 15                                               │",
-    "│    ⠅⠅⠅⠅⠄    ⡠⠬⠭⠭⠭⠅                                   ⡇ handoff record 13                                             │",
-    "│    ⠁⠅⠅⠅⠅⠅⠅⡇⡇⡇⡏⡭⠭⠉                                    ⠅ no memory 64                                                  │",
-    "│      ⠁⠁⠅⠅⠅⡇⡇⠇⠇⠋                                        pushes 2                                                      │",
+    "╭ prompts that got a memory · last 24 h ────────────────────────────────────────────────────────────── 64 of 128 · 50% ╮",
+    "│  ████████████████████████████████▓▓▓▓▓▓▓▓▓▓▓▓▓▒▒▒▒▒▒▒▒▒▒▒▒░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  │",
+    "│  █ by recall 36  ▓ by pick only 15  ▒ handoff record 13  ░ no memory 64                                              │",
+    "│  by coding agent:  Claude Code 62 of 124  Codex 2 of 4                                                               │",
+    "│  useful rate 59%  the assistant used 183 of the 310 memories that Monot judged in 30 days                            │",
     "╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯",
-    "╭ prompts per hour · 24 h ───────────────────────────── ● all ● reached ╮╭ hook time · 24 h · log ──────── ● p50 ● p95 ╮",
-    "│                                                         █             ││2000 ms│                              ⡀      │",
-    "│            ▂  ▂                                         █        ▆    ││       │                             ⢠⢣      │",
-    "│   ▁        █  █                                      ▅  █  ▁  ▁  █    ││       │                             ⡜⠸⡀     │",
-    "│   █        █  █                                      █  █  █  █  █  ▄ ││       │ ⣀   ⢀⡠⢄⣀                   ⢠⠃ ⢇  ⣀⡄ │",
-    "│▃  █  █  █  █▃ █                                   █  █▃ ██ █  █  █▃ █ ││       │⠒⠒⢄⢀⡠⠒⠉⠒⠤⠤⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⣀⠤⠤⠤⣀⣀⣀⢀⠔⠊⠱⡀⢀⡠⠔⢢⡄│",
-    "│█  █▂ █▂ █  ██ █▆          ▆                       █▆ ██ ██ █▂ █▂ ██ █▂││       │   ⠁                 ⠉⠉⠉⠉⠉⠉⠁   ⠈⠁   ⠑│",
-    "│█▅ ██ ██ █▅ ██ ██    ▅     █▁                      ██ ██ ██ ██ ██ ██ ██││10 ms  │                                     │",
-    "│██ ██ ██ ██ ██ ██    █▄    ██                      ██ ██ ██ ██ ██ ██ ██││       └─────────────────────────────────────│",
-    "│   16    18    20    22    00    02    04    06    08    10    12    14││   15:00                03:00             now│",
-    "╰────────────────────────────────────────────────────────────── peak 14 ╯╰─────────────────────────────────────────────╯",
-    "╭ most used memories · 7 days ──────────────────────────────────────────╮╭ health ─────────────────────────────────────╮",
-    "│ deploy-steps  34 ████████████████████████████████████████████████████ ││ ● errors     warning                        │",
-    "│ fix-login     13 ███████████████████                                  ││   1 in 24 h · newest habits 22 min ago:     │",
-    "│ test-db-port  10 ███████████████                                      ││   database is locked                        │",
-    "│ use-pnpm       7 ██████████                                           ││ ● extraction fine                           │",
-    "│ add-cart-api   2 ███                                                  ││   0 due · 0 failed in 24 h, 3 in all        │",
-    "│                                                                       ││ ● updates    fine                           │",
-    "│                                                                       ││   binary 0.21.0                             │",
-    "│                                                                       ││                                             │",
-    "│                                                                       ││                                             │",
-    "│                                                                       ││                                             │",
-    "│                                                                       ││                                             │",
-    "╰───────────────────────────────────────────────────────────────────────╯╰─────────────────────────────────────────────╯",
+    "╭ learned · last 24 h ──────────────────────────────────────────────────────────────────────────────────── 10 memories ╮",
+    "│ 14:15  shop         changed: The cart API sends prices as integer cents, and only the page formats them.             │",
+    "│ 14:15  shop         A guest cart is merged into the account cart at login, and the newer quantity wins.              │",
+    "│ 14:08  app          changed: The test database listens on port 5433, so it can run beside a local Postgres.          │",
+    "│ 14:08  app          A session lives 30 days and is renewed on each visit.                                            │",
+    "│ 14:08  app          The rate limit of /login is in the proxy config, not in the app.                                 │",
+    "│ 14:08  app          The login cookie is SameSite=Lax, because the payment page returns with a cross-site redirect.   │",
+    "│ 12:10  all repos    Keep a commit message to one short line in the imperative.                                       │",
+    "│ 11:20  shop         The search index is rebuilt each night at 02:00 UTC, so a new product can be missing until then. │",
+    "│ 11:20  shop         Stock is checked again at payment, not only when an item goes into the cart.                     │",
+    "│ 09:40  app          Run make seed before the browser tests, because they log in as a seeded user.                    │",
+    "│                                                                                                                      │",
+    "│                                                                                                                      │",
+    "│                                                                                                                      │",
+    "╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯",
+    "╭ most used memories · 7 days ─────────────────────────────────────────────────────────────────────────────────────────╮",
+    "│  34  deploy-steps: Deploy with make release, and only from main, because the tag starts the build.                   │",
+    "│  13  fix-login: where the work on this branch stopped                                                                │",
+    "│  10  test-db-port: The test database listens on port 5433, so it can run beside a local Postgres.                    │",
+    "│   7  use-pnpm: Use pnpm, never npm or yarn.                                                                          │",
+    "│   2  add-cart-api: where the work on this branch stopped                                                             │",
+    "╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯",
+    "╭ health ──────────────────────────────────────────────────────────────────────────────────────────────────────────────╮",
+    "│ ● errors     warning 1 in 24 h · newest habits 22 min ago: database is locked                                        │",
+    "│ ● extraction fine    0 due · 0 failed in 24 h, 3 in all · stopped 12 min ago: new binary                             │",
+    "│ ● updates    fine    binary 0.21.0                                                                                   │",
+    "│ ● recall     fine    on · last added a memory 4 min ago                                                              │",
+    "╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯",
     " q quit  tab next  r this repo  1 2 3 jump",
 ];
 
 const OVERVIEW_SMALL: [&str; 24] = [
     " ◆ monot 0.21.0   Overview │ Live feed │ Trends    all repos · newest 2 min ago",
-    "╭ prompts that got a memory · last 24 h ───────────────────────────────────────╮",
-    "│  █████████████████████████64 of 128 prompts · 50%                            │",
-    "│  ⣿ by recall 36  ⠭ by pick only 15  ⡇ handoff record 13  ⠅ no memory 64      │",
-    "│    pushes 2                                                                  │",
+    "╭ prompts that got a memory · last 24 h ────────────────────── 64 of 128 · 50% ╮",
+    "│  █████████████████████▓▓▓▓▓▓▓▓▒▒▒▒▒▒▒▒░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  │",
+    "│  █ by recall 36  ▓ by pick only 15  ▒ handoff record 13  ░ no memory 64      │",
+    "│  by coding agent:  Claude Code 62 of 124  Codex 2 of 4                       │",
+    "│  useful rate 59%  183 of 310 judged memories used in 30 days                 │",
     "╰──────────────────────────────────────────────────────────────────────────────╯",
-    "╭ per hour · 24 h ──── ● all ● reached ╮╭ hook time · 24 h · log ─ ● p50 ● p95 ╮",
-    "│       ▂▂▂                   ▁▁█   ▄▄ ││2000 ms│                        ⢠     │",
-    "│▂▂▇▇▄▄▄███                 ▄▄███▇▇▇██▅││       │                       ⢀⠏⡆    │",
-    "│██████████  ▅  █           ███████████││       │⣀⠤⡀⢀⣀⡀⣀⡀               ⡜⣀⢣⢀⣀⢄ │",
-    "│                                      ││       │⠉⠉⠢⠒⠉⠈⠑⠒⠤⠤⠔⠒⠒⠒⠒⠒⠒⠤⠤⠤⠤⠤⠔⠉ ⠣⠔⠒⠑⢄│",
-    "│       ▂                     ▂▂▄   ▂▂ ││10 ms  │                              │",
-    "│▅▅▆▆▆▅▅███  ▁  ▃           █████▆▆▆██▆││       └──────────────────────────────│",
-    "│15:00                              now││   15:00             03:00         now│",
-    "╰───────────────────────────── peak 14 ╯╰──────────────────────────────────────╯",
-    "╭ most used memories · 7 days ─╮╭ health ──────────────────────────────────────╮",
-    "│ deploy-steps  34 ███████████ ││ ● errors     warning 1 in 24 h · newest      │",
-    "│ fix-login     13 ████        ││   habits 22 min ago: database is locked      │",
-    "│ test-db-port  10 ███         ││ ● extraction fine 0 due · 0 failed in 24 h,  │",
-    "│ use-pnpm       7 ██          ││   3 in all                                   │",
-    "│ add-cart-api   2             ││ ● updates    fine binary 0.21.0              │",
-    "│                              ││                                              │",
-    "╰──────────────────────────────╯╰──────────────────────────────────────────────╯",
+    "╭ learned · last 24 h ──────────────────────────────────────────── 10 memories ╮",
+    "│ 14:15  shop         changed: The cart API sends prices as integer cents, an… │",
+    "│ 14:15  shop         A guest cart is merged into the account cart at login, … │",
+    "│ 14:08  app          changed: The test database listens on port 5433, so it … │",
+    "│ … 7 more in the Live feed                                                    │",
+    "╰──────────────────────────────────────────────────────────────────────────────╯",
+    "╭ most used memories · 7 days ─────────────────────────────────────────────────╮",
+    "│  34  deploy-steps: Deploy with make release, and only from main, because th… │",
+    "│  13  fix-login: where the work on this branch stopped                        │",
+    "│  10  test-db-port: The test database listens on port 5433, so it can run be… │",
+    "╰──────────────────────────────────────────────────────────────────────────────╯",
+    "╭ health ──────────────────────────────────────────────────────────────────────╮",
+    "│ ● errors     warning 1 in 24 h · newest habits 22 min ago: database is       │",
+    "│   locked                                                                     │",
+    "│ ● extraction, updates, recall fine                                           │",
+    "╰──────────────────────────────────────────────────────────────────────────────╯",
     " q quit  tab next  r this repo  1 2 3 jump",
 ];
 
 const OVERVIEW_FLOOR: [&str; 21] = [
     " ◆ monot 0.21.0   Overview │ Live feed │ Trends             all repos",
-    "╭ prompts that got a memory · last 24 h ─────────────────────────────╮",
-    "│  ████████████████████64 of 128 prompts · 50%                       │",
-    "│  ⣿ by recall 36  ⠭ by pick only 15  ⡇ handoff record 13            │",
-    "│  ⠅ no memory 64    pushes 2                                        │",
+    "╭ prompts that got a memory · last 24 h ──────────── 64 of 128 · 50% ╮",
+    "│  ██████████████████▓▓▓▓▓▓▓▓▒▒▒▒▒▒░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░  │",
+    "│  █ by recall 36  ▓ by pick only 15  ▒ handoff record 13            │",
+    "│  ░ no memory 64                                                    │",
+    "│  by coding agent:  Claude Code 62 of 124  Codex 2 of 4             │",
+    "│  useful rate 59%  183 of 310 judged memories used in 30 days       │",
     "╰────────────────────────────────────────────────────────────────────╯",
-    "╭ per hour · 24 h ────────────────╮╭ hook ms · log ───── ● p50 ● p95 ╮",
-    "│  ▂   ▄▄▄                ▃▃█▂▂▂▅▁││2000 ms│                   ⢠⠢⡀   │",
-    "│▆▆███████ ▃  ▅          █████████││10 ms  │⠉⠉⠒⠉⠉⠑⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠒⠉⠉⠒⠒⠊⠢│",
-    "│▁▁▂▂▂▁▃▂▂    ▁          ▂▃▃▄▂▂▂▃▂││       └─────────────────────────│",
-    "│15:00                         now││   15:00          03:00       now│",
-    "╰────── ● all ● reached ─ peak 14 ╯╰─────────────────────────────────╯",
-    "╭ most used · 7 days ──────╮╭ health ────────────────────────────────╮",
-    "│ deploy-steps  34 ███████ ││ ● errors     warning 1 in 24 h ·       │",
-    "│ fix-login     13 ██      ││   newest habits 22 min ago: database   │",
-    "│ test-db-port  10 ██      ││   is locked                            │",
-    "│ use-pnpm       7 █       ││ ● extraction fine 0 due · 0 failed in  │",
-    "│ add-cart-api   2         ││   24 h, 3 in all                       │",
-    "│                          ││ ● updates    fine binary 0.21.0        │",
-    "╰──────────────────────────╯╰────────────────────────────────────────╯",
+    "╭ learned · last 24 h ────────────────────────────────── 10 memories ╮",
+    "│ 14:15  shop         changed: The cart API sends prices as integer… │",
+    "│ 14:15  shop         A guest cart is merged into the account cart … │",
+    "│ 14:08  app          changed: The test database listens on port 54… │",
+    "│ 14:08  app          A session lives 30 days and is renewed on eac… │",
+    "│ … 6 more in the Live feed                                          │",
+    "╰────────────────────────────────────────────────────────────────────╯",
+    "╭ health ────────────────────────────────────────────────────────────╮",
+    "│ ● errors     warning 1 in 24 h · newest habits 22 min ago:         │",
+    "│   database is locked                                               │",
+    "│ ● extraction, updates, recall fine                                 │",
+    "╰────────────────────────────────────────────────────────────────────╯",
     " q quit  tab next  r this repo  1 2 3 jump",
 ];
 
@@ -409,31 +460,31 @@ const LIVE: [&str; 36] = [
     "│                                                                         ██  ██  ██         ████  ██        ██  ██    │",
     "╰ 60 min ago ───────────────────────────────────────────────────────────────────────────────────────────────────── now ╯",
     "╭ what Monot did · 24 h ──────────────────────────────────────────────────────────────────── ● recall ● handoff ● pick ╮",
-    "│ 13:00  app          memory  recall deploy-steps                                                                      │",
-    "│ 13:01  app          memory  recall test-db-port                                                                      │",
-    "│ 13:02  app          memory  recall use-pnpm                                                                          │",
-    "│ 13:03  app          memory  recall deploy-steps                                                                      │",
-    "│ 13:04  app          memory  pick deploy-steps                                                                        │",
-    "│ 13:05  app          memory  pick deploy-steps                                                                        │",
-    "│        · 6 prompts, no memory needed                                                                                 │",
-    "│ 14:02  -            error   habits: database is locked                                                               │",
-    "│ 14:02  app          habits  19 lines (3 global, 16 repo)                                                             │",
-    "│ 14:02  app          hot     3 memories: -home-dev-app-memory-release-process, deploy-steps, test-db-port             │",
-    "│ 14:02  app          memory  recall deploy-steps   handoff fix-login                                                  │",
-    "│ 14:02  app          pick    dropped test-db-port: no tool call                                                       │",
+    "│ 14:02  -            -            error   habits: database is locked                                                  │",
+    "│ 14:02  app          Claude Code  habits  19 lines (3 global, 16 repo)                                                │",
+    "│ 14:02  app          Claude Code  hot     3 memories: -home-dev-app-memory-release-process, deploy-steps, test-db-po… │",
+    "│ 14:02  app          Claude Code  memory  recall deploy-steps   handoff fix-login                                     │",
+    "│ 14:02  app          Claude Code  pick    dropped test-db-port: no tool call                                          │",
+    "│ 14:03  app          Claude Code  rule    shown no-force-push · run:git push                                          │",
     "│        · 1 prompt, no memory needed                                                                                  │",
-    "│ 14:05  shop         tool    history search · 8 hits                                                                  │",
-    "│ 14:06  app          memory  pick deploy-steps                                                                        │",
-    "│ 14:08  app          extract 7 facts: 3 new, 1 replaced, 3 skipped · 68.8 s                                           │",
-    "│ 14:09  app          secret  2 redacted (generic-api-key) in extract                                                  │",
-    "│ 14:11  -            extract stopped: new binary                                                                      │",
+    "│ 14:05  shop         Codex        tool    history search · 8 hits                                                     │",
+    "│ 14:06  app          Claude Code  memory  pick deploy-steps                                                           │",
+    "│ 14:08  app          Claude Code  learned The login cookie is SameSite=Lax, because the payment page returns with a … │",
+    "│ 14:08  app          Claude Code  learned The rate limit of /login is in the proxy config, not in the app.            │",
+    "│ 14:08  app          Claude Code  learned A session lives 30 days and is renewed on each visit.                       │",
+    "│ 14:08  app          Claude Code  changed The test database listens on port 5433, so it can run beside a local Postg… │",
+    "│ 14:08  app          Claude Code  extract 7 facts: 3 new, 1 replaced, 3 skipped · 68.8 s                              │",
+    "│ 14:09  app          Claude Code  secret  2 redacted (generic-api-key) in extract                                     │",
+    "│ 14:11  -            -            extract stopped: new binary                                                         │",
     "│        · 1 prompt, no memory needed                                                                                  │",
-    "│ 14:13  shop         memory  handoff add-cart-api                                                                     │",
+    "│ 14:13  shop         Codex        memory  handoff add-cart-api                                                        │",
     "│        · 1 prompt, no memory needed                                                                                  │",
-    "│ 14:15  shop         extract 4 facts: 1 new, 2 replaced, 1 reconciled, 1 skipped · 57.8 s                             │",
-    "│ 14:18  -            update  binary 0.20.0 to 0.21.0                                                                  │",
-    "│ 14:19  shop         memory  recall use-pnpm   handoff add-cart-api                                                   │",
-    "│ 14:21  app          tool    recall deploy-steps                                                                      │",
+    "│ 14:15  shop         Codex        learned A guest cart is merged into the account cart at login, and the newer quant… │",
+    "│ 14:15  shop         Codex        changed The cart API sends prices as integer cents, and only the page formats them. │",
+    "│ 14:15  shop         Codex        extract 3 facts: 1 new, 1 replaced, 1 skipped · 57.8 s                              │",
+    "│ 14:18  -            -            update  binary 0.20.0 to 0.21.0                                                     │",
+    "│ 14:19  shop         Codex        memory  recall use-pnpm   handoff add-cart-api                                      │",
+    "│ 14:21  app          Claude Code  tool    recall deploy-steps                                                         │",
     "│        · 1 prompt, no memory needed                                                                                  │",
     "╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯",
     " q quit  tab next  e quiet  r this repo  / filter  space pause  ↑↓ scroll  end follow  1 2 3 jump",
@@ -448,32 +499,32 @@ const LIVE_UNFOLDED: [&str; 36] = [
     "│                                                                         ██  ██  ██         ████  ██        ██  ██    │",
     "╰ 60 min ago ───────────────────────────────────────────────────────────────────────────────────────────────────── now ╯",
     "╭ what Monot did · 24 h ──────────────────────────────────────────────────────────────────── ● recall ● handoff ● pick ╮",
-    "│ 13:05  app          memory  pick deploy-steps                                                                        │",
-    "│ 13:06  app          recall  75 ms · nothing injected                                                                 │",
-    "│ 13:07  app          recall  84 ms · nothing injected                                                                 │",
-    "│ 13:08  app          recall  93 ms · nothing injected                                                                 │",
-    "│ 13:09  app          recall  102 ms · nothing injected                                                                │",
-    "│ 13:10  app          recall  111 ms · nothing injected                                                                │",
-    "│ 13:11  app          recall  120 ms · nothing injected                                                                │",
-    "│ 14:02  -            error   habits: database is locked                                                               │",
-    "│ 14:02  app          habits  19 lines (3 global, 16 repo)                                                             │",
-    "│ 14:02  app          hot     3 memories: -home-dev-app-memory-release-process, deploy-steps, test-db-port             │",
-    "│ 14:02  app          memory  recall deploy-steps   handoff fix-login                                                  │",
-    "│ 14:02  app          pick    dropped test-db-port: no tool call                                                       │",
-    "│ 14:04  shop         recall  30 ms · nothing injected                                                                 │",
-    "│ 14:05  shop         tool    history search · 8 hits                                                                  │",
-    "│ 14:06  app          memory  pick deploy-steps                                                                        │",
-    "│ 14:08  app          extract 7 facts: 3 new, 1 replaced, 3 skipped · 68.8 s                                           │",
-    "│ 14:09  app          secret  2 redacted (generic-api-key) in extract                                                  │",
-    "│ 14:11  -            extract stopped: new binary                                                                      │",
-    "│ 14:12  shop         recall  22 ms · nothing injected                                                                 │",
-    "│ 14:13  shop         memory  handoff add-cart-api                                                                     │",
-    "│ 14:15  app          recall  31 ms · nothing injected                                                                 │",
-    "│ 14:15  shop         extract 4 facts: 1 new, 2 replaced, 1 reconciled, 1 skipped · 57.8 s                             │",
-    "│ 14:18  -            update  binary 0.20.0 to 0.21.0                                                                  │",
-    "│ 14:19  shop         memory  recall use-pnpm   handoff add-cart-api                                                   │",
-    "│ 14:21  app          tool    recall deploy-steps                                                                      │",
-    "│ 14:22  app          recall  37 ms · nothing injected                                                                 │",
+    "│ 14:02  -            -            error   habits: database is locked                                                  │",
+    "│ 14:02  app          Claude Code  habits  19 lines (3 global, 16 repo)                                                │",
+    "│ 14:02  app          Claude Code  hot     3 memories: -home-dev-app-memory-release-process, deploy-steps, test-db-po… │",
+    "│ 14:02  app          Claude Code  memory  recall deploy-steps   handoff fix-login                                     │",
+    "│ 14:02  app          Claude Code  pick    dropped test-db-port: no tool call                                          │",
+    "│ 14:03  app          Claude Code  rule    shown no-force-push · run:git push                                          │",
+    "│ 14:04  shop         Codex        recall  30 ms · nothing injected                                                    │",
+    "│ 14:05  shop         Codex        tool    history search · 8 hits                                                     │",
+    "│ 14:06  app          Claude Code  memory  pick deploy-steps                                                           │",
+    "│ 14:08  app          Claude Code  learned The login cookie is SameSite=Lax, because the payment page returns with a … │",
+    "│ 14:08  app          Claude Code  learned The rate limit of /login is in the proxy config, not in the app.            │",
+    "│ 14:08  app          Claude Code  learned A session lives 30 days and is renewed on each visit.                       │",
+    "│ 14:08  app          Claude Code  changed The test database listens on port 5433, so it can run beside a local Postg… │",
+    "│ 14:08  app          Claude Code  extract 7 facts: 3 new, 1 replaced, 3 skipped · 68.8 s                              │",
+    "│ 14:09  app          Claude Code  secret  2 redacted (generic-api-key) in extract                                     │",
+    "│ 14:11  -            -            extract stopped: new binary                                                         │",
+    "│ 14:12  shop         Codex        recall  22 ms · nothing injected                                                    │",
+    "│ 14:13  shop         Codex        memory  handoff add-cart-api                                                        │",
+    "│ 14:15  app          Claude Code  recall  31 ms · nothing injected                                                    │",
+    "│ 14:15  shop         Codex        learned A guest cart is merged into the account cart at login, and the newer quant… │",
+    "│ 14:15  shop         Codex        changed The cart API sends prices as integer cents, and only the page formats them. │",
+    "│ 14:15  shop         Codex        extract 3 facts: 1 new, 1 replaced, 1 skipped · 57.8 s                              │",
+    "│ 14:18  -            -            update  binary 0.20.0 to 0.21.0                                                     │",
+    "│ 14:19  shop         Codex        memory  recall use-pnpm   handoff add-cart-api                                      │",
+    "│ 14:21  app          Claude Code  tool    recall deploy-steps                                                         │",
+    "│ 14:22  app          Claude Code  recall  37 ms · nothing injected                                                    │",
     "╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯",
     " q quit  tab next  e fold  r this repo  / filter  space pause  ↑↓ scroll  end follow  1 2 3 jump",
 ];
@@ -481,7 +532,7 @@ const LIVE_UNFOLDED: [&str; 36] = [
 const LIVE_FLOOR: [&str; 9] = [
     " ◆ monot  Overview │ Live feed │ Trends",
     "╭ what Monot did · 24 h ───────────────╮",
-    "│ 14:15  shop   extract 4 facts: 1 ne… │",
+    "│ 14:15  shop   extract 3 facts: 1 ne… │",
     "│ 14:18  -      update  to 0.21.0      │",
     "│ 14:19  shop   memory  recall use-pn… │",
     "│ 14:21  app    tool    recall deploy… │",
@@ -515,17 +566,17 @@ const TRENDS: [&str; 36] = [
     "│     └────────────────────────────────────────────────────││     └────────────────────────────────────────────────────│",
     "│12 Nov                       26 Nov                 11 Dec││12 Nov                       26 Nov                 11 Dec│",
     "╰──────────────────────────────────────────────────────────╯╰──────────────────────────────────────────────────────────╯",
-    "╭ facts extracted per day ──────────────────────────────────────────────────── ● new ● replaced ● reconciled ● skipped ╮",
-    "│   20                                                                                                                 │",
-    "│                                                                                                                      │",
-    "│                        ▄▄                     ██                    ▄▄                    ██                     ▄▄  │",
-    "│                 ▄▄     ▀▀                 ▄▄  ▀▀             ▄▄     ▀▀                 ▄▄ ▀▀             ▄▄      ▀▀  │",
-    "│         ▄▄  ▀▀  ▀▀ ██  ▀▀      ██ ▄▄  ▀▀  ██  ▀▀     ▄▄  ▀▀  ▀▀ ██  ▀▀     ██  ▄▄  ▀▀  ██ ▀▀      ▄▄  ▀▀ ▀▀  ██  ▀▀  │",
-    "│         ▀▀  ██  ▀▀ ██  ██  ▄▄  ▀▀ ██  ▀▀  ██  ██     ▀▀  ██  ▀▀ ██  ██  ▄▄ ▀▀  ██  ▀▀  ██ ██      ▀▀  ██ ▀▀  ██  ██  │",
-    "│      ▀▀ ██  ██  ██ ██  ██  ▀▀  ██ ██  ██  ██  ██ ▀▀  ██  ██  ██ ██  ██  ▀▀ ██  ██  ██  ██ ██  ▀▀  ██  ██ ██  ██  ██  │",
-    "│    0 ██ ██  ██  ██ ██  ██  ██  ██ ██  ██  ██  ██ ██  ██  ██  ██ ██  ██  ██ ██  ██  ██  ██ ██  ██  ██  ██ ██  ██  ██  │",
-    "│      12 Nov                                                                                                    11 Dec│",
-    "╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯",
+    "╭ facts extracted per day ─────────────────────────────────╮╭ Monot's own model tokens · 5.7M · 0.90 USD ──────────────╮",
+    "│   20                                                     ││ 400k                                                     │",
+    "│                                                          ││                                                          │",
+    "│              ▄          █         ▄         █          ▄ ││                                                      ▄ ▄ │",
+    "│           ▄  ▀        ▄ ▀      ▄  ▀        ▄▀      ▄   ▀ ││                                      ▄ ▄ ▄ ▄█ █ █ ▀▀ ▀ ▀ │",
+    "│       ▄ ▀ ▀█ ▀   █▄ ▀ █ ▀  ▄ ▀ ▀█ ▀  █ ▄ ▀ █▀   ▄ ▀▀ █ ▀ ││              ▄ ▄ ▄▄ ▄ █ ██ ▄ ▀ ▀▀ ▀ ▀▀ █ █ ██ █ █ ██ █ █ │",
+    "│       ▀ █ ▀█ █ ▄ ▀█ ▀ █ █  ▀ █ ▀█ █ ▄▀ █ ▀ ██   ▀ █▀ █ █ ││      ▄▀ ▀ ▀▀ ▀ ▀ ██ █ █ ██ █ █ ██ █ ██ █ █ ██ █ █ ██ █ █ │",
+    "│      ▀█ █ ██ █ ▀ ██ █ █ █▀ █ █ ██ █ ▀█ █ █ ██ ▀ █ ██ █ █ ││      ██ █ ██ █ █ ██ █ █ ██ █ █ ██ █ ██ █ █ ██ █ █ ██ █ █ │",
+    "│    0 ██ █ ██ █ █ ██ █ █ ██ █ █ ██ █ ██ █ █ ██ █ █ ██ █ █ ││    0 ██ █ ██ █ █ ██ █ █ ██ █ █ ██ █ ██ █ █ ██ █ █ ██ █ █ │",
+    "│      12 Nov                                        11 Dec││      12 Nov                                        11 Dec│",
+    "╰───────────────── ● new ● replaced ● reconciled ● skipped ╯╰──────────────────────────────────── ● extraction ● picks ╯",
     " q quit  tab next  1 2 3 jump",
 ];
 
@@ -556,7 +607,7 @@ fn the_overview_at_120x36() {
 }
 
 #[test]
-fn the_overview_at_80x24_has_the_gauge_and_no_pie() {
+fn the_overview_at_80x24() {
     assert_eq!(rows(&mut on(Tab::Overview), 80, 24), OVERVIEW_SMALL);
 }
 
@@ -826,15 +877,15 @@ fn the_percent_per_day_leaves_a_gap_on_a_day_without_prompts() {
 }
 
 #[test]
-fn the_pie_slices_fill_the_circle() {
-    let angles = slices([36, 15, 4, 65]).unwrap();
-    assert!((angles.iter().sum::<f64>() - TAU).abs() < 1e-9);
-    assert_eq!(slices([0, 0, 0, 1]).unwrap(), [0.0, 0.0, 0.0, TAU]);
-    assert_eq!(slices([0, 0, 0, 0]), None);
+fn the_parts_of_the_bar_fill_its_width() {
+    assert_eq!(parts([64, 32, 16, 16], 8), [4, 2, 1, 1]);
+    for counts in [[36, 15, 4, 65], [1, 1, 1, 0], [0, 0, 0, 1], [1, 0, 0, 999]] {
+        assert_eq!(parts(counts, 64).iter().sum::<u64>(), 64, "{counts:?}");
+    }
 }
 
 #[test]
-fn no_prompt_in_24_hours_shows_a_line_in_place_of_the_pie() {
+fn no_prompt_in_24_hours_shows_a_line_in_place_of_the_bar() {
     let mut d = state();
     d.log.newest_at = Some(now() - HOUR_MS);
     let got = rows(&mut d, 120, 36);
@@ -889,17 +940,6 @@ fn a_narrow_chart_keeps_the_newest_value() {
 }
 
 #[test]
-fn the_hour_charts_hold_all_of_the_last_24_hours() {
-    let mut d = state();
-    add_at(&mut d, now() - DAY_MS + 60_000, "", recall("a", 20, &[]));
-    let got = screen(&mut d, 120, 36);
-    assert!(
-        got.contains("peak 1") && !got.contains("no recall in the last 24 h"),
-        "{got}"
-    );
-}
-
-#[test]
 fn a_feed_paused_before_the_first_line_keeps_its_message() {
     let mut d = state();
     d.tab = Tab::Live;
@@ -951,18 +991,7 @@ fn a_lone_day_between_empty_days_draws_its_point() {
 }
 
 #[test]
-fn hook_time_with_every_recall_in_one_hour_draws_its_point() {
-    let mut d = state();
-    add(&mut d, "14:00:00", APP, recall("a", 20, &[]));
-    add(&mut d, "14:05:00", APP, recall("c", 30, &[]));
-    add(&mut d, "14:10:00", APP, recall("b", 900, &[]));
-    let got = rows(&mut d, 120, 36);
-    assert!(!got.iter().any(|r| r.contains("no recall in the last 24 h")));
-    assert_eq!(plotted(&got, "hook time"), 2);
-}
-
-#[test]
-fn health_shows_long_texts_in_full_at_80x24() {
+fn a_small_screen_shows_each_warning_in_full_and_folds_what_is_fine() {
     let mut d = state();
     let error = "recall search: database disk image is malformed while reading the memory index of github.com/acme/app, retry later";
     let reason = "curl: (6) could not resolve host release-assets.example.invalid after 3 attempts";
@@ -990,7 +1019,8 @@ fn health_shows_long_texts_in_full_at_80x24() {
         .flat_map(|r| r.chars().skip(left + 1))
         .filter(|c| !"│╭╮╰╯─●· ".contains(*c))
         .collect();
-    for (_, _, want) in d.health() {
+    assert!(got.iter().any(|r| r.starts_with("│ ● extraction, recall fine ")), "{}", got.join("\n"));
+    for (_, _, want) in d.health().into_iter().filter(|(_, warns, _)| *warns) {
         let want: String = want.chars().filter(|&c| !"· ".contains(c)).collect();
         assert!(text.contains(&want), "{want}\n{}", got.join("\n"));
     }
@@ -1009,11 +1039,11 @@ fn a_warning_is_bold() {
         .filter(|c| c.modifier.contains(Modifier::BOLD) && c.fg == ui::PEACH)
         .map(|c| c.symbol())
         .collect();
-    assert_eq!(bold, "warning");
+    assert_eq!(bold.trim_end(), "warning");
 }
 
 #[test]
-fn without_colour_the_four_slice_marks_differ() {
+fn without_colour_the_four_marks_differ() {
     for (width, height) in [(120, 36), (80, 24)] {
         let mut d = on(Tab::Overview);
         d.color = false;
@@ -1056,22 +1086,13 @@ fn the_small_legend_cuts_nothing_at_the_floor() {
     for _ in 0..650 {
         prompt(&mut d, &[], &[], false);
     }
-    for _ in 0..20 {
-        add(
-            &mut d,
-            "14:00:02",
-            "",
-            json!({"event": "pushed", "session": "s1"}),
-        );
-    }
     let got = screen(&mut d, 70, 21);
     for entry in [
         "by recall 400",
         "by pick only 150",
         "handoff record 120",
         "no memory 650",
-        "pushes 20",
-        "670 of 1320 prompts · 50%",
+        " 670 of 1320 · 50% ",
     ] {
         assert!(got.contains(entry), "{entry}\n{got}");
     }
@@ -1114,7 +1135,7 @@ fn the_feed_and_most_used_name_a_memory_the_same_way() {
         "{live}"
     );
     for name in ["fix-login", "use-pnpm"] {
-        assert!(overview.contains(&format!("│ {name}")), "{overview}");
+        assert!(overview.contains(&format!("│   1  {name}")), "{overview}");
     }
     assert!(!overview.contains("me--") && !overview.contains("global/"));
     // The filter still finds the full address.
@@ -1181,9 +1202,9 @@ fn r_narrows_the_overview_and_the_live_feed() {
     assert!(!press(&mut d, KeyCode::Char('r')));
     let got = screen(&mut d, 120, 36);
     assert!(got.contains("repo app · newest"));
-    assert!(got.contains("62 of 124 prompts got a memory"), "{got}");
-    assert!(got.contains("pushes 1"));
-    assert!(!got.contains("add-cart-api"));
+    assert!(got.contains(" 62 of 124 · 50% "), "{got}");
+    assert!(got.contains("in 30 days, all repos"), "{got}");
+    assert!(!got.contains("add-cart-api") && !got.contains("guest cart"), "{got}");
     d.tab = Tab::Live;
     let got = screen(&mut d, 120, 36);
     assert!(!got.contains(" shop "), "{got}");
@@ -2208,21 +2229,6 @@ fn one_prompt_in_the_last_hour_is_not_1_prompts() {
     assert!(!got.contains("1 prompts"), "{got}");
 }
 
-#[test]
-fn one_prompt_in_24_hours_is_1_of_1_prompt() {
-    let mut d = state();
-    add_at(
-        &mut d,
-        now() - 120_000,
-        APP,
-        recall("one00001-session", 20, &[&app("deploy-steps")]),
-    );
-    d.tab = Tab::Overview;
-    let got = screen(&mut d, 120, 36);
-    assert!(got.contains("1 of 1 prompt"), "{got}");
-    assert!(!got.contains("1 of 1 prompts"), "{got}");
-}
-
 /// A line of Codex's worker or hooks.
 fn coded(mut v: Value) -> Value {
     v["coding_agent"] = json!("codex");
@@ -2407,33 +2413,33 @@ fn a_session_that_waits_for_its_account_is_counted_and_not_due() {
 }
 
 #[test]
-fn a_filter_finds_the_lines_of_a_coding_agent_that_no_line_shows() {
+fn the_feed_names_the_coding_agent_when_two_work_and_a_filter_always_finds_it() {
     let mut d = state();
-    add(
-        &mut d,
-        "14:20:00",
-        APP,
-        recall(A, 20, &[&app("deploy-steps")]),
-    );
-    add(
-        &mut d,
-        "14:21:00",
-        APP,
-        coded(recall("cx000001", 20, &[&app("use-pnpm")])),
-    );
     d.tab = Tab::Live;
-    let shown = screen(&mut d, 120, 36);
-    assert!(
-        !shown.contains("codex") && !shown.contains("claude code"),
-        "{shown}"
-    );
+    add(&mut d, "14:20:00", APP, recall(A, 20, &[&app("deploy-steps")]));
+    let one = screen(&mut d, 120, 36);
+    assert!(!one.contains("Claude Code"), "{one}");
+    add(&mut d, "14:21:00", APP, coded(recall("cx000001", 20, &[&app("use-pnpm")])));
+    add(&mut d, "14:22:00", "", json!({"event": "extract", "stop": "new binary"}));
+    let two = screen(&mut d, 120, 36);
+    for row in [
+        "app          Claude Code  memory  recall deploy-steps",
+        "app          Codex        memory  recall use-pnpm",
+        "-            -            extract stopped: new binary",
+    ] {
+        assert!(two.contains(row), "{row}\n{two}");
+    }
+    // 90 columns inside 2 borders and 2 columns of padding.
+    assert!(screen(&mut d, 94, 24).contains("Codex "));
+    let narrow = screen(&mut d, 93, 24);
+    assert!(!narrow.contains("Codex "), "{narrow}");
     for (filter, kept, left) in [
         ("codex", "use-pnpm", "deploy-steps"),
         ("claude code", "deploy-steps", "use-pnpm"),
     ] {
         d.filter = filter.into();
-        let got = screen(&mut d, 120, 36);
-        assert!(got.contains(&format!("/{filter} · 1 of 2")), "{got}");
+        let got = screen(&mut d, 80, 24);
+        assert!(got.contains(&format!("/{filter} · 1 of 3")), "{got}");
         assert!(got.contains(kept) && !got.contains(left), "{got}");
     }
 }
@@ -2484,4 +2490,142 @@ fn the_feed_and_the_extraction_check_read_the_lines_of_opencode() {
     d.filter = "opencode".into();
     let got = screen(&mut d, 160, 36);
     assert!(got.contains("cannot read this session of OpenCode 2.9.0") && got.contains("/opencode · 2 of 3"), "{got}");
+}
+
+#[test]
+fn a_log_line_says_which_memory_it_wrote() {
+    let dedupe = |action: &str| json!({"event": "dedupe", "action": action, "address": "m/a"});
+    let remember = |outcome: &str| mcp(A, "remember", json!({"outcome": outcome, "address": "m/a"}));
+    for (line, want) in [
+        (dedupe("new"), Some(("m/a", false))),
+        (dedupe("replace"), Some(("m/a", true))),
+        (dedupe("reconcile"), Some(("m/a", true))),
+        (json!({"event": "dedupe", "action": "reconcile", "address": "m/a", "why": "older"}), None),
+        (dedupe("skip"), None),
+        (dedupe("dropped"), None),
+        (remember("stored"), Some(("m/a", false))),
+        (remember("replaced"), Some(("m/a", true))),
+        (remember("repeat"), None),
+        (mcp(A, "recall", json!({"address": "m/a"})), None),
+    ] {
+        assert_eq!(learned(&line), want, "{line}");
+    }
+}
+
+#[test]
+fn the_overview_shows_what_each_learned_memory_says_once_and_newest_first() {
+    let mut d = state();
+    assert!(words(&mut d, Tab::Overview).contains("Nothing new in the last 24 h."));
+    fact(&mut d, "09:00:00", APP, A, ("new", "port", "The port is 5432."));
+    fact(&mut d, "10:00:00", SHOP, S, ("new", "cents", "Prices are cents."));
+    fact(&mut d, "11:00:00", APP, A, ("replace", "port", "The port is 5433."));
+    fact(&mut d, "12:00:00", APP, A, ("new", "gone", "Deleted since."));
+    d.texts.insert(app("gone"), None);
+    add(&mut d, "13:00:00", APP, mcp(A, "remember", json!({"outcome": "stored", "address": "global/plain"})));
+    d.texts.insert("global/plain".into(), Some("Write plain words.".into()));
+    let got = rows(&mut d, 120, 36);
+    let from = got.iter().position(|r| r.contains("learned · last 24 h")).unwrap();
+    assert!(got[from].contains(" 3 memories "), "{}", got[from]);
+    let shown: Vec<&str> = got[from + 1..from + 5].iter().map(|r| r.trim_matches(['│', ' '])).collect();
+    let want = [
+        "13:00  all repos    Write plain words.",
+        "11:00  app          changed: The port is 5433.",
+        "10:00  shop         Prices are cents.",
+        "",
+    ];
+    assert_eq!(shown, want);
+    d.narrow = true;
+    assert!(!screen(&mut d, 120, 36).contains("Prices are cents."));
+}
+
+#[test]
+fn a_full_panel_counts_the_learned_memories_it_leaves_out() {
+    let mut d = state();
+    for i in 0..30 {
+        fact(&mut d, "14:00:00", APP, A, ("new", &format!("fact-{i}"), &format!("Fact number {i}.")));
+    }
+    let got = screen(&mut d, 80, 24);
+    let shown = got.matches("Fact number").count();
+    assert!(got.contains(&format!("… {} more in the Live feed", 30 - shown)), "{got}");
+    // At the smallest size the learned memories take the rows of the most used ones.
+    add(&mut d, "14:01:00", APP, recall(A, 20, &[&app("fact-1")]));
+    assert!(screen(&mut d, 80, 24).contains("most used memories"));
+    let floor = screen(&mut d, 70, 18);
+    assert!(floor.contains("Make the terminal at least 70 by 21"), "{floor}");
+    add(&mut d, "14:02:00", "", json!({"event": "error", "cmd": "habits", "error": "database is locked"}));
+    add(&mut d, "14:03:00", "", json!({"event": "update", "step": "plugin", "result": "failed", "reason": "exit status 1"}));
+    let floor = screen(&mut d, 70, 21);
+    assert!(floor.contains("learned") && !floor.contains("most used memories"), "{floor}");
+}
+
+#[test]
+fn a_tall_screen_wraps_a_long_text_and_a_small_one_cuts_it() {
+    let mut d = state();
+    let long = format!("{} end.", "The build needs the generated client first. ".repeat(4).trim_end());
+    fact(&mut d, "14:00:00", APP, A, ("new", "long", &long));
+    assert!(screen(&mut d, 120, 36).contains("first. end."));
+    let small = screen(&mut d, 80, 24);
+    assert!(small.contains("…") && !small.contains("end."), "{small}");
+}
+
+#[test]
+fn the_useful_rate_is_on_the_overview_once_a_memory_was_judged() {
+    let mut d = state();
+    add(&mut d, "14:00:00", APP, recall(A, 20, &[]));
+    d.daily.rows = vec![(d.today, judged_row(0, 0))];
+    assert!(!screen(&mut d, 120, 36).contains("useful rate"));
+    // A row from before the 30 days counts on neither tab.
+    d.daily.rows = vec![(d.today - 30, judged_row(9, 9)), (d.today, judged_row(1, 4))];
+    let got = screen(&mut d, 120, 36);
+    assert!(got.contains("useful rate 25%  the assistant used 1 of the 4 memories that Monot judged in 30 days"), "{got}");
+    d.tab = Tab::Trends;
+    assert!(screen(&mut d, 120, 36).contains(" 25% overall "));
+}
+
+#[test]
+fn the_recall_check_says_when_recall_last_added_a_memory_and_never_warns() {
+    let mut d = state();
+    let check = |d: &Dash| (d.health()[3].1, d.health()[3].2.clone());
+    assert_eq!(check(&d), (false, "on · added no memory yet".into()));
+    add(&mut d, "13:24:40", APP, recall(A, 20, &["m/a"]));
+    // A handoff record is not from recall.
+    add(&mut d, "13:50:00", APP, pushed(A, 25, &["m/handoffs/b"], &[]));
+    for _ in 0..200 {
+        add(&mut d, "14:00:00", APP, recall(A, 20, &[]));
+    }
+    assert_eq!(check(&d), (false, "on · last added a memory 1 h ago".into()));
+}
+
+#[test]
+fn a_memory_is_read_once_and_again_after_it_changes() {
+    let mut r = Reader::new("texts");
+    let memory = |says: &str| format!("---\nname: port\ndescription: {says}\n---\n\nBody.\n");
+    let written = |r: &Reader, action: &str| r.line(1, json!({"event": "dedupe", "session": "s1", "action": action, "address": "x/y/z/port"}));
+    r.put("repos/x/y/z/port.md", &memory("The port is 5432."));
+    r.append(&written(&r, "new"));
+    r.tick(0);
+    assert_eq!(r.dash.text("x/y/z/port"), Some("The port is 5432."));
+    r.put("repos/x/y/z/port.md", &memory("The port is 5433."));
+    r.tick(1000);
+    assert_eq!(r.dash.text("x/y/z/port"), Some("The port is 5432."), "no line names a change yet");
+    r.append(&written(&r, "replace"));
+    r.tick(2000);
+    assert_eq!(r.dash.text("x/y/z/port"), Some("The port is 5433."));
+    fs::remove_file(r.path("repos/x/y/z/port.md")).unwrap();
+    r.append(&r.line(1, mcp("s1", "forget", json!({"address": "x/y/z/port"}))));
+    r.tick(3000);
+    assert_eq!(r.dash.text("x/y/z/port"), None);
+}
+
+#[test]
+fn the_token_panel_names_a_cost_only_when_there_is_one() {
+    let mut d = month();
+    assert!(screen(&mut d, 120, 36).contains("Monot's own model tokens · 5.7M · 0.90 USD"), "{}", screen(&mut d, 120, 36));
+    for (_, row) in &mut d.daily.rows {
+        (row["extraction_cost"], row["pick_cost"]) = (json!(0.0), json!(0.0));
+    }
+    let got = screen(&mut d, 120, 36);
+    assert!(got.contains("model tokens · 5.7M ") && !got.contains("USD"), "{got}");
+    assert!(!screen(&mut d, 99, 36).contains("model tokens"));
+    assert_eq!([950, 9999, 45_600, 5_000_000, 5_640_000].map(short), ["950", "9999", "45k", "5M", "5.6M"]);
 }

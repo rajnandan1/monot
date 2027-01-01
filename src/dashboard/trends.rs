@@ -74,6 +74,27 @@ fn num(v: &Value, pointer: &str) -> u64 {
     v.pointer(pointer).and_then(Value::as_u64).unwrap_or(0)
 }
 
+/// Of the memories of one daily row, those that the assistant used and those that Monot judged. Every kind of delivered
+/// memory counts; a row of an old version lacks some and counts 0 for them. Only the top level: the `typed` and `codex`
+/// blocks count the same memories again.
+fn useful(row: &Value) -> (u64, u64) {
+    let pushed = row["push_used"].as_object().into_iter().flat_map(|routes| routes.values());
+    let kinds = ["used_signal", "picks_used", "hot_used", "grep_used"].map(|field| &row[field]);
+    let n = |used: &Value, key: &str| used[key].as_u64().unwrap_or(0);
+    kinds.into_iter().chain(pushed).fold((0, 0), |(yes, judged), used| (yes + n(used, "yes"), judged + n(used, "judged")))
+}
+
+/// A count in at most five characters: `950`, `45k`, `5.6M`.
+pub(super) fn short(n: u64) -> String {
+    match n {
+        ..10_000 => n.to_string(),
+        ..1_000_000 => format!("{}k", n / 1000),
+        _ => format!("{:.1}M", n as f64 / 1e6).replace(".0M", "M"),
+    }
+}
+
+const TOKENS: [(&str, Color); 2] = [("extraction", LIME), ("picks", CYAN)];
+
 const FACTS: [(&str, Color); 4] = [
     ("new", LIME),
     ("replaced", CYAN),
@@ -82,7 +103,7 @@ const FACTS: [(&str, Color); 4] = [
 ];
 
 /// One stacked bar per day. `BarChart` cannot stack, so this paints half cells itself.
-fn stacked(buffer: &mut Buffer, area: Rect, days: &[[u64; 4]], max: u64) {
+fn stacked<const N: usize>(buffer: &mut Buffer, area: Rect, days: &[[u64; N]], keys: &[(&str, Color); N], max: u64) {
     let count = days.len().max(1);
     let width = (usize::from(area.width) / count).saturating_sub(1).max(1);
     let halves = u64::from(area.height) * 2;
@@ -92,7 +113,7 @@ fn stacked(buffer: &mut Buffer, area: Rect, days: &[[u64; 4]], max: u64) {
             sum += n;
             (sum * halves).div_ceil(max)
         });
-        let color = |half: u64| tops.iter().position(|&t| half < t).map(|s| FACTS[s].1);
+        let color = |half: u64| tops.iter().position(|&t| half < t).map(|s| keys[s].1);
         let left = i * usize::from(area.width) / count;
         for row in 0..area.height {
             let half = u64::from(area.height - 1 - row) * 2;
@@ -147,17 +168,33 @@ impl Dash {
             frame.render_widget(text.block(panel("daily stats")), rest);
             return;
         }
-        let rows: Vec<(i64, &Value)> = self
-            .daily
-            .rows
-            .iter()
-            .map(|(day, row)| (day - first, row))
-            .filter(|(i, _)| (0..TREND_DAYS).contains(i))
-            .collect();
+        let rows = self.month();
         let [rate, size] = Layout::horizontal([Constraint::Fill(1); 2]).areas(middle);
         self.useful_rate(frame, rate, first, &rows);
         memory_count(frame, size, first, &rows);
-        facts(frame, bottom, first, &rows);
+        // A narrower screen keeps one wide chart, as it leaves out the calendar.
+        let [left, right] = if area.width >= CALENDAR_FLOOR.0 {
+            Layout::horizontal([Constraint::Fill(1); 2]).areas(bottom)
+        } else {
+            [bottom, Rect::default()]
+        };
+        let facts = rows.iter().map(|&(i, row)| (i, FACTS.map(|(key, _)| num(row, &format!("/facts/{key}")))));
+        per_day(frame, left, "facts extracted per day", &FACTS, facts, first);
+        if !right.is_empty() {
+            own_tokens(frame, right, first, &rows);
+        }
+    }
+
+    /// The daily rows of the last `TREND_DAYS` days, each with its place in that window.
+    fn month(&self) -> Vec<(i64, &Value)> {
+        let first = self.today - TREND_DAYS + 1;
+        let rows = self.daily.rows.iter().map(|(day, row)| (day - first, row));
+        rows.filter(|(i, _)| (0..TREND_DAYS).contains(i)).collect()
+    }
+
+    /// Of the memories of the last `TREND_DAYS` days, those that the assistant used and those that Monot judged.
+    pub(super) fn useful(&self) -> (u64, u64) {
+        self.month().iter().map(|(_, row)| useful(row)).fold((0, 0), |sum, day| (sum.0 + day.0, sum.1 + day.1))
     }
 
     /// Prompts, and prompts that got a memory, of each day of the window.
@@ -250,23 +287,9 @@ impl Dash {
     }
 
     fn useful_rate(&self, frame: &mut Frame, area: Rect, first: i64, rows: &[(i64, &Value)]) {
-        let (mut yes, mut judged) = (0, 0);
-        let mut points = vec![];
-        for &(i, row) in rows {
-            // Every kind of delivered memory together; a row of an old version lacks some and counts 0 for them. Only the
-            // top level: the `typed` and `codex` blocks count the same memories again.
-            let sum = |k: &str| {
-                let one = |used: &Value| used[k].as_u64().unwrap_or(0);
-                let pushed = row["push_used"].as_object().into_iter().flat_map(|routes| routes.values());
-                ["used_signal", "picks_used", "hot_used", "grep_used"].map(|field| one(&row[field])).iter().sum::<u64>()
-                    + pushed.map(one).sum::<u64>()
-            };
-            let (y, j) = (sum("yes"), sum("judged"));
-            (yes, judged) = (yes + y, judged + j);
-            if j > 0 {
-                points.push((i as f64, y as f64 * 100.0 / j as f64));
-            }
-        }
+        let (yes, judged) = self.useful();
+        let share = |(yes, judged): (u64, u64)| (judged > 0).then(|| yes as f64 * 100.0 / judged as f64);
+        let points: Vec<(f64, f64)> = rows.iter().filter_map(|&(i, row)| Some((i as f64, share(useful(row))?))).collect();
         let overall = (yes * 100)
             .checked_div(judged)
             .map_or("-".into(), |p| format!("{p}%"));
@@ -322,14 +345,34 @@ fn memory_count(frame: &mut Frame, area: Rect, first: i64, rows: &[(i64, &Value)
     frame.render_widget(chart, area);
 }
 
-fn facts(frame: &mut Frame, area: Rect, first: i64, rows: &[(i64, &Value)]) {
-    let mut days = vec![[0u64; 4]; TREND_DAYS as usize];
-    for &(i, row) in rows {
-        days[i as usize] = FACTS.map(|(key, _)| num(row, &format!("/facts/{key}")));
+/// What Monot's own model calls used: tokens with cached input, and the cost when the provider names one.
+fn own_tokens(frame: &mut Frame, area: Rect, first: i64, rows: &[(i64, &Value)]) {
+    let tokens = |row: &Value, of: &str| ["input", "output"].map(|k| num(row, &format!("/model_tokens/{of}/{k}"))).iter().sum();
+    let days: Vec<(i64, [u64; 2])> = rows.iter().map(|&(i, row)| (i, TOKENS.map(|(of, _)| tokens(row, of)))).collect();
+    let cost: f64 = rows.iter().flat_map(|(_, row)| [&row["extraction_cost"], &row["pick_cost"]]).filter_map(Value::as_f64).sum();
+    let mut title = format!("Monot's own model tokens · {}", short(days.iter().flat_map(|(_, day)| day).sum()));
+    if cost > 0.0 {
+        title += &format!(" · {cost:.2} USD");
+    }
+    per_day(frame, area, &title, &TOKENS, days.into_iter(), first);
+}
+
+/// A panel with one stacked bar for each day of the window.
+fn per_day<const N: usize>(
+    frame: &mut Frame,
+    area: Rect,
+    title: &str,
+    keys: &[(&'static str, Color); N],
+    rows: impl Iterator<Item = (i64, [u64; N])>,
+    first: i64,
+) {
+    let mut days = vec![[0u64; N]; TREND_DAYS as usize];
+    for (i, row) in rows {
+        days[i as usize] = row;
     }
     let tallest = days.iter().map(|d| d.iter().sum()).max().unwrap_or(0u64);
     let max = nice_max(tallest as f64) as u64;
-    let block = keyed("facts extracted per day", &FACTS, area.width);
+    let block = keyed(title, keys, area.width);
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let [scale, plot] =
@@ -342,11 +385,11 @@ fn facts(frame: &mut Frame, area: Rect, first: i64, rows: &[(i64, &Value)]) {
     ])
     .areas(scale);
     frame.render_widget(
-        Paragraph::new(span(format!("{max} "), DIM)).right_aligned(),
+        Paragraph::new(span(format!("{} ", short(max)), DIM)).right_aligned(),
         high,
     );
     frame.render_widget(Paragraph::new(span("0 ", DIM)).right_aligned(), low);
-    stacked(frame.buffer_mut(), plot, &days, max.max(1));
+    stacked(frame.buffer_mut(), plot, &days, keys, max.max(1));
     ends(
         frame,
         dates,

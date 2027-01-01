@@ -2,7 +2,7 @@ use super::ui::{
     BORDER, CYAN, DIM, GREEN, LIME, PEACH, RED, SLATE, TEXT, VIOLET, bold, counted, cut, cut_whole,
     fit, keyed, panel, short_name, span, spread,
 };
-use super::{Dash, Entry, injected, last_part};
+use super::{Dash, Entry, injected, last_part, learned};
 use crate::doctor::waiting_line;
 use crate::{extract, stats};
 use ratatui::Frame;
@@ -46,6 +46,8 @@ pub(super) struct Item<'a> {
     machine: bool,
 }
 
+/// The fewest columns of a row that names the coding agent.
+const AGENT_FLOOR: u16 = 90;
 const HANDOFF: &str = "handoff ";
 const PICK: &str = "pick ";
 
@@ -53,6 +55,11 @@ impl Item<'_> {
     /// A prompt that got no memory.
     fn quiet(&self) -> bool {
         self.kind == "recall"
+    }
+
+    /// A memory that Monot wrote.
+    fn written(&self) -> bool {
+        matches!(self.kind, "learned" | "changed")
     }
 
     fn list(addresses: &[&str]) -> String {
@@ -67,6 +74,8 @@ impl Item<'_> {
     fn spans(&self) -> Vec<Span<'static>> {
         let names = Self::list(&self.addresses);
         if self.kind != "memory" {
+            // What a learned memory says stands in place of its name.
+            let names = if self.written() && !self.tail.is_empty() { String::new() } else { names };
             let text = format!("{}{names}{}", self.head, self.tail);
             return vec![span(text, self.tone.color())];
         }
@@ -98,14 +107,9 @@ impl Item<'_> {
         let addresses = [&self.addresses, &self.handoffs, &self.picks]
             .map(|a| a.join(" "))
             .join(" ");
-        // No row shows the coding agent; the filter finds it.
-        let agent = match e.v["coding_agent"].as_str() {
-            Some(agent) => agent,
-            None if sid.is_empty() => "",
-            None => "claude code",
-        };
+        // A narrow row leaves the coding agent out; the filter still finds it.
         let parts = [
-            agent,
+            agent(e).unwrap_or(""),
             e.repo.as_deref().unwrap_or(""),
             e.branch.as_deref().unwrap_or(""),
             &sid,
@@ -133,14 +137,14 @@ impl Item<'_> {
         vec![span(shown, self.tone.color())]
     }
 
-    fn row(&self, width: usize) -> Line<'static> {
+    fn row(&self, width: usize, agents: bool) -> Line<'static> {
         let e = self.first;
         let name = e.repo.as_deref().map_or("-", last_part);
         let color = match self.kind {
             "memory" => LIME,
-            "extract" | "update" => GREEN,
+            "extract" | "update" | "learned" | "changed" => GREEN,
             "tool" | "pick" | "grep" => CYAN,
-            "hot" => VIOLET,
+            "hot" | "rule" => VIOLET,
             "secret" => PEACH,
             "error" => RED,
             _ => DIM,
@@ -154,6 +158,7 @@ impl Item<'_> {
         let mut spans = vec![
             span(format!("{}  ", e.time.get(..5).unwrap_or(&e.time)), DIM),
             span(format!("{:<repo$}", cut(name, repo - 1)), SLATE),
+            span(if agents { format!("{:<13}", agent(e).unwrap_or("-")) } else { String::new() }, SLATE),
             Span::styled(format!("{:<8}", self.kind), bold(color)),
         ];
         let mut detail = if self.kind == "update" {
@@ -185,9 +190,9 @@ impl Row<'_> {
         }
     }
 
-    fn line(&self, width: usize) -> Line<'static> {
+    fn line(&self, width: usize, agents: bool) -> Line<'static> {
         match self {
-            Row::Item(i) => i.row(width),
+            Row::Item(i) => i.row(width, agents),
             Row::Quiet(_, n) => {
                 let s = if *n == 1 { "" } else { "s" };
                 fit(
@@ -200,6 +205,12 @@ impl Row<'_> {
             }
         }
     }
+}
+
+/// The coding agent of a line that names a session.
+fn agent(e: &Entry) -> Option<&'static str> {
+    e.v["session"].as_str()?;
+    Some(super::AGENTS[super::agent_of(&e.v)].1)
 }
 
 /// The index after the row a paused view ends with.
@@ -298,6 +309,19 @@ fn item<'a>(group: &[&'a Entry], picked: &HashMap<u64, Vec<&'a str>>) -> Option<
             format!(" · {}", counted(n("chars") as usize, "char", "chars")),
             Tone::Plain,
         ),
+        "dedupe" => {
+            let (address, changed) = learned(v)?;
+            about(if changed { "changed" } else { "learned" }, "", address, String::new(), Tone::Plain)
+        }
+        "rule" => {
+            let mut why: Vec<&str> = v["entries"].as_array()?.iter().filter_map(Value::as_str).collect();
+            why.dedup();
+            Item {
+                addresses: v["memories"].as_array()?.iter().filter_map(Value::as_str).collect(),
+                tail: format!(" · {}", why.join(", ")),
+                ..line("rule", "shown ".into(), Tone::Plain)
+            }
+        }
         "pick_drop" if v["memory"].is_string() => {
             let why = match text("reason") {
                 "no_tool_call" => "no tool call",
@@ -518,7 +542,10 @@ impl Dash {
             i.machine || i.first.repo.is_none() || !self.elsewhere(i.first.repo.as_deref())
         };
         let mut out = vec![];
-        for item in items(lines).into_iter().filter(here) {
+        for mut item in items(lines).into_iter().filter(here) {
+            if item.written() {
+                item.tail = self.text(item.addresses[0]).unwrap_or("").into();
+            }
             if filtered && !filter.is_empty() && !item.full().contains(&filter) {
                 continue;
             }
@@ -587,9 +614,11 @@ impl Dash {
             Some(p) => bottom(&view, p.anchor, rows),
             None => view.len(),
         };
+        let named: HashSet<&str> = lines.iter().filter_map(agent).collect();
+        let agents = named.len() > 1 && inner.width >= AGENT_FLOOR;
         let shown: Vec<Line> = view[end.saturating_sub(rows)..end]
             .iter()
-            .map(|r| r.line(usize::from(inner.width)))
+            .map(|r| r.line(usize::from(inner.width), agents))
             .collect();
         frame.render_widget(Paragraph::new(shown), inner);
         let newest_at = self

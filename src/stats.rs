@@ -545,7 +545,7 @@ fn bump(counts: &mut Counts, key: &Value) {
 }
 
 /// The day's numbers that come from the log alone.
-pub(crate) fn count(lines: &[&Value]) -> Row {
+fn count(lines: &[&Value]) -> Row {
     let mut r = Row::default();
     let mut sessions = HashSet::new();
     let (mut hook, mut pick_ms, mut extraction_ms) = (vec![], vec![], vec![]);

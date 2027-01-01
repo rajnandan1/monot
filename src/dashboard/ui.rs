@@ -17,7 +17,6 @@ pub(super) const RED: Color = Color::Rgb(248, 113, 113);
 pub(super) const TEXT: Color = Color::Rgb(215, 220, 229);
 pub(super) const DIM: Color = Color::Rgb(112, 121, 140);
 pub(super) const BORDER: Color = Color::Rgb(58, 66, 86);
-pub(super) const TRACK: Color = Color::Rgb(45, 49, 37);
 
 pub(super) fn fg(color: Color) -> Style {
     Style::new().fg(color)
