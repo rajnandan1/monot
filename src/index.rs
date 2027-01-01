@@ -1154,7 +1154,7 @@ pub(crate) fn identifiers_in(text: &str) -> Vec<String> {
 }
 
 /// Issue 19: the line names a path that the query names, and at most 2 identifiers that it lacks.
-pub fn echo(c: &Candidate, query: &str) -> bool {
+pub fn echo(c: &Candidate, query: &str, prompt: bool) -> bool {
     let line = line_with(c, "", LINE_TEXT, 0);
     let ids = identifiers(c, &line);
     if ids.iter().any(|i| i.contains('/') && !i.starts_with("http") && query.contains(i.as_str()))
@@ -1162,8 +1162,8 @@ pub fn echo(c: &Candidate, query: &str) -> bool {
     {
         return true;
     }
-    // Transcript searches pass the searched words as backticked tokens, not prose.
-    if c.kind == "pointer" && !BACKTICK.find(query).is_some_and(|m| m.as_str() == query) {
+    // A transcript search looks for the words, so only a prompt makes the wider match.
+    if prompt && c.kind == "pointer" {
         let paths = echo_paths(query);
         return echo_paths(&line[prefix(c).len()..]).iter().any(|p| paths.contains(p))
             && ids.iter().filter(|i| !query.contains(i.as_str())
@@ -1285,11 +1285,11 @@ mod tests {
     #[test]
     fn an_echo_names_the_querys_path_and_adds_at_most_two_identifiers() {
         let query = "open .scratch/x/map.md now";
-        let echo_of = |body: &str| echo(&candidate("d", body), query);
+        let echo_of = |body: &str| echo(&candidate("d", body), query, true);
         assert!(echo_of("The map is .scratch/x/map.md for ABC-12 and PR #345"));
         assert!(!echo_of("The map is .scratch/x/map.md for ABC-12, PR #345 and abc1234def"), "3 the query lacks");
         assert!(!echo_of("The map is .scratch/y/map.md"), "another path");
-        assert!(!echo(&candidate("d", "The map is https://example.com/x/map.md"), "see https://example.com/x/map.md"), "a URL");
+        assert!(!echo(&candidate("d", "The map is https://example.com/x/map.md"), "see https://example.com/x/map.md", true), "a URL");
     }
 
     #[test]
@@ -1297,7 +1297,7 @@ mod tests {
         let mut pointer = candidate("Map", "The map lives in .scratch/x/map.v2.md.");
         pointer.kind = "pointer".into();
         for query in ["read .scratch/x/map.v2.md", "see `.scratch/x/map.v2.md`.", "(.scratch/x/map.v2.md),", ".scratch/x/map.v2.md?"] {
-            assert!(echo(&pointer, query), "{query}");
+            assert!(echo(&pointer, query, true), "{query}");
         }
         // The old substring rule already hides some longer names. Exercise only new matches here.
         pointer.body = "The map lives in `.scratch/x/map.v2.md`.".into();
@@ -1307,10 +1307,10 @@ mod tests {
             "https://example.org/.scratch/x/map.v2.md", "https://example.org/?file=.scratch/x/map.v2.md",
             ".scratch/x/map.v2.md2", ".scratch/x/map.v2.md?raw=1",
         ] {
-            assert!(!echo(&pointer, query), "{query}");
+            assert!(!echo(&pointer, query, true), "{query}");
         }
         pointer.body = "See https://example.org/.scratch/x/map.v2.md.".into();
-        assert!(!echo(&pointer, "read .scratch/x/map.v2.md"));
+        assert!(!echo(&pointer, "read .scratch/x/map.v2.md", true));
     }
 
     #[test]
@@ -1318,26 +1318,26 @@ mod tests {
         let mut pointer = candidate("Retry", "Retry lives in ./src/retry.py:12-15.");
         pointer.kind = "pointer".into();
         pointer.address = "global/docs/map.md".into();
-        assert!(echo(&pointer, "read src/retry.py"));
-        assert!(echo(&pointer, "read src/retry.py:80"));
-        assert!(!echo(&pointer, "read global/docs/map.md"));
+        assert!(echo(&pointer, "read src/retry.py", true));
+        assert!(echo(&pointer, "read src/retry.py:80", true));
+        assert!(!echo(&pointer, "read global/docs/map.md", true));
         pointer.body = "Retry lives in src/retry.py.".into();
-        assert!(!echo(&pointer, "`src/retry.py`"));
-        assert!(echo(&pointer, "read ./src/retry.py:12"));
+        assert!(!echo(&pointer, "`src/retry.py`", false));
+        assert!(echo(&pointer, "read ./src/retry.py:12", true));
         pointer.body = "Retry lives in src/retry.py. See ABC-12 and PR #345.".into();
-        assert!(echo(&pointer, "read src/retry.py"));
+        assert!(echo(&pointer, "read src/retry.py", true));
         pointer.body.push_str(" See abc1234def.");
-        assert!(!echo(&pointer, "read src/retry.py"));
+        assert!(!echo(&pointer, "read src/retry.py", true));
         pointer.body = "Retry lives in `src/retry.py:30`.".into();
-        assert!(!echo(&pointer, "read ./src/retry.py.bak:12"));
+        assert!(!echo(&pointer, "read ./src/retry.py.bak:12", true));
     }
 
     #[test]
     fn a_map_pointer_is_an_echo_only_when_the_query_names_its_path() {
         let mut pointer = candidate("The walrus migration map", "The walrus migration map lives in .scratch/x/map.md");
         pointer.kind = "pointer".into();
-        assert!(echo(&pointer, "read .scratch/x/map.md and plan the walrus migration"));
-        assert!(!echo(&pointer, "where does the walrus migration map live"));
+        assert!(echo(&pointer, "read .scratch/x/map.md and plan the walrus migration", true));
+        assert!(!echo(&pointer, "where does the walrus migration map live", true));
     }
 
     #[test]

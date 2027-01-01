@@ -6904,6 +6904,20 @@ fn a_grep_brings_nothing_when_it_reads_no_past_transcript_or_no_memory_holds_its
 }
 
 #[test]
+fn a_grep_for_a_path_and_another_word_still_brings_its_pointer() {
+    let w = World::new("grep-path");
+    w.branch("feat/x");
+    fs::create_dir_all(w.folder.join("src")).unwrap();
+    fs::write(w.folder.join("src/retry.py"), "").unwrap();
+    let repo = w.home.join(".monot/repos/github.com/someone/app");
+    w.fillers(&repo);
+    w.memory(&repo, "retry-loop", "pointer", "source: E 2026-01-02T03:04:05Z\n", "Retry loop file", "The retry loop is in src/retry.py.");
+    for (sid, words) in [("A", "src/retry.py"), ("B", "src/retry.py|retry loop"), ("C", "loop is in src/retry.py")] {
+        assert!(ran(&w, sid, &format!("rg '{words}' {PAST}")).contains("/retry-loop:"), "{words}");
+    }
+}
+
+#[test]
 fn a_grep_match_comes_once_for_the_same_words_and_again_after_a_compaction() {
     let w = walrus_world("grep-once");
     let grep = format!("rg -o \"walrus\\.write\" {PAST}");

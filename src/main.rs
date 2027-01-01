@@ -1062,7 +1062,7 @@ fn level2(
     let (size, scores) = ix.scores(&terms, &kept)?;
     let (echoes, mut passing): (Vec<_>, Vec<_>) = index::gate(&kept, &scores, size, query, demote)
         .into_iter()
-        .partition(|(c, _)| index::echo(c, query));
+        .partition(|(c, _)| index::echo(c, query, only.is_none()));
     if !echoes.is_empty() {
         gone.insert("echo", echoes.iter().map(|(c, _)| c.address.clone()).collect());
     }
