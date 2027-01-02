@@ -1527,6 +1527,37 @@ fn a_kept_memory_is_never_asked_again_and_a_changed_one_is() {
     assert!(town.paths().contains(&format!("{WEB}/{}/author.json", asha.folder())));
 }
 
+/// An answer "send" holds for the prompt that gave it. Until the new answer comes, the team keeps what it has.
+#[test]
+fn a_new_prompt_reads_again_what_an_older_one_let_go() {
+    let town = Town::new("prompt");
+    let asha = town.asha();
+    asha.own("fact-1", "gotcha", "", &alone(1));
+    asha.own("fact-2", "gotcha", "", &alone(2));
+    put(&asha.root.join("keep"), "fact-2\n");
+    asha.joins();
+    let toml = asha.toml();
+    put(&asha.monot().join("extract.toml"), &format!("{toml}model = \"claude-other\"\n"));
+    asha.job();
+    assert_eq!((town.sent(&asha), asha.calls().len()), (vec!["fact-1".to_string()], 1), "another model alone asks nothing again");
+    put(&asha.monot().join("extract.toml"), &toml);
+
+    let mut state = asha.state();
+    for answer in state["answers"].as_object_mut().unwrap().values_mut() {
+        answer["prompt"] = json!("older");
+    }
+    put(&asha.team().join("state.json"), &state.to_string());
+    asha.model("claude", "exit 1");
+    let (tip, line) = (town.tip(), asha.job_line());
+    assert_eq!((town.tip(), &line["calls"], &line["withdrawn"]), (tip, &json!(1), &json!(0)), "{line}");
+    asha.model("claude", SAYS);
+    put(&asha.root.join("keep"), "fact-1\n");
+    asha.job();
+    let calls = asha.calls();
+    assert!(calls[2].contains(&alone(1)) && !calls[2].contains(&alone(2)), "what was kept is not read again: {calls:?}");
+    assert_eq!((town.sent(&asha).len(), calls.len()), (0, 3));
+}
+
 #[test]
 fn twenty_memories_go_in_one_call() {
     let town = Town::new("twenty");

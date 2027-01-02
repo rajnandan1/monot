@@ -140,9 +140,16 @@ fn standing(state: &Value, model: &str) -> Standing {
     }
 }
 
-/// The stored answer for a text: true for "send".
+/// The prompt that an answer is for.
+fn prompt_id() -> String {
+    crate::fnv(PROMPT)
+}
+
+/// The stored answer for a text: true for "send", which holds only for the prompt of this build. What an older prompt kept
+/// stays at home.
 pub(super) fn answer(state: &Value, key: &str) -> Option<bool> {
-    state["answers"][key]["send"].as_bool()
+    let stored = &state["answers"][key];
+    stored["send"].as_bool().filter(|send| !send || stored["prompt"] == prompt_id())
 }
 
 /// Why a call gave no answers.
@@ -264,7 +271,7 @@ impl<'a> Check<'a> {
     fn store(&self, items: &[Item], answers: &[Answer]) -> std::io::Result<()> {
         save(self.home, |state| {
             for (item, answer) in items.iter().zip(answers) {
-                object(state, "answers")[item.key()] = json!({"send": answer.send, "why": answer.why});
+                object(state, "answers")[item.key()] = json!({"send": answer.send, "why": answer.why, "prompt": prompt_id()});
             }
         })
     }
@@ -378,6 +385,14 @@ mod tests {
         }
     }
 
+    /// A stricter prompt reads again what an older one let go. What was kept stays at home.
+    #[test]
+    fn a_stored_send_counts_only_for_this_prompt() {
+        let with = |stored: Value| answer(&json!({"answers": {"k": stored}}), "k");
+        assert_eq!(with(json!({"send": true, "why": "code", "prompt": crate::fnv(PROMPT)})), Some(true));
+        assert_eq!((with(json!({"send": true, "why": "code", "prompt": "older"})), with(json!({"send": true}))), (None, None));
+        assert_eq!((with(json!({"send": false, "prompt": "older"})), with(json!({"send": false}))), (Some(false), Some(false)));
+    }
 
     #[test]
     fn no_text_can_look_like_the_frame_of_an_item() {
