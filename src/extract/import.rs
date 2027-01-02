@@ -222,7 +222,8 @@ pub fn job() -> crate::Result<()> {
         return Ok(());
     }
     let started = crate::now_ms();
-    let text = match import(&repo, &input) {
+    let mut usage = Usage::default();
+    let text = match import(&repo, &input, &mut usage) {
         Ok((mut line, text)) => {
             line["ms"] = json!(crate::now_ms() - started);
             crate::log(line);
@@ -233,7 +234,9 @@ pub fn job() -> crate::Result<()> {
                 Fail::Strike(why) => ("strike", why),
                 Fail::Stop(why) => ("stop", why),
             };
-            crate::log(json!({"event": "import", kind: why}));
+            let mut line = json!({"event": "import", kind: why});
+            usage.of_failed(&mut line);
+            crate::log(line);
             format!("Monot could not import this repo's old sessions: {why}. To try again, type: monot import.")
         }
     };
@@ -501,7 +504,7 @@ fn imported(content: &str) -> Option<Vec<Numbered>> {
     facts.iter().all(|(_, v)| labelled(v)).then_some(facts)
 }
 
-fn import(repo: &git::Repo, input: &Value) -> Result<(Value, String), Fail> {
+fn import(repo: &git::Repo, input: &Value, usage: &mut Usage) -> Result<(Value, String), Fail> {
     let mut s = Settings::load(&crate::home()).map_err(Fail::Stop)?;
     let (identity, current) = (&repo.identity, input["session_id"].as_str().unwrap_or(""));
     let mut own = None;
@@ -534,11 +537,10 @@ fn import(repo: &git::Repo, input: &Value) -> Result<(Value, String), Fail> {
             day(newest),
             day(oldest)
         );
-        let mut usage = Usage::default();
         let schema = import_schema();
         (s.deadline, s.tries) = (LIMIT, 1);
         let proposed =
-            ask(&s, &facts_system(&import_text(), &schema), &user, ("facts", &schema), &mut usage, imported)?;
+            ask(&s, &facts_system(&import_text(), &schema), &user, ("facts", &schema), usage, imported)?;
         s.tries = 2;
         line["proposed"] = json!(proposed.len());
 

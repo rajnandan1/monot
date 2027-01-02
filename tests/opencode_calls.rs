@@ -424,6 +424,18 @@ fn a_model_that_fails_does_not_keep_the_sessions_of_another_model_waiting() {
 }
 
 #[test]
+fn a_session_that_stops_where_the_next_one_of_its_model_works_gets_a_strike() {
+    let w = world("own-stop");
+    w.live(S1, 0, ASK, ANSWER);
+    w.session(S2);
+    w.live(S2, 0, ASK, ANSWER);
+    w.sql("UPDATE session_message SET data = json_set(data, '$.time.completed', ?1) WHERE type = 'assistant' AND session_id = ?2", rusqlite::params![START + 1, S2]);
+    w.sql("UPDATE session_message SET data = json_set(data, '$.time.completed', ?1) WHERE type = 'assistant' AND session_id = ?2", rusqlite::params![START, S1]);
+    assert_eq!(work(&w, &[json!({"error": "made-up refusal"}), facts(&[])]).len(), 2);
+    assert_eq!([S1, S2].map(|sid| w.entry(sid)["strikes"].as_u64().unwrap_or(0)), [1, 0], "{:?}", w.log_of("extract"));
+}
+
+#[test]
 fn a_worker_with_a_failed_model_ends_so_that_the_next_one_tries_it_again() {
     let mut w = world("ends-after-a-stop");
     w.live(S1, 0, ASK, ANSWER);

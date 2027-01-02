@@ -494,7 +494,8 @@ pub fn work() -> crate::Result<()> {
     let ours = file_id(&exe);
     let one_run = fs::File::create(dir.join("run.lock"))?;
     let (mut other_account, mut told) = (0, false);
-    let mut stops: HashMap<String, u32> = HashMap::new();
+    // Of each model, the sessions whose runs stopped since a call with it last worked.
+    let mut stops: HashMap<String, Vec<(PathBuf, String, String)>> = HashMap::new();
     loop {
         if file_id(&exe) != ours {
             crate::log(json!({"event": "extract", "stop": "new binary"}));
@@ -507,7 +508,7 @@ pub fn work() -> crate::Result<()> {
                 crate::log(json!({"event": "extract", "skip": "account", "sessions": other_account}));
             }
             // After a stop this ends too, and the worker of the next hook tries that model again.
-            if !(waiting && poll) || !stops.is_empty() {
+            if !(waiting && poll) || stops.values().any(|stopped| !stopped.is_empty()) {
                 break;
             }
             if !crate::opencode() {
@@ -533,10 +534,11 @@ pub fn work() -> crate::Result<()> {
             settings.model = opencode::model_for(&settings.model, own);
         }
         // One stop can be the fault of the session's text, so a second session tries the model too.
-        if stops.get(&settings.model) >= Some(&2) {
+        if stops.get(&settings.model).is_some_and(|stopped| stopped.len() >= 2) {
             continue;
         }
         let started = crate::now_ms();
+        let mut usage = Usage::default();
         let mut listed = vec![];
         let run = match kept {
             Some(why) => Ok(json!({"event": "extract", "session": sid, "from": e.cursor, "to": size, "skip": why})),
@@ -548,7 +550,7 @@ pub fn work() -> crate::Result<()> {
                     tried.remove(&sid);
                     continue;
                 }
-                let run = extract(&sid, &e, &settings, scanner.get_or_init(scan::Scanner::new));
+                let run = extract(&sid, &e, &settings, scanner.get_or_init(scan::Scanner::new), &mut usage);
                 one_run.unlock()?;
                 run.map(|(detail, habits)| {
                     listed = habits;
@@ -567,18 +569,28 @@ pub fn work() -> crate::Result<()> {
                 e.strikes = 0;
                 detail["ms"] = json!(crate::now_ms() - started);
                 crate::log(detail);
+                // A run without a call says nothing about the model.
+                let stopped = stops.get_mut(&settings.model).filter(|_| !usage.provider.is_empty());
+                for (path, sid, why) in stopped.into_iter().flat_map(std::mem::take) {
+                    strike_stopped(&path, &sid, &why)?;
+                }
             }
             Err(Fail::Strike(why)) => {
                 e.strikes += 1;
                 e.failed = e.strikes >= STRIKES;
-                crate::log(json!({"event": "extract", "session": sid, "strike": why,
-                                  "strikes": e.strikes, "failed": e.failed}));
+                let mut line = json!({"event": "extract", "session": sid, "strike": why, "strikes": e.strikes, "failed": e.failed});
+                usage.of_failed(&mut line);
+                crate::log(line);
             }
             Err(Fail::Stop(why)) => {
-                crate::log(json!({"event": "extract", "session": sid, "stop": why}));
+                let mut line = json!({"event": "extract", "session": sid, "stop": why});
+                usage.of_failed(&mut line);
+                crate::log(line);
+                let stopped = stops.entry(settings.model).or_default();
+                stopped.push((path, sid, why));
                 // Each OpenCode session has its own model, so one that fails must not keep the others waiting.
-                if crate::opencode() && opencode::wait(Duration::ZERO) {
-                    *stops.entry(settings.model).or_default() += 1;
+                let go_on = if crate::opencode() { opencode::wait(Duration::ZERO) } else { stopped.len() < 2 };
+                if go_on {
                     continue;
                 }
                 break;
@@ -619,6 +631,15 @@ pub fn work() -> crate::Result<()> {
         }
     }
     Ok(())
+}
+
+/// A session's stop was its own fault, as the next call with its model worked: it counts as a strike.
+fn strike_stopped(path: &Path, sid: &str, why: &str) -> crate::Result<()> {
+    change_entry(path, |e| {
+        e.strikes += 1;
+        e.failed = e.strikes >= STRIKES;
+        crate::log(json!({"event": "extract", "session": sid, "strike": why, "strikes": e.strikes, "failed": e.failed}));
+    })
 }
 
 /// Why a Codex session's text goes to no model: the session's own calls did not go to OpenAI, or another account than
@@ -757,7 +778,7 @@ fn modified_ms(meta: &fs::Metadata) -> i64 {
 }
 
 /// Ticket 24's two failure classes: a strike is the session's fault; a stop is not (auth, network, money, a retired
-/// model), so the run ends with every cursor where it was.
+/// model), so the run ends with every cursor where it was. `work` takes a stop as a strike when the next call works.
 #[derive(Debug, PartialEq)]
 pub enum Fail {
     Strike(String),
@@ -842,7 +863,7 @@ fn needed_of(needed: &Value, listed: &[String]) -> Option<Vec<String>> {
 
 /// One run over one session: the extraction call, then the dedupe call, and only when both succeed, the writes. Returns
 /// the log line and the addresses of the habits that the request listed.
-fn extract(sid: &str, e: &Entry, s: &Settings, scanner: &scan::Scanner) -> Result<(Value, Vec<String>), Fail> {
+fn extract(sid: &str, e: &Entry, s: &Settings, scanner: &scan::Scanner, usage: &mut Usage) -> Result<(Value, Vec<String>), Fail> {
     let plain = !e.identity.is_empty()
         && Path::new(&e.identity)
             .components()
@@ -902,7 +923,6 @@ fn extract(sid: &str, e: &Entry, s: &Settings, scanner: &scan::Scanner) -> Resul
         "Repository: {}\nSession date: {date}\n{note}\n{habits}Transcript:\n{text}",
         e.identity
     );
-    let mut usage = Usage::default();
     let marking = !listed.is_empty();
     let ((system, schema), deadline) = match marking {
         true => (needed_system(), NEEDED_DEADLINE),
@@ -910,7 +930,7 @@ fn extract(sid: &str, e: &Entry, s: &Settings, scanner: &scan::Scanner) -> Resul
     };
     let facts_call = Settings { deadline, ..s.clone() };
     let parse = |content: &str| extracted_needed(content, marking);
-    let (proposed, needed) = ask(&facts_call, &system, &user, ("facts", &schema), &mut usage, parse)?;
+    let (proposed, needed) = ask(&facts_call, &system, &user, ("facts", &schema), usage, parse)?;
     if marking {
         detail["habits"] = json!(listed.len());
         detail["needed"] = json!(needed_of(&needed, &listed));
@@ -1094,7 +1114,7 @@ struct Run<'a> {
     given: Vec<Candidate>,
     flagged: Vec<(Candidate, String)>,
     screen: Screen,
-    usage: Usage,
+    usage: &'a mut Usage,
     detail: Value,
     /// For facts that are lines of an earlier version's suggestions file: that file, and each fact's line.
     waiting: Option<(PathBuf, Vec<String>)>,
@@ -1181,7 +1201,7 @@ fn open_index(e: &Entry) -> rusqlite::Result<(index::Index, Vec<index::Scope>)> 
 
 /// The dedupe call, and once it succeeded the writes. Returns the run's log line.
 fn store(run: Run) -> Result<Value, Fail> {
-    let Run { sid, e, s, scanner, ix, scopes, ended, mut facts, given, flagged, screen, mut usage, mut detail, waiting } = run;
+    let Run { sid, e, s, scanner, ix, scopes, ended, mut facts, given, flagged, screen, usage, mut detail, waiting } = run;
     let Screen { mut dropped, mut secrets, normalized } = screen;
     let home = crate::home();
     let dir = home.join("repos").join(&e.identity);
@@ -1259,7 +1279,7 @@ fn store(run: Run) -> Result<Value, Fail> {
             &system(&text),
             &merge_input(&e.identity, &record::iso((ended / 1000) as u64), &facts, &found, &given, &rules, &flagged, scanner),
             ("decisions", MERGE_SCHEMA),
-            &mut usage,
+            usage,
             decisions,
         )?
     } else {
@@ -1320,7 +1340,7 @@ fn store(run: Run) -> Result<Value, Fail> {
                     Some((_, ms)) => changed_after(c, ms - same_day),
                     // Only of a rewrite that could happen: a refused one still writes its fact as new.
                     None => {
-                        let own_or_global = c.address.starts_with(&own) || f.global && d.action == "replace" && c.address.starts_with("global/");
+                        let own_or_global = c.address.starts_with(&own) || f.global && d.action != "reconcile" && c.address.starts_with("global/");
                         let detail = d.action == "replace" && f.seen.is_some() && !flag_times.contains_key(&c.address);
                         own_or_global && newer_than(c, f) && !detail
                     }
@@ -1378,10 +1398,9 @@ fn store(run: Run) -> Result<Value, Fail> {
         let held = corrected.iter().find(|(_, states)| *states && !stands).map(|(d, _)| d.clone());
         local.push((i, rule, held));
     }
-    // A correction cancels its rewrite of a global memory, so a fact skipped onto that memory is written on its own.
+    // A correction cancels its rewrite of a global memory, so that memory does not get a fact that was skipped onto it.
     let global = |d: &&Decision| d.action == "replace" && d.address.starts_with("global/");
     let canceled: Vec<String> = decided.iter().filter(global).filter(|d| local.iter().any(|(i, ..)| *i == d.fact)).map(|d| d.address.clone()).collect();
-    decided.retain(|d| d.action != "skip" || !canceled.contains(&d.address));
     for (i, rule, held) in local {
         facts[i] = Fact { global: false, limited: true, corrects: Some(rule), ..facts[i].clone() };
         if let Some(held) = held {
@@ -1528,6 +1547,9 @@ fn store(run: Run) -> Result<Value, Fail> {
         .collect();
     // Waiting lines state one subject in many ways. One rule past a memory is enough, and `replaced/` keeps the rest.
     let mut ruled_past = HashSet::new();
+    let asked = |address: &str| decided.iter().filter(|r| matches!(r.action.as_str(), "replace" | "reconcile") && r.address == address).count();
+    // The facts skipped onto a memory that the call also rewrites: that rewrite can be the only text that states them.
+    let mut folded_in = vec![];
     let written = facts.iter().zip(&found).enumerate().filter(|(i, (f, _))| f.remembered.is_none() && !gone.contains(i));
     for (i, (f, cands)) in written {
         let shown: Vec<Value> = cands
@@ -1555,11 +1577,6 @@ fn store(run: Run) -> Result<Value, Fail> {
             d.fact == i && matches!(d.action.as_str(), "replace" | "reconcile") && f.kind == "preference" && outranks(f, &d.address)
         });
         let action = match decided.iter().find(|d| d.fact == i && d.action != "reconcile") {
-            Some(d) if d.action == "skip" && !f.global && folded.contains(d.address.as_str()) => {
-                line["why"] = json!("mixed scope");
-                line["address"] = json!(new_fact(f, &mut line)?);
-                "new"
-            }
             // The habit list holds no built-in note and no other type. A global preference is written only past a note.
             Some(d) if d.action == "skip" && no_rule(d) && !ruled_past.contains(&d.address) && (new_rule(f) || f.global && f.remembered.is_none() && d.address.starts_with("builtin/")) => {
                 if waiting.is_some() {
@@ -1582,6 +1599,10 @@ fn store(run: Run) -> Result<Value, Fail> {
                     line["why"] = json!("one rule past it");
                 } else if !listed(i, &d.address) {
                     line["why"] = json!("not a candidate");
+                }
+                if lower.is_none() && (asked(&d.address) > 0 || canceled.contains(&d.address)) {
+                    folded_in.push((f, d, line));
+                    continue;
                 }
                 "skip"
             }
@@ -1682,6 +1703,26 @@ fn store(run: Run) -> Result<Value, Fail> {
             }
             crate::log(line);
         }
+    }
+    for (f, d, mut line) in folded_in {
+        // A memory takes one rewrite in a run.
+        let refused = canceled.contains(&d.address) || asked(&d.address) > usize::from(changed.contains(d.address.as_str()));
+        let shown = || found.iter().flatten().chain(&given).chain(&rules).chain(flagged.iter().map(|(c, _)| c));
+        // The rules that refuse a rewrite by this fact itself also refuse to write it beside the memory. A repo fact is no
+        // older version of a global memory.
+        let stays = kept.contains(d.address.as_str()) && stored(&d.address).is_some_and(|m| m.kind == "preference")
+            || f.kind == "preference" && outranks(f, &d.address)
+            || (f.global || d.address.starts_with(&own)) && shown().any(|c| c.address == d.address && older(Some(f), d, c));
+        let action = if refused && !stays {
+            line["why"] = json!("refused rewrite");
+            line["address"] = json!(new_fact(f, &mut line)?);
+            "new"
+        } else {
+            "skip"
+        };
+        line["action"] = json!(action);
+        crate::log(line);
+        *actions.entry(action).or_default() += 1;
     }
     for (key, value) in [
         ("new", json!(actions.get("new").unwrap_or(&0))),
@@ -2281,6 +2322,7 @@ fn store_waiting(e: &Entry, s: &Settings, scanner: &scan::Scanner) -> crate::Res
         .unzip();
     screen.normalized = 0;
     let mut detail = json!({"event": "waiting_rules", "repo": e.identity, "lines": lines.len(), "model": s.model});
+    let mut usage = Usage::default();
     let batch = || -> Result<Value, Fail> {
         let (ix, scopes) = open_index(e)?;
         let detail = store(Run {
@@ -2295,7 +2337,7 @@ fn store_waiting(e: &Entry, s: &Settings, scanner: &scan::Scanner) -> crate::Res
             given: vec![],
             flagged: vec![],
             screen,
-            usage: Usage::default(),
+            usage: &mut usage,
             detail: detail.clone(),
             waiting: Some((list.clone(), sources)),
         })?;
@@ -2317,6 +2359,7 @@ fn store_waiting(e: &Entry, s: &Settings, scanner: &scan::Scanner) -> crate::Res
         // A provider that is down or out of budget says nothing about these lines, so it uses up no try.
         Err(Fail::Stop(why)) => {
             detail["failed_try"] = json!(why);
+            usage.of_failed(&mut detail);
             crate::log(detail);
         }
         Err(Fail::Strike(why)) => {
@@ -2326,6 +2369,7 @@ fn store_waiting(e: &Entry, s: &Settings, scanner: &scan::Scanner) -> crate::Res
             if tries + 1 >= WAITING_TRIES {
                 detail["gave_up"] = json!(true);
             }
+            usage.of_failed(&mut detail);
             crate::log(detail);
         }
     }
@@ -2599,6 +2643,19 @@ impl Usage {
                 .map(|m| m["thinkingTokens"].as_u64().unwrap_or(0))
                 .sum()
         });
+    }
+
+    /// What the calls of a failed run used, for its log line. Calls that got no count from a reply have an unknown use, so
+    /// the line holds no tokens then, and no 0.
+    fn of_failed(&self, line: &mut Value) {
+        if !self.provider.is_empty() {
+            line["provider"] = json!(self.provider);
+        }
+        if self.tokens_in + self.tokens_out > 0 {
+            line["tokens_in"] = json!(self.tokens_in);
+            line["tokens_out"] = json!(self.tokens_out);
+            line["reasoning"] = json!(self.reasoning);
+        }
     }
 }
 

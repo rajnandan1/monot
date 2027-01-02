@@ -501,7 +501,7 @@ impl Server {
     }
 
     #[tool(
-        description = "How Monot performed, as counts per day: prompts, injections, picks, pushes, facts, cost and hook time, then cost per used memory, the tokens of Monot's own model calls, added tokens and a split by model. With memories, also the memories used most and those never used. Use when the user asks how Monot did, helped or cost on a day or over a range of days.",
+        description = "How Monot performed, as counts per day: prompts, injections, picks, pushes, facts and hook time, then the tokens of Monot's own model calls, added tokens and a split by model. With memories, also the memories used most and those never used. Use when the user asks how Monot did, helped or how many tokens it used on a day or over a range of days.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn stats(&self, Parameters(p): Parameters<StatsParams>) -> Result<String, String> {

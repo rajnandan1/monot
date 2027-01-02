@@ -325,14 +325,11 @@ fn an_extract_lines_reconciles_count_in_the_row_and_in_the_stats_text() {
     assert_eq!(h.row("2026-01-10")["facts"], json!({"new": 3, "replaced": 1, "reconciled": 2, "skipped": 0, "dropped": 0}));
     let lines: Vec<Vec<&str>> = text.lines().skip(1).map(|l| l.split(' ').collect()).collect();
     let (header, row) = (&lines[0], &lines[1]);
-    assert_eq!(header.len(), 21, "{text}");
+    assert_eq!(header.len(), 20, "{text}");
     let at = header.iter().position(|c| *c == "facts_new").unwrap();
     assert_eq!(header[at..at + 3], ["facts_new", "facts_replaced", "facts_reconciled"], "{text}");
     assert_eq!(row[at..at + 3], ["3", "1", "2"], "{text}");
-    assert!(
-        text.contains("\nExtraction cost per used memory: - (0.50 USD of extraction over 0 used-signal yes: 0 injections, 0 picks).\n"),
-        "{text}"
-    );
+    assert!(!text.contains("cost") && !text.contains("USD"), "{text}");
 }
 
 /// The pick and extract lines that called the model, with their tokens; a pick that sent nothing is no run.

@@ -1704,7 +1704,7 @@ def daily(orhome):
             seen += [e.get("to")] if e.get("step") == "plugin" or e.get("result") == "updated" else []
         versions = list(dict.fromkeys(seen)) or ([last] if last else [])
         last = seen[-1] if seen else last
-        rec, ex = by["recall"], by["extract"]
+        rec, ex = by["recall"], by["extract"] + by["import"] + by["waiting_rules"]
         used, picked, verdicts, late, cached = Counter(), Counter(), Counter(), Counter(), Counter()
         push_used = defaultdict(Counter)
         typed, typed_used, typed_picked, typed_push = Counter(), Counter(), Counter(), defaultdict(Counter)
@@ -1809,9 +1809,10 @@ def daily(orhome):
                             used_signal=dict(yes=c["used"]["yes"], judged=c["used"]["judged"])) for m, c in sorted(models.items())},
             hot_delivered=len(by["hot"]), hot_used=dict(yes=hot["yes"], judged=hot["judged"]),
             grep_delivered=grep["delivered"], grep_used=dict(yes=grep["yes"], judged=grep["judged"]),
-            model_tokens={k: dict(runs=sum((e.get("tokens_in") or 0) + (e.get("tokens_out") or 0) > 0 for e in lines),
+            # OpenCode does not say how many tokens a call used
+            model_tokens={k: dict(runs=sum((e.get("tokens_in") or 0) + (e.get("tokens_out") or 0) > 0 or e.get("provider") == "opencode" for e in lines),
                                   input=total(lines, "tokens_in"), output=total(lines, "tokens_out"))
-                          for k, lines in (("picks", by["pick"]), ("extraction", ex))},
+                          for k, lines in (("picks", by["pick"]), ("extraction", ex + by["habit_check"]))},
             typed=dict(prompts=typed["prompts"], injections=typed["injections"],
                        used_signal=dict(yes=typed_used["yes"], judged=typed_used["judged"]),
                        picks_delivered=typed["picks_delivered"],

@@ -43,9 +43,12 @@
 {"event": "extract", "session": "gate", "from": 0, "to": 5000, "model": "made-up", "proposed": 7, "new": 3, "replaced": 1, "reconciled": 2, "skipped": 2, "dropped": {"secret": 1}, "secret_rules": ["generic-api-key"], "normalized": 0, "suggestions": 1, "tokens_in": 1000, "tokens_out": 100, "reasoning": 10, "cost": 0.1, "provider": "made-up", "ms": 20000, "at": 1767681000000}
 {"event": "extract", "session": "pushA", "from": 0, "to": 3000, "model": "made-up", "proposed": 0, "ms": 500, "at": 1767681060000}
 {"event": "extract", "session": "solo", "from": 0, "to": 2000, "model": "made-up", "proposed": 2, "new": 2, "replaced": 0, "skipped": 0, "dropped": {}, "secret_rules": [], "normalized": 0, "suggestions": 0, "tokens_in": 800, "tokens_out": 90, "reasoning": 0, "cost": 0.2, "provider": "made-up", "ms": 9000, "at": 1767681120000}
-{"event": "extract", "session": "billing", "strike": "invalid json", "strikes": 1, "failed": false, "at": 1767681180000}
-{"event": "extract", "session": "wrongP", "strike": "invalid json", "strikes": 3, "failed": true, "at": 1767681240000}
-{"event": "extract", "session": "night", "stop": "curl exit 6", "at": 1767681300000}
+{"event": "extract", "session": "billing", "strike": "invalid json", "strikes": 1, "failed": false, "provider": "plan", "tokens_in": 700, "tokens_out": 40, "reasoning": 5, "at": 1767681180000}
+{"event": "extract", "session": "wrongP", "strike": "invalid json", "strikes": 3, "failed": true, "provider": "plan", "at": 1767681240000}
+{"event": "extract", "session": "night", "stop": "curl exit 6", "provider": "opencode", "at": 1767681300000}
+{"event": "import", "strike": "invalid json", "provider": "plan", "tokens_in": 900, "tokens_out": 50, "reasoning": 0, "at": 1767681310000}
+{"event": "waiting_rules", "repo": "github.com/acme/app", "lines": 1, "failed_try": "context length", "provider": "plan", "tokens_in": 300, "tokens_out": 10, "reasoning": 0, "at": 1767681320000}
+{"event": "habit_check", "repo": "github.com/acme/app", "habits": 2, "files": 1, "ms": 70000, "tokens_in": 50, "tokens_out": 5, "reasoning": 0, "cost": 0.0, "provider": "plan", "at": 1767681330000}
 {"event": "extract", "off": "no extract.toml", "at": 1767681360000}
 {"event": "recall", "session": "latec", "started_at": 1767843000000, "ended_at": 1767843000016, "prompt_hash": "4cc8fb7c24d13d72", "injected": ["github.com/acme/app/retry-limit"], "terms": 5, "index_size": 50, "candidates": [{"address": "github.com/acme/app/retry-limit", "score": 4.0, "bm25": 8.0, "text_hash": "h-retry-limit"}], "dropped": {}, "via": {"github.com/acme/app/retry-limit": "score"}, "echoes": [], "identifiers": {"github.com/acme/app/retry-limit": ["src/queue.py"]}, "chars": 99, "at": 1767843000016}
 {"event": "pick", "session": "latec", "prompt_id": "p-c1", "tokens_in": 900, "tokens_out": 12, "cost": 0.02, "memory": "builtin/-w-app/export-rows", "skip": null, "named_docs": 0, "named_chars": 0, "named_sent": 0, "memories": 20, "listed": 20, "ms": 2000, "identifiers": ["ABC-12", "#345", "src/export.py"], "at": 1767843002016}
