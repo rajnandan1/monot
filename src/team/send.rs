@@ -424,10 +424,43 @@ mod tests {
         assert!(state["pushing"].is_null() && state["sent_at"].is_u64());
     }
 
+    fn gate(personal: Vec<String>) -> Gate<'static> {
+        Gate { repo: "github.com/acme/web", scanner: Scanner::new(), personal, others: vec![], now: 1_798_700_000_000 }
+    }
+
+    /// The row of the index for a file with this text.
+    fn row(text: &str) -> Candidate {
+        let none = String::new;
+        Candidate {
+            id: 1, address: "github.com/acme/web/fact".into(), bm25: 0.0, text_hash: crate::fnv(text), kind: none(), date: none(), source: none(), updated: none(), expires: none(),
+            name: none(), description: none(), body: none(), mtime: 0, flag: None, never_used: false, github: none(), author: None, hidden: false,
+        }
+    }
+
+    #[test]
+    fn a_text_that_the_index_did_not_read_waits() {
+        let text = "---\nname: fact\ndescription: The seal export stops\nmetadata:\n  type: gotcha\nscope: github.com/acme/web\nsource: S 2026-12-30T09:12:44Z\n---\n\nIt stops at 150 rows.\n";
+        let verdict = |row: &Candidate| gate(vec![]).verdict("fact", text, row, &Value::Null);
+        assert!(matches!(verdict(&row(text)), Verdict::Ask(_)));
+        assert_eq!(verdict(&row("another text")), Verdict::Wait);
+        assert_eq!(verdict(&Candidate { hidden: true, ..row(text) }), Verdict::Wait);
+    }
+
+    #[test]
+    fn each_reason_to_stay_holds_alone() {
+        let memory = || Memory { kind: "gotcha".into(), scope: "github.com/acme/web".into(), ..Memory::default() };
+        let stays = |stem: &str, m: Memory| gate(vec![]).stays(stem, &m, &row(""));
+        assert!(!stays("fact", memory()) && !stays("fact", Memory { kind: "decision".into(), expires: "2999-01-01".into(), ..memory() }));
+        for kind in ["preference", "state", "reference", "project", ""] {
+            assert!(stays("fact", Memory { kind: kind.into(), ..memory() }), "{kind}");
+        }
+        assert!(stays("fact", Memory { team: "no".into(), ..memory() }) && stays("fact", Memory { expires: "2026-01-01".into(), ..memory() }));
+        assert!(stays("fact", Memory { scope: "global".into(), ..memory() }) && stays("fact.2026-01-01T000000Z", memory()));
+    }
+
     /// Without a home folder Monot cannot see a path of it in a text.
     #[test]
     fn nothing_goes_when_the_home_folder_is_not_known() {
-        let gate = |personal: Vec<String>| Gate { repo: "r", scanner: Scanner::new(), personal, others: vec![], now: 0 };
         assert!(gate(vec![String::new()]).is_personal("any text", &Memory::default()));
         assert!(gate(vec!["/home/asha".into()]).is_personal("see /HOME/asha/web", &Memory::default()));
         assert!(!gate(vec!["/home/asha".into()]).is_personal("see /home/", &Memory::default()));

@@ -1408,6 +1408,7 @@ fn each_rule_alone_keeps_its_memory_at_home() {
     own("copy.2026-12-01T000000Z", "gotcha", "", "");
     own("token", "gotcha", "", &token);
     own("allowed-token", "gotcha", "", &format!("{token} gitleaks:allow"));
+    own(&token, "gotcha", "", "");
     own("home-path", "pointer", "", &format!("{home}/web/src"));
     own("home-path-upper", "pointer", "", &format!("{}/WEB", home.to_uppercase()));
     own("home-slug", "pointer", "", &home.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect::<String>());
@@ -1565,6 +1566,10 @@ fn a_change_during_the_check_sends_nothing_of_it() {
     // The person turns extraction off, or team memory off, while the model reads.
     for (n, line) in ["extract = false", "# off"].iter().enumerate() {
         let toml = asha.toml();
+        if n == 1 {
+            // What team memory off leaves with the team, also when the own file is gone.
+            fs::remove_file(asha.monot().join("repos").join(WEB).join("other.md")).unwrap();
+        }
         let changed = if n == 0 { format!("{toml}{line}\n") } else { format!("{line}\n") };
         asha.own("late", "gotcha", "", &alone(30 + n));
         let tip = town.tip();
