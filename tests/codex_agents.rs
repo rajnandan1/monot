@@ -1,3 +1,6 @@
+mod clean_env;
+
+use clean_env::CleanEnv;
 use serde_json::{Value, json};
 use std::fs;
 use std::io::Write;
@@ -76,7 +79,7 @@ impl World {
     fn command(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_monot"));
         cmd.args(args)
-            .env_clear()
+            .clean_env()
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .env(
                 "PATH",

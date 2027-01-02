@@ -1,3 +1,6 @@
+mod clean_env;
+
+use clean_env::CleanEnv;
 use std::fs;
 use std::process::{Command, Stdio};
 
@@ -7,7 +10,7 @@ fn dashboard(name: &str, var: (&str, &str)) -> (String, String, i32) {
     fs::create_dir_all(root.join(".monot")).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_monot"))
         .arg("dashboard")
-        .env_clear()
+        .clean_env()
         .env("HOME", &root)
         .env("TZ", "Asia/Kolkata")
         .env(var.0, var.1)

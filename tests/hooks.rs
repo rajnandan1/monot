@@ -1,3 +1,6 @@
+mod clean_env;
+
+use clean_env::CleanEnv;
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -111,7 +114,7 @@ impl World {
     fn spawn(&self, args: &[&str]) -> Child {
         let mut cmd = Command::new(&self.exe);
         cmd.args(args)
-            .env_clear()
+            .clean_env()
             .env("HOME", &self.home)
             .env("MONOT_HOME", self.home.join(".monot"))
             .env("CLAUDE_PROJECT_DIR", &self.folder)
@@ -2130,7 +2133,7 @@ fn an_off_session_leaves_an_open_home_open() {
     let home = open_home(&w);
     let status = Command::new(&w.exe)
         .arg("handoff")
-        .env_clear()
+        .clean_env()
         .env("HOME", &w.home)
         .env("MONOT_HOME", &home)
         .env("MONOT", "0")
@@ -3249,7 +3252,7 @@ fn a_held_memory_lock_stops_each_tool_and_restore_with_a_clear_error() {
     }
     let restore = Command::new(env!("CARGO_BIN_EXE_monot"))
         .args(["restore", &address, "--to", "1"])
-        .env_clear()
+        .clean_env()
         .env("HOME", &w.home)
         .env("MONOT_HOME", w.home.join(".monot"))
         .output()
@@ -3276,7 +3279,7 @@ fn drop_that_waits(test: &str, meanwhile: impl Fn(&World, &Path)) -> (World, Pat
     let child = Command::new(env!("CARGO_BIN_EXE_monot"))
         .args(["suggestions", "--drop", "1"])
         .current_dir(&w.folder)
-        .env_clear()
+        .clean_env()
         .env("HOME", &w.home)
         .env("MONOT_HOME", w.home.join(".monot"))
         .stderr(Stdio::piped())
@@ -4350,7 +4353,7 @@ fn restore_commands_quote_local_addresses_for_sh() {
         let command = reply.rsplit_once("Run ").unwrap().1.strip_suffix(" to list all.").unwrap();
         let error = Command::new(&w.exe)
             .args(["restore", &address, "--to", "5"])
-            .env_clear()
+            .clean_env()
             .env("HOME", &w.home)
             .output().unwrap();
         assert_eq!(error.status.code(), Some(1));
@@ -4359,7 +4362,7 @@ fn restore_commands_quote_local_addresses_for_sh() {
         assert_eq!(retry, command);
         let out = Command::new("/bin/sh")
             .args(["-c", command])
-            .env_clear()
+            .clean_env()
             .env("HOME", &w.home)
             .env("PATH", w.exe.parent().unwrap())
             .output().unwrap();
@@ -7367,7 +7370,7 @@ fn user_commands_print_their_result_even_when_monot_is_off() {
         let out = Command::new(env!("CARGO_BIN_EXE_monot"))
             .args(args)
             .current_dir(w.folder.join(".git"))
-            .env_clear()
+            .clean_env()
             .env("HOME", &w.home)
             .env("MONOT", "0")
             .output()
@@ -8491,7 +8494,7 @@ fn an_offer_starts_no_git_for_an_old_folder_whose_repo_has_no_remote() {
 fn a_terminal_starts_the_import_of_its_folders_repo() {
     let w = World::new("import-terminal");
     let run = |args: &[&str], folder: &Path, monot: &str| {
-        let out = Command::new(&w.exe).args(args).env_clear().env("HOME", &w.home).env("PATH", w.path.as_ref().unwrap()).env("MONOT", monot).current_dir(folder).output().unwrap();
+        let out = Command::new(&w.exe).args(args).clean_env().env("HOME", &w.home).env("PATH", w.path.as_ref().unwrap()).env("MONOT", monot).current_dir(folder).output().unwrap();
         String::from_utf8(out.stdout).unwrap()
     };
     assert!(run(&["import"], &w.folder, "0").starts_with("Monot is off here, because MONOT=0 is set"));
@@ -8513,7 +8516,7 @@ fn an_import_leaves_out_a_session_that_ran_with_monot_off() {
     let p = Provider::start(vec![]);
     extraction_on(&w, &p);
     let input = json!({"session_id": "PRIVATE", "cwd": w.folder, "source": "startup"}).to_string();
-    let mut hook = Command::new(&w.exe).arg("handoff").env_clear().env("HOME", &w.home).env("MONOT", "0").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut hook = Command::new(&w.exe).arg("handoff").clean_env().env("HOME", &w.home).env("MONOT", "0").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     hook.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
     assert!(hook.wait_with_output().unwrap().stdout.is_empty());
     assert_eq!(import(&w, "NOW"), "Monot found no old session of this repo that it has not read.");

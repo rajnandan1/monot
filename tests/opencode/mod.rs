@@ -1,6 +1,10 @@
 //! A made-up OpenCode: its database in the recorded shape, and a program that speaks to Monot as the plugin does.
 #![allow(dead_code)]
 
+#[path = "../clean_env/mod.rs"]
+mod clean_env;
+
+pub use clean_env::CleanEnv;
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -150,7 +154,7 @@ impl World {
 
     pub fn command(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_monot"));
-        cmd.args(args).env_clear().envs(self.env.iter().map(|(k, v)| (k, v))).current_dir(&self.folder);
+        cmd.args(args).clean_env().envs(self.env.iter().map(|(k, v)| (k, v))).current_dir(&self.folder);
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         cmd
     }

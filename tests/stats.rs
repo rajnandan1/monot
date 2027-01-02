@@ -1,5 +1,8 @@
 #![recursion_limit = "256"]
 
+mod clean_env;
+
+use clean_env::CleanEnv;
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -70,7 +73,7 @@ impl Home {
     fn job(&self) {
         let status = Command::new(env!("CARGO_BIN_EXE_monot"))
             .args(["stats", "--job"])
-            .env_clear()
+            .clean_env()
             .env("HOME", &self.root)
             .env("MONOT_HOME", self.path(".monot"))
             .env("TZ", TZ)
@@ -104,7 +107,7 @@ impl Home {
     fn tool_text(&self, name: &str, args: Value) -> String {
         let mut child = Command::new(env!("CARGO_BIN_EXE_monot"))
             .arg("mcp")
-            .env_clear()
+            .clean_env()
             .env("HOME", &self.root)
             .env("MONOT_HOME", self.path(".monot"))
             .env("TZ", TZ)
@@ -518,7 +521,7 @@ fn the_stats_tool_and_command_show_the_memory_lists_of_the_uses_file() {
         Command::new(env!("CARGO_BIN_EXE_monot"))
             .arg("stats")
             .args(args)
-            .env_clear()
+            .clean_env()
             .env("HOME", &h.root)
             .env("MONOT_HOME", h.path(".monot"))
             .env("TZ", TZ)
@@ -943,7 +946,7 @@ fn the_shared_made_up_home_gives_the_expected_rows_and_a_line_without_the_new_fi
     let home = root.join("home");
     let status = Command::new(env!("CARGO_BIN_EXE_monot"))
         .args(["stats", "--job"])
-        .env_clear()
+        .clean_env()
         .env("HOME", &home)
         .env("MONOT_HOME", home.join(".monot"))
         .env("TZ", "IST-5:30")
@@ -1199,7 +1202,7 @@ fn session_start_starts_the_job() {
     h.log(&[recall("2026-01-10T06:00:00Z", "A", 5, json!({}))]);
     let mut child = Command::new(env!("CARGO_BIN_EXE_monot"))
         .arg("handoff")
-        .env_clear()
+        .clean_env()
         .env("HOME", &h.root)
         .env("MONOT_HOME", h.path(".monot"))
         .env("TZ", TZ)

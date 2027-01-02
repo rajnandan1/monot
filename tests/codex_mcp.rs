@@ -1,3 +1,6 @@
+mod clean_env;
+
+use clean_env::CleanEnv;
 use serde_json::{Value, json};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -143,7 +146,7 @@ impl Mcp {
         let mut child = Command::new(env!("CARGO_BIN_EXE_monot"))
             .args(args)
             .current_dir(folder)
-            .env_clear()
+            .clean_env()
             .env("HOME", &w.home)
             .env("MONOT_HOME", w.monot())
             .env("MONOT_UPDATE", "0")
@@ -246,7 +249,7 @@ fn source(w: &World, name: &str) -> String {
 fn hook(w: &World, id: &str, transcript: &Path) {
     let mut child = Command::new(env!("CARGO_BIN_EXE_monot"))
         .args(["recall", "--codex"])
-        .env_clear()
+        .clean_env()
         .env("HOME", &w.home)
         .env("MONOT_HOME", w.monot())
         .env("MONOT_UPDATE", "0")
@@ -922,7 +925,7 @@ fn prompted(w: &World, prompt: &str) -> String {
     let transcript = w.codex("S", json!({}), &["hello"], 10);
     let mut child = Command::new(env!("CARGO_BIN_EXE_monot"))
         .args(["recall", "--codex"])
-        .env_clear()
+        .clean_env()
         .env("HOME", &w.home)
         .env("MONOT_HOME", w.monot())
         .env("MONOT_UPDATE", "0")

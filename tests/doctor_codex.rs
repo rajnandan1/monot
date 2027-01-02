@@ -1,3 +1,6 @@
+mod clean_env;
+
+use clean_env::CleanEnv;
 use serde_json::{Value, json};
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
@@ -174,7 +177,7 @@ impl World {
         let out = Command::new(env!("CARGO_BIN_EXE_monot"))
             .arg("doctor")
             .current_dir(self.root.join("w"))
-            .env_clear()
+            .clean_env()
             .env("HOME", self.at("home"))
             .env("MONOT_HOME", self.at("home/.monot"))
             .env("MONOT_UPDATE", "0")
