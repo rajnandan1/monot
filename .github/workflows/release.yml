@@ -96,6 +96,14 @@ jobs:
       - name: Check that the binary prints the version
         run: test "$(target/${{ matrix.target }}/release/monot version)" = "$VERSION"
 
+      # New users run install.sh from main. It installs the latest release, whose version can be older than this one.
+      - name: Install with the install.sh of this checkout
+        if: github.event_name == 'pull_request'
+        run: |
+          HOME="$(mktemp -d)"
+          sh install.sh
+          "$HOME/.local/bin/monot" version
+
       - name: Write the hash file
         run: |
           cp "target/${{ matrix.target }}/release/monot" "$ASSET"
