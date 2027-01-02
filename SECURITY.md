@@ -33,7 +33,7 @@ cargo install --locked --git https://github.com/rajnandan1/monot --root ~/.local
 Report it when Monot does one of these:
 
 - It sends a secret that the secret scan (the gitleaks rules plus Monot's own rule) finds, instead of replacing it with `[REDACTED:<rule-id>]`.
-- It makes a network request other than extraction, picks, the update check, the GitHub check and team memory, or makes one of the first three after you turned it off with `extract = false`, `pick = false` or `update = false` in `extract.toml`. That file is in `~/.monot/`, or in the folder that `MONOT_HOME` names when it is set.
+- It makes a network request other than extraction, picks, the update check, the GitHub check and team memory, or makes one of the first three after you turned it off with `extract = false`, `pick = false` or `update = false` in `extract.toml`, or team memory traffic for a repo after `monot team off`. That file is in `~/.monot/`, or in the folder that `MONOT_HOME` names when it is set.
 - The GitHub check looks up an issue or a pull request of a repo that the `github` line of `extract.toml` does not list, or puts anything besides the host, the owner, the repo and the number into the arguments or the input of `gh`. `gh` itself runs with your environment variables, as every program that you start, because it needs your login, proxy and certificate settings. When an issue has moved to another repo, `gh` follows GitHub's own redirect, even to a repo that the line does not list; Monot then shows no status.
 - Extraction or a pick sends text of a Claude Code session to OpenAI, or text of a Codex session to Anthropic.
 - Team memory sends anything for a repo that the `team` line of `extract.toml` does not name, sends a preference, a state, a global memory, a built-in memory, a handoff record or session text, sends a memory that has a `team: no` line or in which the secret scan finds a secret, or sends a memory to a memory repo that `gh` reports as public.
@@ -62,20 +62,20 @@ You do not need to report these. README.md explains the first three under [What 
 
 ### Team memory: what the check can miss
 
-- The check is a model. It can miss a user name, an email address written in words, a home path of another machine or person, or a password in a sentence. The secret scan also misses a token that breaks over two lines. Names of internal servers and addresses of your company can go to the team.
-- The ids of the notes in a call can be guessed, so a text can try to speak for another pair. In a test with real models, 6 such notes moved no answer.
+- The check is a model. It can miss a habit or a state fact that is written as a decision, a user name, an email address written in words, a home path of another machine or person, or a password in a sentence. The secret scan also misses a token that breaks over two lines. Names of internal servers and addresses of your company can go to the team.
+- The check also compares two memories in one call to the model, and one call can hold several such pairs. Each pair has a number that can be guessed, so the text of a memory can try to change the answer for another pair. In a test with real models, 6 such texts changed no answer.
 
-### Team memory: what can go wrong between two memories
+### Team memory: two memories about one thing
 
 - A newer memory of a teammate can hide one of yours. Your file stays on your disk, and `monot why` lists it.
-- The model can take two different memories for the same, and then the team keeps one. This is likely when two people write another value for one setting, each for their own operating system or branch, and no note names it.
-- A teammate's file with a time up to one day ahead counts as the newer one in each comparison until that time.
-- After a restore of an old backup of `~/.monot`, a memory that was removed from the team can go again.
+- The model can take two different memories for the same, and then the team keeps one. This is likely when two people write another value for one setting, each for their own operating system or branch, and neither memory says which one.
+- A teammate's file whose time is up to one day in the future counts as the newer one in each comparison until that time.
+- After a restore of an old backup of `~/.monot`, a memory that was removed from the team can be sent to it again.
 
 ### Team memory: cost and size
 
-- After three replies that Monot cannot use, a memory stays on your machine until its text changes.
-- The first session after you turn team memory on makes more model calls. In one measurement, 120 own memories and 116 of a teammate took 15 calls with about 58,000 tokens in and 22,000 out. With 300 own memories and 1,000 of the team that share many words, a test with a stand-in model counted 60 calls. A job with nothing new makes none.
+- After three answers of the model that Monot cannot read, a memory stays on your machine until its text changes.
+- The first session after you turn team memory on makes more model calls. In one measurement, 120 own memories and 116 of a teammate took 15 calls with about 58,000 tokens in and 22,000 out. With 300 own memories and 1,000 of the team that share many words, a test with a stand-in model counted 60 calls. A background run with nothing new makes none.
 - The copy of the memory repo has no size limit, and a fetch that takes more than 60 seconds starts from zero the next time.
-- A hostile file name in the memory repo can stop sending and turning on, with a message.
+- A hostile file name in the memory repo can stop Monot from sending, and can stop `monot team <memory repo>` from turning team memory on. Both say why.
 - Git versions older than 2.54 are not tested.
