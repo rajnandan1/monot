@@ -1704,6 +1704,29 @@ mod tests {
     }
 
     #[test]
+    fn a_first_memory_lies_in_the_folder_of_a_person_and_is_not_there_yet() {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let first = |path: &str| is_first_memory(&base.join(path), base);
+        assert!(first("asha-rao/new.md"));
+        for not in ["asha-rao/author.json", "asha-rao/gone/new.md", "website/DESIGN.md"] {
+            assert!(!first(not), "{not}");
+        }
+    }
+
+    #[test]
+    fn an_error_is_no_fault_for_one_day_after_a_success_unless_it_cannot_pass_by_itself() {
+        let memory = address("git@github.com:acme/monot-memory.git");
+        let found = |state: Value| fault(&state, &memory, NOW);
+        assert_eq!(found(json!({})), (false, String::new()));
+        assert_eq!(found(json!({"error": "x", "update": true, "ok_at": NOW})), (true, String::new()));
+        assert!(found(json!({"error": "x", "public": true, "ok_at": NOW})).0);
+        assert!(!found(json!({"error": "x", "ok_at": NOW - GRACE_MS})).0);
+        assert!(found(json!({"error": "x", "ok_at": NOW - GRACE_MS - 1})).0);
+        let (fails, fix) = found(json!({"error": Fail::NoAnswer.why(&memory)}));
+        assert!(fails && fix.contains("call its model"), "{fix}");
+    }
+
+    #[test]
     fn a_code_repo_names_a_folder_below_team() {
         for good in [WEB, "gitlab.com/acme/ui/web", "git.example.com/web", "github-work/acme/a_b.c"] {
             assert!(is_code_repo(good), "{good}");

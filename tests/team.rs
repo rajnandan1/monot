@@ -3207,6 +3207,11 @@ fn a_teammates_memory_that_the_assistant_uses_is_counted_once() {
     assert!(!ben.run(&["stats"]).1.contains("Team memory"), "nothing to count yet");
     ben.joins();
     ben.job();
+    let stats = ben.run(&["stats"]).1;
+    assert!(stats.contains("memories of teammates received: 1, used signal 0/0."), "{stats}");
+    asha.own("tokens", "pointer", "", "The deploy tokens are listed in docs/tokens.md");
+    asha.job();
+    ben.job();
 
     let prompt = "why does the walrus export fail on an empty database";
     let context = ben.feed(&["recall"], &json!({"session_id": "S1", "cwd": ben.web, "prompt": prompt, "prompt_id": "p1"}));
@@ -3218,14 +3223,31 @@ fn a_teammates_memory_that_the_assistant_uses_is_counted_once() {
     ];
     put(&ben.root.join(".claude/projects/-w-web/S1.jsonl"), &lines.map(|l| format!("{l}\n")).concat());
 
-    let line = "\nTeam memory: memories of teammates received: 1, used signal 1/1.";
+    let line = "\nTeam memory: memories of teammates received: 2, used signal 1/1.";
     let (code, text) = ben.run(&["stats"]);
     assert!(code == 0 && text.matches(line).count() == 1, "{text}");
     // A row from before team memory reads as one without anything of the team.
-    put(&ben.monot().join("stats/daily.jsonl"), "{\"day\":\"2026-01-10\",\"written_at\":1799999999999,\"prompts\":3}\n");
-    assert!(ben.run(&["stats", "2026-01-10"]).1.contains(line));
+    let used_only = "{\"day\":\"2026-01-11\",\"written_at\":1799999999999,\"team\":{\"received\":0,\"used\":{\"yes\":1,\"judged\":1}}}";
+    put(&ben.monot().join("stats/daily.jsonl"), &format!("{{\"day\":\"2026-01-10\",\"written_at\":1799999999999,\"prompts\":3}}\n{used_only}\n"));
+    let text = ben.run(&["stats", "2026-01-11", "2026-01-11"]).1;
+    assert!(text.contains("memories of teammates received: 0, used signal 1/1."), "a use on a day with nothing new: {text}");
+    assert!(ben.run(&["stats", "2026-01-10"]).1.contains("memories of teammates received: 2, used signal 2/2."), "the days of a range add up");
     let (_, old) = ben.run(&["stats", "2026-01-10", "2026-01-10"]);
     assert!(!old.contains("Team memory"), "{old}");
     ben.job();
     assert!(ben.run(&["stats"]).1.contains(line), "a second get receives nothing new");
+
+    // An own memory that Ben deleted after its session does not count as one of a teammate.
+    ben.own("seal-lock", "gotcha", "", "The seal lock in src/seal_lock.py needs a reset after each walrus deploy");
+    let prompt = "why is the seal lock stuck after a walrus deploy";
+    let context = ben.feed(&["recall"], &json!({"session_id": "S2", "cwd": ben.web, "prompt": prompt, "prompt_id": "p2"}));
+    assert!(context.contains("src/seal_lock.py"), "{context}");
+    let lines = [
+        json!({"type": "user", "timestamp": now, "promptId": "p2", "message": {"role": "user", "content": prompt}}),
+        json!({"type": "assistant", "timestamp": now, "message": {"role": "assistant", "content": [{"type": "text", "text": "I reset src/seal_lock.py."}]}}),
+    ];
+    put(&ben.root.join(".claude/projects/-w-web/S2.jsonl"), &lines.map(|l| format!("{l}\n")).concat());
+    fs::remove_file(ben.monot().join(format!("repos/{}.md", mine("seal-lock")))).unwrap();
+    let (_, text) = ben.run(&["stats"]);
+    assert!(text.contains(line), "{text}");
 }
