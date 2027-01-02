@@ -327,6 +327,21 @@ impl Person {
         self.feed(&["team", "--job"], &json!({"cwd": self.web.join("src"), "transcript_path": self.root.join("session.jsonl")}));
     }
 
+    /// The job of a session, started while the caller holds the lock, and the lock. The job empties the lock file when it
+    /// comes to the lock. The short sleep then gives a job that does not wait the time to end.
+    fn job_behind_a_running_one(&self) -> (fs::File, std::process::Child) {
+        let path = self.team().join("lock");
+        let held = fs::File::options().write(true).open(&path).unwrap();
+        held.lock().unwrap();
+        put(&path, "x");
+        let mut job = self.command(&["team", "--job"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let input = json!({"cwd": self.web.join("src"), "transcript_path": self.root.join("session.jsonl")});
+        job.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+        wait_for("the job at the lock", || fs::metadata(&path).unwrap().len() == 0);
+        std::thread::sleep(Duration::from_millis(200));
+        (held, job)
+    }
+
     fn start(&self, sid: &str) -> String {
         self.feed(&["handoff"], &json!({"session_id": sid, "cwd": self.web.join("src"), "source": "startup"}))
     }
@@ -2557,6 +2572,25 @@ fn the_job_of_a_tool_waits_for_a_running_one_and_forget_names_no_file_that_is_go
     asha.job();
     let text = asha.forgets(&mine("two-runs"));
     assert!(text.starts_with("Forgot ") && !text.contains("memory repo"), "{text}");
+}
+
+/// A session can start while a job runs, as right after the turn on.
+#[test]
+fn the_job_of_a_session_waits_for_a_running_one_and_then_reads_the_settings_again() {
+    let (town, asha, ben) = pair_of("session-job");
+    asha.own("two-runs", "gotcha", "", TWO);
+    let (running, mut job) = asha.job_behind_a_running_one();
+    drop(running);
+    assert!(job.wait().unwrap().success());
+    assert_eq!(town.sent(&asha), ["two-runs"]);
+
+    // Ben turns the repo off while the job waits, so it makes no call to the memory repo.
+    let (running, mut job) = ben.job_behind_a_running_one();
+    put(&ben.monot().join("extract.toml"), "");
+    let calls = ben.count_git();
+    drop(running);
+    assert!(job.wait().unwrap().success());
+    assert!(!read(&calls).contains(" fetch "), "{}", read(&calls));
 }
 
 /// A removal holds no text of a memory, so it needs no model, no session and no extraction. Into a public repo nothing goes.

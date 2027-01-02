@@ -58,7 +58,7 @@ const NAME_CHARS: usize = 60;
 const NETWORK: Duration = Duration::from_secs(60);
 const LOCAL: Duration = Duration::from_secs(20);
 const GH: Duration = Duration::from_secs(10);
-/// How long a command that a person types, and the job of a tool, wait for a running job.
+/// How long a command that a person types, and a job, wait for a running job.
 const LOCK_WAIT: Duration = Duration::from_secs(20);
 const TRIES: u64 = 20;
 /// So many refused pushes on a tip that did not move are no race with another person.
@@ -1142,7 +1142,7 @@ pub(crate) fn start_from_tool(folder: &Path) -> crate::Result<()> {
         .stderr(Stdio::null())
         .process_group(0)
         .spawn()?;
-    child.stdin.take().ok_or("no stdin")?.write_all(json!({"cwd": folder, "wait": true}).to_string().as_bytes())?;
+    child.stdin.take().ok_or("no stdin")?.write_all(json!({"cwd": folder}).to_string().as_bytes())?;
     // The server lives on, so something has to take the exit of the job.
     std::thread::spawn(move || child.wait());
     Ok(())
@@ -1219,11 +1219,16 @@ pub fn job() -> crate::Result<()> {
     let Some(repo) = git::Repo::find(input["cwd"].as_str().unwrap_or("")) else {
         return Ok(());
     };
-    let Some(address) = memory_repo(&home, &repo.identity) else {
+    // A code repo without team memory gets no folder and no lock.
+    if memory_repo(&home, &repo.identity).is_none() {
+        return Ok(());
+    }
+    // A job that runs can have read the files before the change or the session that starts this one.
+    let Some(_lock) = lock(&home, LOCK_WAIT)? else {
         return Ok(());
     };
-    // The change of a tool has no second job, and one that runs can have read the files before it.
-    let Some(_lock) = lock(&home, if input["wait"] == true { LOCK_WAIT } else { Duration::ZERO })? else {
+    // Read after the wait, in which the person can turn the code repo off.
+    let Some(address) = memory_repo(&home, &repo.identity) else {
         return Ok(());
     };
     tidy(&home);
