@@ -249,6 +249,7 @@ impl Server {
         let stored = self.stored(dir, scope);
         let now = crate::now_ms();
         if let Some(same) = self.repeat(&stored, p, &description, &target) {
+            refuse_second(same, &target)?;
             return self.stored_before(same, dir, &target, p.private == Some(true), now);
         }
         match target {
@@ -613,7 +614,9 @@ impl Server {
         }
         // The flag holds the address that searches compare with. A lookup that fails keeps the one given.
         let address = &self.indexed(address, &path).unwrap_or_else(|_| address.into());
-        let at = crate::now_ms() as i64;
+        let now = crate::now_ms() as i64;
+        // The file of a teammate has the time of its author's clock, which can be ahead.
+        let at = if matches!(kind, Kind::Team) { now.max(changed_ms(&path).unwrap_or(now)) } else { now };
         let line = json!({"address": address, "note": note, "session": self.session, "at": at});
         crate::create_private_dir(&self.home)
             .and_then(|()| fs::OpenOptions::new().create(true).append(true).open(self.home.join("flags.jsonl")))
@@ -997,6 +1000,17 @@ impl Teammate {
             true => format!(". It takes the place of {address}, a memory of {author}: that one is out of sight here now, and for the team when this one goes there"),
             false => format!(". It takes the place of {address}, a memory of {author}, only on this machine"),
         }
+    }
+}
+
+/// A memory has one line for the teammate's memory whose place it takes, so a repeat with another one changes nothing.
+fn refuse_second(Stored { address, memory, .. }: &Stored, target: &Target) -> Result<(), String> {
+    match target {
+        Target::Team(theirs) if !memory.replaces.is_empty() && memory.replaces != theirs.address => Err(format!(
+            "not stored again: {address} says this already and takes the place of {}. A memory takes the place of one other memory. To remove {} for everybody in the team, call `forget` with that address",
+            memory.replaces, theirs.address
+        )),
+        _ => Ok(()),
     }
 }
 

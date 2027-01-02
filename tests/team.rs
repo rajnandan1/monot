@@ -2676,10 +2676,19 @@ fn a_correction_takes_the_place_of_a_teammates_memory() {
     assert_eq!((ben.sees(), asha.sees()), (vec![mine("five"), mine("three-runs")], vec![mine("four"), ben.address("three-runs")]));
     assert_eq!(town.sent(&ben), ["three-runs"]);
 
-    // The same words again, now for the other memory: no second copy of the own one.
-    let text = correct("four", THREE, json!({}));
+    // The same words again with the other memory: a memory has one line, and the first one stays.
+    let own = bytes(&ben.monot().join("repos"));
+    let (text, err, _) = ben.tool("remember", json!({"type": "gotcha", "scope": "repo", "description": THREE, "text": THREE, "replaces": asha.address("four"), "private": true}));
+    for part in [format!("{WEB}/three-runs"), asha.address("two-runs"), asha.address("four"), "forget".into()] {
+        assert!(err && text.contains(&part), "{part}: {text}");
+    }
+    assert_eq!(bytes(&ben.monot().join("repos")), own, "nothing is written");
+    let text = correct("two-runs", THREE, json!({}));
     assert!(text.starts_with(&format!("Already stored as {WEB}/three-runs")) && text.contains("for the team"), "{text}");
-    assert!(read(&ben.monot().join("repos").join(WEB).join("three-runs.md")).contains(&format!("\nreplaces: {}\n", asha.address("four"))));
+    ben.own("plain", "gotcha", "", &alone(8));
+    let text = correct("four", &alone(8), json!({}));
+    assert!(text.starts_with(&format!("Already stored as {WEB}/plain")), "{text}");
+    assert!(read(&ben.monot().join("repos").join(WEB).join("plain.md")).contains(&format!("\nreplaces: {}\n", asha.address("four"))), "a memory without a line gets it");
 }
 
 // What comes to rest, what stays, and what comes back.
@@ -2731,6 +2740,20 @@ fn a_removed_or_flagged_memory_gives_the_one_back_that_it_replaced() {
     assert_eq!((asha.sees(), ben.sees(), carla.sees()), (vec![mine("a")], vec![a.clone()], vec![a.clone()]));
     rest(&town, &[&asha, &ben, &carla]);
     assert_eq!((asha.sees(), ben.sees(), carla.sees()), (vec![mine("a")], vec![a.clone()], vec![a]));
+}
+
+#[test]
+fn a_flag_on_a_memory_with_a_clock_ahead_counts() {
+    let (_town, asha, ben) = pair_of("flag-ahead");
+    let later = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() + 86_000;
+    asha.own("two-runs", "gotcha", &format!("updated: {SID} {}\n", iso(later)), TWO);
+    asha.job();
+    ben.job();
+    let hers = asha.address("two-runs");
+    assert_eq!(ben.sees(), [hers.clone()]);
+    assert!(!ben.tool("flag", json!({"address": hers, "note": "Wrong."})).1);
+    assert!(ben.sees().is_empty());
+    assert!(ben.tool("recall", json!({"query": hers})).0.starts_with("Warning: this memory is flagged"));
 }
 
 /// A file that a person wrote by hand has no line with its time, so the time of the file counts, with its milliseconds.
