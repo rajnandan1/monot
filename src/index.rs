@@ -890,6 +890,19 @@ fn dirs(scopes: &[Scope]) -> String {
 
 /// Brings the rows of one scope up to its files. With `team`, each file also gets its row of the hides table.
 fn sync_scope(db: &Connection, scope: &Scope, team: bool) -> rusqlite::Result<()> {
+    let Some(at) = settled(scope) else {
+        return sync_files(db, scope, team);
+    };
+    let read = db.query_row("SELECT mtime FROM hides WHERE path = ?1", [scope.dir.to_string_lossy()], |r| r.get(0)).optional()?;
+    if read == Some(at) {
+        return Ok(());
+    }
+    // This also drops the folder's row, which is the one of no file.
+    sync_files(db, scope, team)?;
+    put_hides(db, scope, &scope.dir, (at, 0), &Memory::default())
+}
+
+fn sync_files(db: &Connection, scope: &Scope, team: bool) -> rusqlite::Result<()> {
     let mut known = known_files(db, scope, team)?;
     for (path, mtime, size) in files(&scope.dir, scope.holds == Holds::Builtin) {
         if known.remove(&*path.to_string_lossy()) == Some((mtime, size)) {
@@ -907,6 +920,16 @@ fn sync_scope(db: &Connection, scope: &Scope, team: bool) -> rusqlite::Result<()
         }
     }
     drop_rows(db, "path", known.keys())
+}
+
+/// The time in nanoseconds of the folder for this machine alone, as long as no file in it can change without a new time.
+/// Only Monot writes there, and it renames or deletes a file each time. In the last second, two changes can have one time.
+fn settled(scope: &Scope) -> Option<i64> {
+    if scope.holds != Holds::Removals || !scope.dir.ends_with("hidden") {
+        return None;
+    }
+    let at = mtime_ns(&fs::metadata(&scope.dir).ok()?);
+    (at / 1_000_000 + 1000 < crate::now_ms() as i64).then_some(at)
 }
 
 /// The files of a scope that the tables hold, each with its mtime and size, or with -1 when it has to be read again.
@@ -1118,6 +1141,11 @@ pub(crate) fn phrase(term: &str) -> String {
     format!("\"{}\"", term.replace('"', ""))
 }
 
+/// The time of a file or a folder in nanoseconds.
+fn mtime_ns(meta: &fs::Metadata) -> i64 {
+    meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as i64)
+}
+
 /// The scope's memory files with their mtime in nanoseconds and size. `MEMORY.md` is already in the context
 /// window (ticket 11) and `claude-md-suggestions.md` is never a memory (ticket 21).
 pub(crate) fn files(dir: &Path, builtin: bool) -> Vec<(PathBuf, i64, i64)> {
@@ -1139,12 +1167,7 @@ pub(crate) fn files(dir: &Path, builtin: bool) -> Vec<(PathBuf, i64, i64)> {
         if !meta.is_file() {
             continue;
         }
-        let mtime = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_nanos() as i64);
-        out.push((path, mtime, meta.len() as i64));
+        out.push((path, mtime_ns(&meta), meta.len() as i64));
     }
     out
 }
@@ -2174,6 +2197,33 @@ mod tests {
         assert_eq!(t.hidden(), (1, vec![]));
         let left: i64 = Index::open(&t.0).unwrap().conn.query_row("SELECT count(*) FROM hides", [], |r| r.get(0)).unwrap();
         assert_eq!(left, 1, "the own memory's row");
+        fs::remove_dir_all(t.0).unwrap();
+    }
+
+    /// A prompt does not look at each file of the folder again while the folder has the same time.
+    #[test]
+    fn team_folder_for_this_machine_alone_is_read_when_it_changed() {
+        let t = Team::new("team-hidden");
+        let (folder, file) = (t.0.join("team/r/web/hidden"), "team/r/web/hidden/x.md");
+        let hides = |address: &str| t.put(file, &format!("---\nremoves: team/r/web/{address}\nsource: team 2026-12-20T00:00:00Z\n---\n"));
+        let (hers, none) = (vec!["team/r/web/asha-rao-3f9a1c/hers".to_string()], Vec::<String>::new());
+        let time = |secs: u64| fs::File::open(&folder).unwrap().set_modified(UNIX_EPOCH + std::time::Duration::from_secs(secs)).unwrap();
+        hides("asha-rao-3f9a1c/hers");
+        assert_eq!(t.hidden().1, hers);
+        hides("asha-rao-3f9a1c/nothing");
+        assert_eq!(t.hidden().1, none, "a folder that changed just now is read");
+        hides("asha-rao-3f9a1c/hers");
+        time(1_798_700_000);
+        assert_eq!((t.hidden().1, t.hidden().1), (hers.clone(), hers.clone()));
+        hides("asha-rao-3f9a1c/nothing");
+        assert_eq!(t.hidden().1, hers, "the folder has the same time");
+        time(1_798_700_001);
+        assert_eq!(t.hidden().1, none);
+        fs::remove_file(t.0.join(file)).unwrap();
+        hides("asha-rao-3f9a1c/hers");
+        assert_eq!(t.hidden().1, hers, "a new file gives the folder a new time");
+        fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(t.hidden().1, none);
         fs::remove_dir_all(t.0).unwrap();
     }
 
