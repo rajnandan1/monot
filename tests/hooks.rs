@@ -12463,18 +12463,13 @@ fn team_files_leave_doctor_and_stats_with_the_own_count() {
 }
 
 #[test]
-fn team_addresses_are_refused_by_every_write_and_taken_by_flag() {
+fn team_files_of_a_teammate_are_changed_by_no_command_and_no_tool() {
     let (w, own) = team_world("team-writes");
     accepted(&w, ASHA, "export-two-runs", "gotcha", "2026-12-30", "", TWO_RUNS);
     let address = team_address(ASHA, "export-two-runs");
     let files = || [files_in(&team_folder(&w, ASHA)), files_in(&own)];
     let before = files();
     let mut m = Mcp::start(&w);
-    let save = json!({"type": "gotcha", "scope": "repo", "description": "Walrus runs", "text": "The walrus export needs three runs.", "replaces": address});
-    for (tool, args) in [("forget", json!({"id": address})), ("remember", save)] {
-        let (text, err) = m.tool(tool, args);
-        assert!(err && text.starts_with(&format!("{address} is a teammate's memory: ")), "{text}");
-    }
     for args in [&["restore", address.as_str()][..], &["restore", address.as_str(), "--to", "1"]] {
         let out = Command::new(env!("CARGO_BIN_EXE_monot")).args(args).clean_env().env("HOME", &w.home).env("MONOT_HOME", w.home.join(".monot")).output().unwrap();
         let said = String::from_utf8(out.stderr).unwrap();
@@ -12483,12 +12478,20 @@ fn team_addresses_are_refused_by_every_write_and_taken_by_flag() {
     assert!(files() == before, "no file changed");
 
     let (text, err) = m.tool("flag", json!({"address": address, "note": "It needs one run now."}));
-    assert!(!err && text.starts_with(&format!("Flagged {address}: ")) && text.contains("on this machine"), "{text}");
+    assert!(!err && text.starts_with(&format!("Flagged {address}: ")) && text.contains("on this machine") && text.ends_with("To correct it for the team, call `remember` with what is true now and give this address as `replaces`."), "{text}");
     assert_eq!(recalls(&w, "S", "export-two-runs"), 0);
     let (text, _) = m.tool("recall", json!({"query": address}));
     assert!(text.starts_with("Warning: this memory is flagged as wrong or out of date. Note of the flag: It needs one run now.\n\nFrom Asha Rao (asha-rao), "), "{text}");
-    m.close();
     assert!(files() == before, "no file changed");
+
+    let save = |scope: &str| json!({"type": "gotcha", "scope": scope, "description": "Walrus runs", "text": "The walrus export needs three runs.", "replaces": address});
+    assert_eq!(m.tool("remember", save("global")), (format!("{address} is not a memory of this call's scope, global"), true));
+    for (tool, args) in [("remember", save("repo")), ("forget", json!({"id": address}))] {
+        let (text, err) = m.tool(tool, args);
+        assert!(!err && text.contains(&format!("{address}, a memory of Asha Rao (asha-rao)")), "{text}");
+    }
+    m.close();
+    assert!(files()[0] == before[0] && files()[1] != before[1], "her folder is as it was");
 }
 
 /// `team: no` marks a memory that stays at home. A new text of it stays at home too.
@@ -12548,11 +12551,11 @@ fn team_address_stays_a_teammates_beside_an_own_repo_of_a_host_named_team() {
     let mut m = Mcp::start(&w);
     let (text, _) = m.tool("recall", json!({"query": address}));
     assert!(text.starts_with("From Asha Rao (asha-rao), "), "{text}");
-    let (text, err) = m.tool("forget", json!({"id": address}));
-    assert!(err && text.starts_with(&format!("{address} is a teammate's memory: ")), "{text}");
     let (text, err) = m.tool("flag", json!({"address": address, "note": "It needs one run now."}));
     assert!(!err && text.starts_with(&format!("Flagged {address}: ")), "{text}");
     assert_eq!(recalls(&w, "S", "export-two-runs"), 0);
+    let (text, err) = m.tool("forget", json!({"id": address}));
+    assert!(!err && text.starts_with(&format!("Forgot {address}, a memory of Asha Rao (asha-rao), for everybody in the team: ")), "{text}");
     let (text, err) = m.tool("forget", json!({"id": "team/github.com/other/walrus-runs"}));
     assert!(!err, "the own one is still an own one: {text}");
     m.close();
@@ -12622,7 +12625,7 @@ fn team_memory_out_of_sight_has_its_reason_in_why() {
     removal(&w, BEN, &team_address(ASHA, "export-one-run"), "2026-12-30");
     w.hook(&["recall"], "S", json!({"prompt": EMPTY_ASK, "prompt_id": "p1"}));
     let (out, code) = why(&w, &[]);
-    let row = format!("dropped {} a newer memory or a removal hides it\n", team_address(ASHA, "export-one-run"));
+    let row = format!("dropped {} a newer memory, one that says the same or a removal hides it\n", team_address(ASHA, "export-one-run"));
     assert!(code == 0 && out.contains("no memory injected\n") && squeezed(&out).ends_with(&row), "{out}");
 }
 
@@ -12637,12 +12640,15 @@ fn remember_shows_private_only_with_team_memory_and_marks_what_stays_at_home() {
         tools
     };
     let without = list(&w);
-    assert!(!json!(without).to_string().contains("private"), "{without:?}");
+    assert!(!json!(without).to_string().contains("private") && !json!(without).to_string().contains("team"), "{without:?}");
     team_entry(&w);
     let mut with = list(&w);
     let remember = with.iter_mut().find(|t| t["name"] == "remember").unwrap();
     let private = remember["inputSchema"]["properties"].as_object_mut().unwrap().remove("private").unwrap();
     assert_eq!(private["type"], json!(["boolean", "null"]));
+    let forget = with.iter_mut().find(|t| t["name"] == "forget").unwrap();
+    let text = forget["description"].as_str().unwrap().strip_suffix(" A team memory has an address that starts with `team/`. Call it for one only when the person asks for that, because it removes the memory for everyone.").unwrap().to_string();
+    forget["description"] = json!(text);
     assert_eq!(with, without, "and no other difference");
 
     let own = w.home.join(".monot/repos").join(TEAM_REPO);
