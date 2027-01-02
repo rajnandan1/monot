@@ -144,7 +144,7 @@ fn assignment(word: &str) -> bool {
 }
 
 /// Each command of a shell line as its words: cut at `&&`, `||`, `;`, `|`, `&`, brackets and new lines, without quotes,
-/// redirect signs, leading `NAME=value` words and here-document bodies.
+/// redirect signs, comments, leading `NAME=value` words and here-document bodies.
 pub(crate) fn commands(line: &str) -> Vec<Vec<String>> {
     let mut all: Vec<Vec<String>> = vec![];
     let (mut words, mut word) = (vec![], String::new());
@@ -165,7 +165,13 @@ pub(crate) fn commands(line: &str) -> Vec<Vec<String>> {
         }
         match c {
             '\'' | '"' => quote = Some(c),
-            '\\' => word.extend(chars.next().filter(|&n| n != '\n')),
+            '\\' => match chars.next() {
+                // A joined line leaves what came before the backslash, so a `#` after it can still start a comment.
+                Some('\n') => before = last,
+                next => word.extend(next),
+            },
+            // A comment runs to the end of its line. The new line stays: it ends the command and starts a here-document.
+            '#' if word.is_empty() && " \t\n;|&()<>".contains(last) => while chars.next_if(|&c| c != '\n').is_some() {},
             ' ' | '\t' | '\r' | '\n' | ';' | '|' | '&' | '(' | ')' | '<' | '>' => {
                 if !word.is_empty() {
                     let done = std::mem::take(&mut word);
@@ -486,6 +492,21 @@ mod tests {
         let started = std::time::Instant::now();
         assert!(!file_matches(&format!("{}x", "**/a/".repeat(8)), &format!("{}b", "a/".repeat(48))));
         assert!(started.elapsed().as_secs() < 1, "the time grows with the glob times the path, not as their power");
+    }
+
+    #[test]
+    fn a_comment_is_not_part_of_a_command() {
+        let cut = |line: &str| commands(line).iter().map(|c| c.join(" ")).collect::<Vec<_>>();
+        assert_eq!(cut("# Let's format the code\ncargo fmt"), ["cargo fmt"]);
+        assert_eq!(cut("cargo test # don't stop\ncargo fmt"), ["cargo test", "cargo fmt"]);
+        assert_eq!(cut("ls;# don't\n(# don't\npwd)&&# don't\n\t# don't\nmake"), ["ls", "(", "pwd", ")", "make"]);
+        assert_eq!(cut("cargo build && \\\n# don't\nmake"), ["cargo build", "make"]);
+        assert_eq!(cut("cat <<EOF # don't\ncargo fmt\nEOF\npwd"), ["cat", "pwd"]);
+        assert_eq!(cut("cat <<EOF\n# don't\nEOF\ncargo fmt"), ["cat", "cargo fmt"]);
+        assert_eq!(cut("echo a#b $# ${#name}; ls"), ["echo a#b $# ${#name}", "ls"]);
+        assert_eq!(cut(r#"echo "fix #12" \#x; ls"#), ["echo fix #12 #x", "ls"]);
+        assert_eq!(cut(r"echo a\ #b; echo ''#c; ls"), ["echo a #b", "echo #c", "ls"]);
+        assert_eq!(cut("echo a\r#; ls"), ["echo a #", "ls"], "a carriage return ends no word in a shell");
     }
 
     #[test]
