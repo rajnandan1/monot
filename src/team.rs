@@ -727,9 +727,9 @@ fn place<'a>(repo: &str, path: &'a str) -> Option<Place<'a>> {
     }
     let stem = |file: &'a str| file.strip_suffix(".md").filter(|stem| is_name(stem));
     match file.strip_prefix("removed/") {
-        Some(file) => Some(Place::Removal(id, stem(file)?)),
+        Some(file) => stem(file).map(|stem| Place::Removal(id, stem)),
         None if file == "author.json" => Some(Place::Author(id)),
-        None => Some(Place::Memory(id, stem(file)?)),
+        None => stem(file).map(|stem| Place::Memory(id, stem)),
     }
 }
 
@@ -1117,12 +1117,7 @@ pub fn turn_on(home: &Path, cwd: &Path, typed: &str) -> Result<String, String> {
         false => nothing(why),
     };
     let on = prepare(home, repo, address.clone()).map_err(stopped)?;
-    let save = || -> crate::Result<()> {
-        crate::create_private_dir(home)?;
-        extract::default_settings(home)?;
-        Ok(set_entry(home, &on.repo.identity, Some(&on.address))?)
-    };
-    save().map_err(|e| stopped(format!("Monot cannot write extract.toml: {e}.\nMake sure that you can change this file, then run this command again.")))?;
+    on.save(home).map_err(|e| stopped(format!("Monot cannot write extract.toml: {e}.\nMake sure that you can change this file, then run this command again.")))?;
     crate::detach(&["team", "--job"], Some(&json!({"cwd": on.repo.folder}))).map_err(|e| format!("Team memory is on, but its job did not start: {e}"))?;
     Ok(on.screen())
 }
@@ -1210,6 +1205,13 @@ fn counted(n: usize, one: &str, more: &str) -> String {
 }
 
 impl On {
+    /// Writes the line that turns team memory on.
+    fn save(&self, home: &Path) -> crate::Result<()> {
+        crate::create_private_dir(home)?;
+        extract::default_settings(home)?;
+        Ok(set_entry(home, &self.repo.identity, Some(&self.address))?)
+    }
+
     fn screen(&self) -> String {
         let (web, name) = (short(&self.repo.identity), self.address.name());
         let mut text = format!("Team memory is on for {web}.\nMemory repo:  {name}{}\nYour name:    {}\n", if self.private { " (private)" } else { "" }, self.author.shown());
