@@ -273,7 +273,7 @@ pub struct Memory {
     pub replaces: String,
     /// The address of the team memory that this removal file takes away, or empty.
     pub removes: String,
-    /// `no` keeps the memory out of the team memory.
+    /// Any text keeps the memory out of the team memory, and a line without a value reads as `no`.
     pub team: String,
 }
 
@@ -316,7 +316,8 @@ pub fn parse(text: &str) -> Memory {
             "when" => m.when = value.split(',').filter_map(crate::rules::entry).collect(),
             "replaces" => m.replaces = value,
             "removes" => m.removes = value,
-            "team" => m.team = value,
+            // A person types this line by hand, and each form of it says that the memory is private.
+            key if key.eq_ignore_ascii_case("team") => m.team = if value.is_empty() { "no".into() } else { value },
             _ => {}
         }
     }
@@ -2056,6 +2057,16 @@ mod tests {
         assert_eq!(scopes(&t.0, &t.0, Some("r/other"), None).len(), 2);
         assert_eq!(t.hidden(), (2, vec![]), "a removal file is no row");
         fs::remove_dir_all(t.0).unwrap();
+    }
+
+    /// A person types the line by hand, so a line without a value and one in capitals also say that the memory is private.
+    #[test]
+    fn each_team_line_is_a_mark() {
+        for (line, mark) in [("team: no", "no"), ("team:", "no"), ("team: \"\"", "no"), ("Team: no", "no"), ("TEAM : other", "other"), ("teams: no", ""), ("scope: team", "")] {
+            let text = format!("---\nname: fact\n{line}\n---\n\nteam: no\n");
+            assert_eq!(parse(&text).team, mark, "{line}");
+            assert_eq!(kept_private(&text) == text, !mark.is_empty(), "{line}");
+        }
     }
 
     /// The files of a code repo whose entry is gone can be there until the next turn off.

@@ -81,10 +81,10 @@ impl Gate<'_> {
         }
     }
 
-    /// The memories that no check has to read: another type, `team: no`, past its end, flagged, or an older copy, whose
-    /// name holds the time of its replace.
+    /// The memories that no check has to read: another type, `team: no`, past its end or with an end that is no day, flagged,
+    /// or an older copy, whose name holds the time of its replace.
     fn stays(&self, stem: &str, m: &Memory, c: &Candidate) -> bool {
-        let expired = !m.expires.is_empty() && m.expires.as_str() <= &record::iso(self.now / 1000)[..10];
+        let expired = !m.expires.is_empty() && (!is_day(&m.expires) || m.expires.as_str() <= &record::iso(self.now / 1000)[..10]);
         !index::SENT_KINDS.contains(&m.kind.as_str()) || !m.team.is_empty() || expired || index::flag_note(c, self.now as i64).is_some() || stem.contains('.') || m.scope != self.repo
     }
 
@@ -135,6 +135,11 @@ impl Gate<'_> {
         let words = mcp::word_sets((&item.description, &item.body));
         self.others.iter().any(|other| mcp::overlap(&words, other) >= mcp::ALIKE)
     }
+}
+
+/// Whether a text is a day as `2026-12-30`. A day such as 2026-02-31 reads as another one.
+fn is_day(text: &str) -> bool {
+    record::parse_iso(&format!("{text}T00:00:00Z")).is_some_and(|secs| record::iso(secs)[..10] == *text)
 }
 
 /// A home folder as `is_personal` looks for it: without the first slash, when the rest is still a path and no common word.
@@ -519,6 +524,9 @@ mod tests {
         }
         let today = record::iso(gate(vec![]).now / 1000)[..10].to_string();
         assert!(stays("fact", Memory { expires: today, ..memory() }), "a memory ends with the start of its last day, as for recall");
+        for end in ["never", "31.12.2999", "Dec 2999", "2999", "29991231", "2999-1-01", "2999-02-31", "2999-01-01T00:00:00Z"] {
+            assert!(stays("fact", Memory { expires: end.into(), ..memory() }), "{end}");
+        }
         assert!(stays("fact", Memory { team: "no".into(), ..memory() }) && stays("fact", Memory { expires: "2026-01-01".into(), ..memory() }));
         assert!(stays("fact", Memory { scope: "global".into(), ..memory() }) && stays("fact.2026-01-01T000000Z", memory()));
     }
