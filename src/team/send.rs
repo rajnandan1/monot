@@ -651,7 +651,7 @@ mod tests {
     /// The folder `/root` without its slash is a common word.
     #[test]
     fn a_home_folder_of_one_name_needs_its_slash() {
-        assert_eq!((in_text(Path::new("/root")), in_text(Path::new("/home/Dev")), in_text(Path::new(""))), ("/root".into(), "home/dev".into(), String::new()));
+        assert_eq!((in_text(Path::new("/root")), in_text(Path::new("/HOME/dev")), in_text(Path::new(""))), ("/root".into(), "home/dev".into(), String::new()));
     }
 
     #[test]
