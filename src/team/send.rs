@@ -690,12 +690,14 @@ struct Draft {
 /// of the server. A later one can lack the memory that an answer is about, and then the last copy would leave.
 fn draft(verdicts: BTreeMap<String, Verdict>, records: &Value, server: &BTreeMap<String, String>, is_first: bool, may_go: &dyn Fn(&str) -> bool) -> Draft {
     let mut draft = Draft { change: Change::default(), files: json!({}), taken: json!({}), marked: vec![] };
+    // One time for all files of a push: `monot team` lists the sent ones by time and then by name.
+    let now = crate::now_ms() as u64;
     for (name, verdict) in verdicts {
         let (path, record) = (format!("{name}.md"), &records[&name]);
         match (step(&verdict, record, server.get(&name).map(String::as_str)), verdict) {
             (Step::Put, Verdict::Send(out)) if may_go(&name) => {
                 let key = out.item.key();
-                draft.files[&name] = json!({"text": key, "file": update::sha256(out.file.as_bytes()), "at": crate::now_ms() as u64});
+                draft.files[&name] = json!({"text": key, "file": update::sha256(out.file.as_bytes()), "at": now});
                 if record["taken"] == key {
                     draft.files[&name]["taken"] = json!(key);
                 }
