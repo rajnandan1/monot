@@ -10,6 +10,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const WEB: &str = "github.com/acme/web";
@@ -270,9 +271,8 @@ impl Person {
         let calls = self.root.join("hook-calls");
         let real = std::env::var("PATH").unwrap();
         program(&self.root.join("bin/git"), &format!("#!/bin/sh\necho \"$PPID $*\" >> '{}'\nPATH='{real}' exec git \"$@\"\n", calls.display()));
-        let mut child = self.command(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let child = self.command(args).stdin(self.stdin(input)).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         let of_hook = format!("{} ", child.id());
-        child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
         let text = text_of(&child.wait_with_output().unwrap());
         (read(&calls).lines().filter_map(|l| l.strip_prefix(&of_hook)).map(String::from).collect(), text)
     }
@@ -297,6 +297,15 @@ impl Person {
         cmd
     }
 
+    /// The input of a program, as a file and not a pipe. On macOS a pipe gets close-on-exec only after it is made, so a
+    /// program that another thread starts at that moment holds it open, and its reader sees no end until that program ends.
+    fn stdin(&self, input: &Value) -> Stdio {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        let path = self.root.join(format!("stdin-{}", CALLS.fetch_add(1, Ordering::Relaxed)));
+        put(&path, &input.to_string());
+        fs::File::open(path).unwrap().into()
+    }
+
     fn run(&self, args: &[&str]) -> (i32, String) {
         let out = self.command(args).stdin(Stdio::null()).output().unwrap();
         (out.status.code().unwrap(), text_of(&out))
@@ -317,9 +326,7 @@ impl Person {
     }
 
     fn feed(&self, args: &[&str], input: &Value) -> String {
-        let mut child = self.command(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-        child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
-        text_of(&child.wait_with_output().unwrap())
+        text_of(&self.command(args).stdin(self.stdin(input)).output().unwrap())
     }
 
     /// The job of a session of Claude Code.
@@ -334,9 +341,8 @@ impl Person {
         let held = fs::File::options().write(true).open(&path).unwrap();
         held.lock().unwrap();
         put(&path, "x");
-        let mut job = self.command(&["team", "--job"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         let input = json!({"cwd": self.web.join("src"), "transcript_path": self.root.join("session.jsonl")});
-        job.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+        let job = self.command(&["team", "--job"]).stdin(self.stdin(&input)).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         wait_for("the job at the lock", || fs::metadata(&path).unwrap().len() == 0);
         std::thread::sleep(Duration::from_millis(200));
         (held, job)
