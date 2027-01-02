@@ -1607,7 +1607,7 @@ fn a_reply_that_is_not_valid_sends_nothing() {
     };
     let why = two.replace("code", "other");
     let (text, missing) = (two.replace("true", "\"true\""), two.replace("\"send\":true,", ""));
-    for answers in [one.clone(), format!("{one},{two},{two}"), format!("{one},{two},{}", yes("three")), format!("{one},{text}"), format!("{one},{missing}"), format!("{one},{why}"), format!("{one},{}", yes("Two")), String::new()] {
+    for answers in [yes("three"), format!("{one},{two},{two}"), format!("{one},{two},{}", yes("three")), format!("{one},{text}"), format!("{one},{missing}"), format!("{one},{why}"), format!("{one},{}", yes("Two")), String::new()] {
         says(&format!("{{\"answers\":[{answers}]}}"));
     }
     for reply in ["", "Send them all.", "{}", "{\"answers\":{}}", "{\"answers\":[true,true]}", "[]"] {
@@ -2582,16 +2582,16 @@ fn a_reply_about_pairs_that_is_not_valid_changes_nothing() {
         assert_eq!((&line["pairs"], &line["same"]), (&json!(0), &json!(0)), "{answers}: {line}");
         put(&ben.team().join("state.json"), &state.to_string());
     }
-    // After three of them the pair waits for another text.
+    // After three of them the two count as other facts, so no text of a teammate holds his memory back for ever.
     pairs("They are the same.");
-    for calls in [1, 1, 1, 0, 0] {
-        assert_eq!(ben.job_line()["calls"], json!(calls));
+    for (calls, sent) in [(1, 0), (1, 0), (1, 1), (0, 1), (0, 1)] {
+        assert_eq!((&ben.job_line()["calls"], town.sent(&ben).len()), (&json!(calls), sent));
     }
-    assert_eq!((town.sent(&ben), ben.sees()), (vec![], both));
+    assert_eq!((ben.sees(), ben.hidden()), (both, vec![]));
     ben.model("claude", SAYS);
+    ben.says("same", "now");
     ben.own("three-runs", "gotcha", "", &format!("{THREE} now"));
-    ben.job();
-    assert_eq!(town.sent(&ben), ["three-runs"]);
+    assert_eq!(ben.job_line()["same"], 1, "another text is asked again");
 }
 
 /// A memory of a teammate cannot end its own item, and one that tries brings no question: both stay.
@@ -2823,6 +2823,80 @@ fn a_planted_file_never_takes_the_place_of_a_removal_that_waits() {
     assert!(ben.sees().is_empty() && asha.sees().is_empty());
     rest(&town, &[&asha, &ben]);
     assert!(!ben.files()[&path].contains("waits") && ben.sees().is_empty());
+}
+
+/// A fake claude that leaves the first id of each call out.
+fn leaves_one_out() -> String {
+    SAYS.replace("\"$c/stdin\" | while read", "\"$c/stdin\" | sed 1d | while read")
+}
+
+#[test]
+fn a_reply_that_leaves_an_item_out_counts_for_the_others() {
+    let town = Town::new("left-out");
+    let asha = town.asha();
+    for (n, stem) in ["one", "three", "two"].into_iter().enumerate() {
+        asha.own(stem, "gotcha", "", &alone(n));
+    }
+    asha.on();
+    asha.model("claude", &leaves_one_out());
+    let mut lines = vec![];
+    for _ in 0..5 {
+        let line = asha.job_line();
+        lines.push(["asked", "calls", "sent", "failed"].map(|key| line[key].as_u64().unwrap()));
+        assert_eq!(town.sent(&asha), ["three", "two"]);
+    }
+    assert_eq!(lines, [[2, 1, 2, 1], [0, 1, 0, 1], [0, 1, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]], "three strikes for the one without an answer");
+
+    // The test of a model that nobody tested takes only a complete reply.
+    let other = Town::new("left-out-test");
+    let asha = other.asha();
+    asha.own("one", "gotcha", "", &alone(1));
+    asha.on();
+    put(&asha.monot().join("extract.toml"), &format!("model = \"claude-other\"\n{}", asha.toml()));
+    asha.model("claude", &leaves_one_out());
+    asha.job();
+    assert_eq!((asha.state()["models"]["claude claude-other"]["invalid"].clone(), other.sent(&asha)), (json!(1), vec![]));
+}
+
+#[test]
+fn a_reply_that_leaves_a_pair_out_counts_for_the_others() {
+    let (town, asha, ben) = pair_of("pair-left-out");
+    for n in 1..=2 {
+        asha.own(&format!("hers-{n}"), "gotcha", "", &alone(n));
+    }
+    asha.job();
+    ben.says("same", "now");
+    for n in 1..=2 {
+        ben.own(&format!("his-{n}"), "gotcha", "", &format!("{} now", alone(n)));
+    }
+    let pairs_only = SAYS.replacen("\"$c/stdin\" | while read", "\"$c/stdin\" | sed 1d | while read", 1);
+    ben.model("claude", &pairs_only);
+    let line = ben.job_line();
+    assert_eq!((&line["pairs"], &line["same"], &line["calls"], &line["failed"]), (&json!(1), &json!(1), &json!(2), &json!(1)), "{line}");
+    assert_eq!((ben.hidden().len(), town.sent(&ben).len()), (1, 0));
+    // After three replies without it, the pair counts as two other facts.
+    for (calls, sent) in [(1, 0), (1, 1), (0, 1)] {
+        assert_eq!((ben.job_line()["calls"].clone(), town.sent(&ben).len()), (json!(calls), sent));
+    }
+    assert_eq!((ben.hidden().len(), ben.sees().len()), (1, 3));
+}
+
+/// Three files with one text make one question, and one reply that is not valid is one strike.
+#[test]
+fn a_job_asks_a_pair_once() {
+    let (_town, asha, ben) = pair_of("once");
+    for n in 1..=3 {
+        asha.own(&format!("text-{n}"), "gotcha", "", TWO);
+    }
+    asha.job();
+    ben.own("b", "gotcha", "", THREE);
+    ben.model("claude", &format!("if grep -q '^<older ' \"$c/stdin\"; then echo '{{\"type\":\"result\",\"is_error\":false,\"result\":\"bad\"}}'; exit 0; fi\n{SAYS}"));
+    ben.job();
+    ben.says("same", "walrus");
+    ben.model("claude", SAYS);
+    let line = ben.job_line();
+    assert_eq!((&line["calls"], &line["pairs"], &line["same"]), (&json!(1), &json!(1), &json!(1)), "{line}");
+    assert_eq!(ben.sees(), [mine("b")]);
 }
 
 #[test]

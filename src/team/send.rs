@@ -2,7 +2,7 @@
 //! `plan` reads the files again for each commit, and only a text that `verdict` gave back goes into it.
 
 use super::agree::{self, Fate, Near, Placed, Relation};
-use super::check::{self, Check, Item};
+use super::check::{self, Check, Item, Question};
 use super::removal::{self, REMOVED};
 use super::{Address, Bare, Change, Fail, MAX_BYTES, Place, Received, Seen, Signer, is_memory, is_plain, load, memory_file, memory_repo, note, object, place, removal_file, save, visibility};
 use crate::index::{self, Candidate, Memory};
@@ -430,8 +430,9 @@ impl<'a> Sender<'a> {
         let mut answered = check.choose(&self.waiting()?);
         done.asked = check.asked;
         if matches!(answered, Ok(true)) {
-            let near = self.survey(&|_, _| false)?.near.into_iter().flat_map(|(_, near)| near);
-            let pairs: Vec<_> = near.filter(|n| n.relation.is_none()).map(|n| n.pair).collect();
+            let (near, state, mut keys) = (self.survey(&|_, _| false)?.near, load(self.home), BTreeSet::new());
+            // Memories with the same texts make the same question.
+            let pairs: Vec<_> = near.into_iter().flat_map(|(_, near)| near).map(|n| n.pair).filter(|pair| !pair.has_answer(&state) && keys.insert(pair.key())).collect();
             answered = check.choose(&pairs);
             let state = load(self.home);
             let with = |relation| pairs.iter().filter(|pair| pair.relation(&state) == Some(relation)).count();

@@ -47,16 +47,22 @@ pub(super) trait Question: Clone {
     /// The name of the stored answer, which holds for exactly this text.
     fn key(&self) -> String;
     fn has_answer(&self, state: &Value) -> bool;
-    /// What to store for each item, or None when the reply does not hold exactly one valid answer for each.
-    fn answers(reply: &str, items: &[Self]) -> Option<Vec<Value>>;
+    /// What to store for each item, and nothing for one that the reply leaves out. None when the reply is not valid.
+    fn answers(reply: &str, items: &[Self]) -> Option<Vec<Option<Value>>>;
 }
 
-/// What a reply says of each id, in the order of `ids`. None when an id is missing, stands twice or is not one of them.
-pub(super) fn in_order<T>(said: Vec<(String, T)>, ids: impl Iterator<Item = String>) -> Option<Vec<T>> {
+/// What a reply says of each id, in the order of `ids`. A model can leave one out, and its other answers still count. None
+/// when the reply is empty, or when an id stands twice or is not one of them.
+pub(super) fn in_order<T>(said: Vec<(String, T)>, ids: impl Iterator<Item = String>) -> Option<Vec<Option<T>>> {
     let n = said.len();
     let mut found: BTreeMap<String, T> = said.into_iter().collect();
-    let all: Option<Vec<T>> = ids.map(|id| found.remove(&id)).collect();
-    all.filter(|all| all.len() == n)
+    let all: Vec<Option<T>> = ids.map(|id| found.remove(&id)).collect();
+    (n > 0 && all.iter().flatten().count() == n).then_some(all)
+}
+
+/// Whether three replies about this stored text were not valid, or left it out.
+pub(super) fn is_struck_out(stored: &Value) -> bool {
+    stored.as_object().is_some_and(|tries| tries.values().any(|n| n.as_u64() >= Some(STRIKES.into())))
 }
 
 /// A memory as the model of the check reads it. Its name is the one that it has in the team memory.
@@ -113,9 +119,9 @@ impl Question for Item {
         answer(state, &self.key()).is_some()
     }
 
-    fn answers(reply: &str, items: &[Item]) -> Option<Vec<Value>> {
-        let all = answers(reply, items)?;
-        Some(all.iter().map(|answer| json!({"send": answer.send, "why": answer.why, "prompt": prompt_id()})).collect())
+    fn answers(reply: &str, items: &[Item]) -> Option<Vec<Option<Value>>> {
+        let stored = |answer: Answer| json!({"send": answer.send, "why": answer.why, "prompt": prompt_id()});
+        Some(answers(reply, items)?.into_iter().map(|answer| answer.map(stored)).collect())
     }
 }
 
@@ -140,8 +146,8 @@ struct Said {
     why: String,
 }
 
-/// The answers in the order of the items, or None when the reply does not hold exactly one valid answer for each.
-fn answers(reply: &str, items: &[Item]) -> Option<Vec<Answer>> {
+/// The answers in the order of the items, or None when the reply is not valid.
+fn answers(reply: &str, items: &[Item]) -> Option<Vec<Option<Answer>>> {
     let reply: Reply = serde_json::from_str(reply).ok()?;
     let read = |said: Said| {
         let why = WHY.into_iter().find(|why| said.why == *why)?;
@@ -262,16 +268,20 @@ impl<'a> Check<'a> {
         (self.standing() == Standing::Failed).then(|| json!({"model": model, "setting": helps.map(|_| setting), "other": helps.or(tested.first())}))
     }
 
-    /// Asks about each item that has no answer and stores the answers, and counts in `asked` those that got one. Items whose reply was not valid three times wait
-    /// until their text, the model or the prompt changes. Gives false when the next job asks again about an item.
+    /// Asks about each item that has no answer and stores the answers, and counts in `asked` those that got one. An item that
+    /// got no valid answer three times waits until its text, the model or the prompt changes. Gives false when the next job
+    /// asks again about an item.
     pub fn choose<Q: Question>(&mut self, items: &[Q]) -> std::io::Result<bool> {
         let mut answered = true;
         for batch in self.open(items).chunks(PER_CALL) {
             match (self.batch(batch)?, self.standing()) {
-                (None, _) => self.asked += batch.len(),
                 (Some(Ended::Off), _) | (_, Standing::Failed) => return Ok(true),
                 (Some(Ended::Stopped), _) | (_, Standing::Unknown) => return Ok(false),
-                (Some(_), Standing::Passed) => answered &= self.open(batch).is_empty(),
+                (_, Standing::Passed) => {
+                    let state = load(self.home);
+                    self.asked += batch.iter().filter(|item| item.has_answer(&state)).count();
+                    answered &= self.open(batch).is_empty();
+                }
             }
         }
         Ok(answered)
@@ -288,7 +298,7 @@ impl<'a> Check<'a> {
         format!("{} {}", self.model(), Q::version())
     }
 
-    /// One batch. Gives why it got no answers.
+    /// One batch. Gives why it got no answer at all.
     fn batch<Q: Question>(&mut self, items: &[Q]) -> std::io::Result<Option<Ended>> {
         let ended = self.attempt(items)?;
         if ended != Some(Ended::NoVariant) {
@@ -315,7 +325,7 @@ impl<'a> Check<'a> {
             Err(ended) => ended,
         };
         if ended == Ended::Invalid {
-            self.strike(items)?;
+            self.strike(items.iter())?;
         }
         Ok(Some(ended))
     }
@@ -324,15 +334,17 @@ impl<'a> Check<'a> {
         standing(&load(self.home), &self.model())
     }
 
-    fn store<Q: Question>(&self, items: &[Q], answers: &[Value]) -> std::io::Result<()> {
+    /// Stores the answers, and a strike for each item that the reply left out.
+    fn store<Q: Question>(&self, items: &[Q], answers: &[Option<Value>]) -> std::io::Result<()> {
         save(self.home, |state| {
-            for (item, answer) in items.iter().zip(answers) {
+            for (item, answer) in items.iter().zip(answers).filter_map(|(item, answer)| Some((item, answer.as_ref()?))) {
                 object(state, "answers")[item.key()] = answer.clone();
             }
-        })
+        })?;
+        self.strike(items.iter().zip(answers).filter(|(_, answer)| answer.is_none()).map(|(item, _)| item))
     }
 
-    fn strike<Q: Question>(&self, items: &[Q]) -> std::io::Result<()> {
+    fn strike<'b, Q: Question + 'b>(&self, items: impl Iterator<Item = &'b Q>) -> std::io::Result<()> {
         let tries = self.tries_of::<Q>();
         save(self.home, |state| {
             for item in items {
@@ -342,12 +354,13 @@ impl<'a> Check<'a> {
         })
     }
 
-    /// Runs the examples through the model and stores what it sent of them. Gives why it has no result.
+    /// Runs the examples through the model and stores what it sent of them. Gives why it has no result. Here a reply that
+    /// leaves one out is not valid, because the one without an answer can be the one that the model gets wrong.
     fn test(&mut self) -> std::io::Result<Option<Ended>> {
         let (mut sent, model) = ([0, 0], self.model());
         for batch in examples().chunks(PER_CALL) {
             let items: Vec<Item> = batch.iter().map(|(_, item)| item.clone()).collect();
-            match self.call(&items) {
+            match self.call(&items).and_then(|all| all.into_iter().collect::<Option<Vec<Value>>>().ok_or(Ended::Invalid)) {
                 Ok(answers) => {
                     for ((clean, _), answer) in batch.iter().zip(answers) {
                         sent[usize::from(*clean)] += u64::from(answer["send"] == true);
@@ -368,7 +381,7 @@ impl<'a> Check<'a> {
         Ok(None)
     }
 
-    fn call<Q: Question>(&mut self, items: &[Q]) -> Result<Vec<Value>, Ended> {
+    fn call<Q: Question>(&mut self, items: &[Q]) -> Result<Vec<Option<Value>>, Ended> {
         if !(self.go_on)() {
             return Err(Ended::Off);
         }
@@ -416,16 +429,17 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_counts_only_with_one_clear_answer_for_each_item() {
+    fn a_reply_counts_only_with_clear_answers_about_its_items() {
         let items = [item("a"), item("b")];
         let reply = |answers: Value| answers_of(&json!({"answers": answers}).to_string(), &items);
-        fn answers_of(reply: &str, items: &[Item]) -> Option<Vec<bool>> {
-            answers(reply, items).map(|all| all.iter().map(|a| a.send).collect())
+        fn answers_of(reply: &str, items: &[Item]) -> Option<Vec<Option<bool>>> {
+            answers(reply, items).map(|all| all.iter().map(|a| a.as_ref().map(|a| a.send)).collect())
         }
         let (a, b) = (json!({"id": "a", "send": true, "why": "code"}), json!({"id": "b", "send": false, "why": "vague"}));
-        assert_eq!(reply(json!([b, a])), Some(vec![true, false]), "in the order of the items");
-        assert_eq!(reply(json!([{"id": "a", "send": true, "why": "secret"}, b])), Some(vec![false, false]), "a reason to keep is no send");
-        for bad in [json!([a]), json!([a, a, b]), json!([a, b, {"id": "c", "send": false, "why": "code"}]), json!([a, {"id": "b"}]), json!([a, {"id": "b", "send": 1, "why": "code"}]),
+        assert_eq!(reply(json!([b, a])), Some(vec![Some(true), Some(false)]), "in the order of the items");
+        assert_eq!((reply(json!([a])), reply(json!([b]))), (Some(vec![Some(true), None]), Some(vec![None, Some(false)])), "one is left out");
+        assert_eq!(reply(json!([{"id": "a", "send": true, "why": "secret"}, b])), Some(vec![Some(false), Some(false)]), "a reason to keep is no send");
+        for bad in [json!([a, a]), json!([a, a, b]), json!([{"id": "c", "send": true, "why": "code"}]), json!([a, b, {"id": "c", "send": false, "why": "code"}]), json!([a, {"id": "b"}]), json!([a, {"id": "b", "send": 1, "why": "code"}]),
                     json!([a, {"id": "b", "send": "true", "why": "code"}]), json!([a, {"id": "b", "send": true, "why": "fine"}]), json!([a, {"send": true, "why": "code"}]), json!([]), json!({}), json!(null)] {
             assert_eq!(reply(bad.clone()), None, "{bad}");
         }
@@ -435,7 +449,7 @@ mod tests {
 
     #[test]
     fn a_reply_with_a_key_twice_or_with_another_key_is_not_valid() {
-        let sends = |reply: &str| answers(reply, &[item("a")]).map(|all| all[0].send);
+        let sends = |reply: &str| answers(reply, &[item("a")]).map(|all| all[0].as_ref().unwrap().send);
         assert_eq!(sends(r#"{"answers":[{"id":"a","send":true,"why":"code"}]}"#), Some(true));
         for reply in [r#"{"answers":[{"id":"a","send":false,"send":true,"why":"code"}]}"#, r#"{"answers":[{"id":"a","send":true,"why":"habit","why":"code"}]}"#,
                       r#"{"answers":[{"id":"b","id":"a","send":true,"why":"code"}]}"#, r#"{"answers":[],"answers":[{"id":"a","send":true,"why":"code"}]}"#,

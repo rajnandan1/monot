@@ -43,8 +43,14 @@ impl Pair {
         format!("{}\n{}", note("older", &self.older), note("newer", &self.newer))
     }
 
-    /// The stored answer. Its key holds the prompt, so a new prompt asks again.
+    /// The stored answer. Its key holds the prompt, so a new prompt asks again. Without a valid one after three replies the two
+    /// count as other facts, because a text of a teammate must not hold an own memory back for ever.
     pub fn relation(&self, state: &Value) -> Option<Relation> {
+        let struck = check::is_struck_out(&state["answers"][self.key()]).then_some(Relation::Other);
+        self.answer(state).or(struck)
+    }
+
+    fn answer(&self, state: &Value) -> Option<Relation> {
         Relation::deserialize(&state["answers"][self.key()]["relation"]).ok()
     }
 }
@@ -84,10 +90,10 @@ impl Question for Pair {
     }
 
     fn has_answer(&self, state: &Value) -> bool {
-        self.relation(state).is_some()
+        self.answer(state).is_some()
     }
 
-    fn answers(reply: &str, items: &[Pair]) -> Option<Vec<Value>> {
+    fn answers(reply: &str, items: &[Pair]) -> Option<Vec<Option<Value>>> {
         let reply: Reply = serde_json::from_str(reply).ok()?;
         let said = reply.answers.into_iter().map(|said| (said.id, json!({"relation": said.relation}))).collect();
         check::in_order(said, (0..items.len()).map(id))
@@ -223,15 +229,19 @@ mod tests {
         assert!(pair.key() != turned.key() && pair.asked(1).starts_with("<item id=\"p2\">"));
         let state = json!({"answers": {pair.key(): {"relation": "same"}, turned.key(): {"relation": "equal"}}});
         assert_eq!((pair.relation(&state), turned.relation(&state)), (Some(Same), None));
+        // Three strikes are an answer for the memories, and another model can still ask.
+        let state = json!({"answers": {pair.key(): {"claude x": 3}, turned.key(): {"claude x": 2}}});
+        assert_eq!((pair.relation(&state), turned.relation(&state), pair.has_answer(&state)), (Some(Other), None, false));
     }
 
     #[test]
-    fn a_reply_counts_only_with_one_known_relation_for_each_pair() {
+    fn a_reply_counts_only_with_known_relations_of_its_pairs() {
         let pairs = vec![Pair::of(&item("a"), &item("b")).unwrap(); 2];
         let read = |answers: &str| Pair::answers(&format!("{{\"answers\":[{answers}]}}"), &pairs);
         let (one, two) = (r#"{"id":"p1","relation":"same"}"#, r#"{"id":"p2","relation":"other"}"#);
-        assert_eq!(read(&format!("{two},{one}")), Some(vec![json!({"relation": "same"}), json!({"relation": "other"})]), "in the order of the pairs");
-        for bad in ["".into(), one.into(), format!("{one},{one}"), format!("{one},{two},{two}"), format!("{one},{two},{}", two.replace("p2", "p3")), format!("{one},{}", two.replace("p2", "p3")), format!("{one},{}", two.replace("other", "Other")),
+        assert_eq!(read(&format!("{two},{one}")), Some(vec![Some(json!({"relation": "same"})), Some(json!({"relation": "other"}))]), "in the order of the pairs");
+        assert_eq!(read(two), Some(vec![None, Some(json!({"relation": "other"}))]), "one is left out");
+        for bad in ["".into(), two.replace("p2", "p3"), format!("{one},{one}"), format!("{one},{two},{two}"), format!("{one},{two},{}", two.replace("p2", "p3")), format!("{one},{}", two.replace("p2", "p3")), format!("{one},{}", two.replace("other", "Other")),
                     format!("{one},{}", two.replace("}", ",\"why\":\"x\"}")), format!("{one},{}", two.replace("{", "{\"relation\":\"same\",")), format!("{one},{{\"id\":\"p2\"}}")] {
             assert_eq!(read(&bad), None, "{bad}");
         }
