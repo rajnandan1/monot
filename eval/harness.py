@@ -27,6 +27,7 @@ import math
 import os
 import random
 import re
+import select
 import shutil
 import sqlite3
 import subprocess
@@ -501,13 +502,14 @@ def run_hook(binary, env, folder, args, payload, check=False):
     or `coding_agent` in a capture job's input, and `turn_id` in place of `prompt_id`. One with an OPENCODE_DB is
     OpenCode's: the line that opencode-plugin/ sends, and the last text of the answer, which is the one of the recall.
     Else it is Claude Code's."""
+    alive = (int(env["REPLAY_ALIVE"]),) if "REPLAY_ALIVE" in env else ()  # `replay`'s pipe, for the detached jobs
     if "OPENCODE_DB" in env:
         line = dict({k: v for k, v in payload.items() if k in ("prompt", "prompt_id")}, version=OPENCODE_VERSION,
                     session_id="ses_" + payload["session_id"])
         if args[0] == "capture":
             line["ended"] = "idle"
         out = subprocess.run((binary, args[0], "--opencode"), input=json.dumps(line).encode() + b"\n", env=env,
-                             capture_output=True, check=check).stdout
+                             capture_output=True, check=check, pass_fds=alive).stdout
         texts = [x["text"] for x in map(json.loads, out.splitlines()) if "text" in x]
         return json.dumps(dict(hookSpecificOutput=dict(additionalContext=texts[-1]))).encode() if texts else b""
     if "CODEX_HOME" not in env:
@@ -519,7 +521,7 @@ def run_hook(binary, env, folder, args, payload, check=False):
         else:
             args += ("--codex",)
     return subprocess.run((binary,) + args, input=json.dumps(dict(payload, cwd=folder)).encode(), env=env,
-                          capture_output=True, check=check).stdout
+                          capture_output=True, check=check, pass_fds=alive).stdout
 
 
 def replay(binary, sessions, snapshot=(), picks=False, before=None, codex=False, contexts=None, opencode=False):
@@ -583,6 +585,9 @@ def replay(binary, sessions, snapshot=(), picks=False, before=None, codex=False,
     events.sort(key=lambda e: e[:3])
     after = {new: old for old, new in snapshot}
     pushes, timings, snaps = defaultdict(list), [], {}
+    # Every job that a hook detaches inherits `alive`, so `ended` reads its end when the last one exits.
+    ended, alive = os.pipe()
+    env["REPLAY_ALIVE"] = str(alive)
     try:
         for at, kind, _, s, i in events:
             sid, st = s["sid"], state[s["sid"]]
@@ -673,6 +678,10 @@ def replay(binary, sessions, snapshot=(), picks=False, before=None, codex=False,
             for x, how in zip(xs, routes[sid]):
                 x["how"] = how
     finally:
+        # A job that still runs would write the scratch home again after it is removed.
+        os.close(alive)
+        select.select([ended], [], [], 5)
+        os.close(ended)
         shutil.rmtree(tmp, ignore_errors=True)
     return pushes, timings, events, snaps
 
