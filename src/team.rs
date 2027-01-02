@@ -1116,13 +1116,18 @@ fn store(home: &Path, repo: &str, own: &str, got: &Received) -> std::io::Result<
         if let Some(link) = linked(home, path.parent().unwrap_or(&base)) {
             fs::remove_file(link)?;
         }
-        // A memory lies in the folder of its person. An `author.json` is not one, and a removal lies one folder below.
-        let first = !path.exists() && path.extension().is_some_and(|x| x == "md") && path.parent().and_then(Path::parent) == Some(&base);
+        let first = is_first_memory(path, &base);
         new += usize::from(write_if_new(path, text, *time)?);
         received += usize::from(first);
     }
     prune(&base);
     Ok((new, gone, received))
+}
+
+/// Whether the file is a memory that this machine does not have yet. A memory lies in the folder of its person: an
+/// `author.json` is not one, and a removal lies one folder below.
+fn is_first_memory(path: &Path, base: &Path) -> bool {
+    !path.exists() && path.extension().is_some_and(|x| x == "md") && path.parent().and_then(Path::parent) == Some(base)
 }
 
 // The job.
@@ -1224,17 +1229,24 @@ pub fn job() -> crate::Result<()> {
     tidy(&home);
     // Only numbers: no address, no name and no text of a memory.
     let mut event = json!({"event": "team", "failed": 0});
-    match exchange(&home, &repo, &address, &input, &mut event) {
-        Ok(()) => note(&home, &repo.identity, json!({"ok_at": crate::now_ms() as u64}))?,
-        Err(fail) => {
-            note(&home, &repo.identity, json!({"error": fail.why(&address), "error_at": crate::now_ms() as u64, "update": fail == Fail::Newer, "public": fail == Fail::Public}))?;
-            event["failed"] = json!(1);
-        }
+    let done = exchange(&home, &repo, &address, &input, &mut event);
+    if done.is_err() {
+        event["failed"] = json!(1);
     }
+    note(&home, &repo.identity, outcome(done, &address))?;
     if event["failed"] == 1 || event["people"].is_number() {
         crate::log(event);
     }
     Ok(())
+}
+
+/// What the state file keeps of a run that ended.
+fn outcome(done: Result<(), Fail>, address: &Address) -> Value {
+    let now = crate::now_ms() as u64;
+    match done {
+        Ok(()) => json!({"ok_at": now}),
+        Err(fail) => json!({"error": fail.why(address), "error_at": now, "update": fail == Fail::Newer, "public": fail == Fail::Public}),
+    }
 }
 
 /// Gets and then sends, and puts the counts into the event of the log. An event without counts is of a code repo that the
