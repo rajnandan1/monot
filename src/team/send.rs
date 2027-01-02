@@ -388,8 +388,7 @@ impl<'a> Sender<'a> {
                     change.files.insert(path, out.file);
                 }
                 (Step::Take, _) => change.gone.push(path),
-                (Step::Mark, Verdict::Send(out)) => marked.push((name, json!(out.item.key()))),
-                (Step::Mark, _) => marked.push((name.clone(), records[&name]["text"].clone())),
+                (Step::Mark, verdict) => marked.push((name.clone(), marked_text(&verdict, &records[&name]))),
                 _ => {}
             }
         }
@@ -465,6 +464,11 @@ impl<'a> Sender<'a> {
     fn change(&self, change: impl FnOnce(&mut Value)) -> Result<(), Fail> {
         Ok(save(self.home, |state| change(object(object(object(object(state, "repos"), &self.repo.identity), "sent_to"), &self.address.identity())))?)
     }
+}
+
+/// The text that a mark holds back: the one that could go now, or else the one that was sent.
+fn marked_text(verdict: &Verdict, record: &Value) -> Value {
+    if let Verdict::Send(out) = verdict { json!(out.item.key()) } else { record["text"].clone() }
 }
 
 /// What a code repo sent to one memory repo. Another memory repo starts with nothing.
