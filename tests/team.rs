@@ -2304,7 +2304,7 @@ fn each_answer_about_a_pair_has_its_effect() {
         ("outdated", false, true, true, true, true, false),
         ("outdated", true, true, true, true, true, false),
         ("outdated", false, false, false, false, false, true),
-        ("outdated", true, false, true, false, false, true),
+        ("outdated", true, false, false, false, false, true),
     ] {
         let case = format!("{answer} sent {sent} newer {newer}");
         let town = Town::new(&format!("row-{}-{sent}-{newer}", &answer[..2]));
@@ -2343,6 +2343,47 @@ fn each_answer_about_a_pair_has_its_effect() {
         let path = format!("{WEB}/{}/three-runs.md", ben.folder());
         assert!(!town.show(&path).contains("replaces") && ben.sees() == [mine("three-runs")] && ben.hidden().is_empty(), "{case}");
     }
+}
+
+/// A memory has one line for the address that it takes the place of, so the author takes the other outdated one out.
+#[test]
+fn a_memory_that_outdates_two_leaves_only_itself_in_sight_for_a_third_person() {
+    let (town, asha, ben) = pair_of("outdates-two");
+    let cy = town.person("Cy Doe", "cy@example.invalid");
+    for p in [&asha, &ben, &cy] {
+        p.says("outdated", "three runs");
+    }
+    asha.own("two-runs", "gotcha", "", TWO);
+    asha.own("one-run", "gotcha", "", "The walrus export needs one run on an empty database");
+    asha.job();
+    assert_eq!(town.sent(&asha).len(), 2);
+    ben.own("three-runs", "gotcha", &format!("updated: {SID} 2026-12-31T00:00:00.000Z\n"), THREE);
+    ben.job();
+    asha.job();
+    ben.job();
+    cy.joins();
+    let his = ben.address("three-runs");
+    assert_eq!((asha.sees(), ben.sees(), cy.sees()), (vec![his.clone()], vec![mine("three-runs")], vec![his.clone()]));
+    let left = town.sent(&asha);
+    assert_eq!(left.len(), 1, "the one that his file names stays");
+    let path = format!("{WEB}/{}/three-runs.md", ben.folder());
+    assert!(town.show(&path).contains(&format!("\nreplaces: {}\n", asha.address(&left[0]))));
+    let rests = || {
+        let (tip, calls) = (town.tip(), [&asha, &ben, &cy].map(|p| p.calls().len()));
+        for p in [&asha, &ben, &cy, &ben, &asha] {
+            p.job();
+        }
+        assert_eq!((town.tip(), [&asha, &ben, &cy].map(|p| p.calls().len())), (tip, calls), "nothing new");
+    };
+    rests();
+
+    // The address in his line is gone, so his file goes once more without it.
+    asha.forgets(&mine(&left[0]));
+    let commits = town.commits();
+    ben.job();
+    assert!(town.sent(&asha).is_empty() && !town.show(&path).contains("replaces") && town.commits() == commits + 1);
+    rests();
+    assert_eq!((asha.sees(), cy.sees()), (vec![his.clone()], vec![his]));
 }
 
 #[test]

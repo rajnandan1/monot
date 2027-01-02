@@ -25,11 +25,23 @@ static SLASH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\\*(?:/|%2f)|\
 /// The words of a memory, for the word measure of `remember`.
 type Words = [BTreeSet<String>; 2];
 
+/// What a memory is compared by, read once from its text.
+struct Marks {
+    words: Words,
+    identifiers: Vec<String>,
+}
+
+impl Marks {
+    fn of(item: &Item) -> Marks {
+        Marks { words: words_of(item), identifiers: index::rule_identifiers(&format!("{} {}", item.description, item.body)) }
+    }
+}
+
 /// A memory that passed every check but the model's, or an own removal.
 #[derive(Clone, Debug, PartialEq)]
 struct Outgoing {
     item: Item,
-    /// Its own time in seconds.
+    /// The own time of a memory in seconds.
     at: u64,
     /// The file for the team.
     file: String,
@@ -59,7 +71,7 @@ struct Gate<'a> {
     /// The own memories that stay private. One that looks like them stays too.
     private: Vec<Words>,
     /// The memories of the teammates that are in sight.
-    team: Vec<&'a (Placed, Words)>,
+    team: Vec<&'a (Placed, Marks)>,
     /// The address of each memory of a teammate on this disk.
     on_disk: BTreeSet<&'a str>,
     /// The start of the own addresses in the team memory.
@@ -92,16 +104,18 @@ impl Gate<'_> {
     /// A removal holds an address and a time and no other text, so it needs no model.
     fn removal(&self, name: &str, text: &str) -> Verdict {
         match removal_file(self.repo, text, self.now) {
-            Some((ms, file)) => Verdict::Send(Outgoing { item: Item { name: name.into(), body: file.clone(), ..Item::default() }, at: ms / 1000, file }),
+            Some((_, file)) => Verdict::Send(Outgoing { item: Item { name: name.into(), body: file.clone(), ..Item::default() }, at: 0, file }),
             None => Verdict::Wait,
         }
     }
 
-    /// The most alike memories of teammates, the most alike one first.
+    /// The memories of teammates that look alike or share an identifier, the most alike one first. Two people can use other
+    /// words for the same thing, and then only the identifier shows it.
     fn near(&self, out: &Outgoing, state: &Value) -> Vec<Near> {
         let own = Placed { address: format!("{}{}", self.prefix, out.item.name), at: out.at, item: out.item.clone() };
-        let words = words_of(&own.item);
-        let mut all: Vec<(f64, &Placed)> = self.team.iter().map(|(other, theirs)| (mcp::overlap(&words, theirs), other)).filter(|(share, _)| *share >= mcp::ALIKE).collect();
+        let marks = Marks::of(&own.item);
+        let share = |theirs: &Marks| Some(mcp::overlap(&marks.words, &theirs.words)).filter(|share| *share >= mcp::ALIKE || index::any_shared(&marks.identifiers, &theirs.identifiers));
+        let mut all: Vec<(f64, &Placed)> = self.team.iter().filter_map(|(other, theirs)| Some((share(theirs)?, other))).collect();
         all.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.address.cmp(&b.1.address)));
         all.into_iter().filter_map(|(_, other)| Near::of(&own, other, state)).take(mcp::MAX_ALIKE).collect()
     }
@@ -329,8 +343,8 @@ pub(super) struct Sender<'a> {
     clone: &'a Bare,
     own: &'a str,
     signer: Signer,
-    /// The accepted memories of the teammates, each with its words.
-    team: Vec<(Placed, Words)>,
+    /// The accepted memories of the teammates, each with what it is compared by.
+    team: Vec<(Placed, Marks)>,
     /// What `gh` said about the memory repo, and for which commit of the server. Monot asks only when a file goes out.
     seen: RefCell<Option<(Option<String>, Seen)>>,
     /// The counts of the last plan.
@@ -352,8 +366,8 @@ impl<'a> Sender<'a> {
         let placed = |(id, path, text): (&String, &String, &String)| {
             let stem = path.strip_suffix(".md").filter(|stem| !stem.contains('/'))?;
             let placed = Placed::of(&repo.identity, format!("team/{}/{id}/{stem}", repo.identity), text);
-            let words = words_of(&placed.item);
-            Some((placed, words))
+            let marks = Marks::of(&placed.item);
+            Some((placed, marks))
         };
         let team = files.filter_map(placed).collect();
         Ok(Some(Sender { home, repo, address, clone, own, signer, team, seen: RefCell::default(), planned: Cell::default(), draft: RefCell::default(), total: Cell::default() }))
@@ -552,7 +566,7 @@ impl<'a> Sender<'a> {
     /// `survey` with each sent file that is gone from its folder. A folder of memories that does not open says nothing about
     /// them, and a sent removal stays with the team.
     fn survey_with_gone(&self, records: &Value, server: &BTreeMap<String, String>) -> Result<BTreeMap<String, Verdict>, Fail> {
-        let sent = |name: &str, key: &str| server.contains_key(name) && is_sent(&records[name], key);
+        let sent = |name: &str, key: &str| is_sent(&records[name], server.contains_key(name), key);
         let mut all = self.survey(&sent)?.verdicts;
         let opens = fs::read_dir(self.home.join("repos").join(&self.repo.identity)).is_ok();
         for name in records.as_object().into_iter().flat_map(|all| all.keys()) {
@@ -643,9 +657,9 @@ fn memories(server: &BTreeMap<String, String>) -> u64 {
     server.keys().filter(|name| !name.starts_with(REMOVED)).count() as u64
 }
 
-/// Whether a record is of a file that this machine sent with this text, and that nobody took out.
-fn is_sent(record: &Value, key: &str) -> bool {
-    record["oid"].is_string() && record["out"] != true && record["text"] == key
+/// Whether the server has a file with this text from this machine. `there` says that it has one with the name.
+fn is_sent(record: &Value, there: bool, key: &str) -> bool {
+    there && record["oid"].is_string() && record["out"] != true && record["text"] == key
 }
 
 /// The text that a mark holds back: the one that could go now, or else the one that was sent.
@@ -802,6 +816,37 @@ mod tests {
     }
 
     /// Without a home folder Monot cannot see a path of it in a text.
+    #[test]
+    fn a_memory_is_compared_with_the_most_alike_ones_of_the_team() {
+        let other = |name: &str, body: &str| {
+            let placed = Placed { address: format!("team/github.com/acme/web/asha-rao-3f9a1c/{name}"), at: 5, item: Item { body: body.into(), ..Item::default() } };
+            let marks = Marks::of(&placed.item);
+            (placed, marks)
+        };
+        let team = [other("fifth", "walrus cabbage trumpet harbour"), other("quarter", "walrus harbour"), other("equal", "walrus lantern cabbage"), other("half", "walrus lantern"), other("third", "walrus")];
+        let near = |mine: &str, team: &[(Placed, Marks)]| -> Vec<String> {
+            let gate = Gate { team: team.iter().collect(), ..gate(vec![]) };
+            let out = Outgoing { item: Item { body: mine.into(), ..Item::default() }, at: 6, file: String::new() };
+            gate.near(&out, &Value::Null).iter().map(|n| n.address.rsplit('/').next().unwrap().to_string()).collect()
+        };
+        assert_eq!(near("walrus lantern cabbage", &team[1..2]), ["quarter"], "1 of 4 words");
+        assert!(near("walrus lantern", &team[..1]).is_empty(), "1 of 5 words");
+        assert_eq!(near("walrus lantern cabbage", &team), ["equal", "half", "fifth"], "at most three");
+
+        let team = [other("path", "Keep the harbour open near src/export.py"), other("ticket", "ABC-12 moved the trumpet"), other("none", "Keep the harbour open near src/import.py"), other("words", "walrus lantern cabbage")];
+        assert_eq!(near("walrus lantern cabbage in web/src/export.py since ABC-12", &team), ["words", "path", "ticket"], "a shared identifier is enough, and the order is that of the words");
+        assert!(near("walrus", &team[..3]).is_empty());
+    }
+
+    #[test]
+    fn only_a_text_that_the_server_has_counts_as_sent() {
+        let record = json!({"oid": "5f0c", "text": "k"});
+        assert!(is_sent(&record, true, "k") && !is_sent(&record, false, "k") && !is_sent(&record, true, "older"));
+        assert!(!is_sent(&json!({"oid": "5f0c", "text": "k", "out": true}), true, "k") && !is_sent(&json!({"text": "k"}), true, "k") && !is_sent(&Value::Null, true, "k"));
+        let server = ["fact", "removed/5c1d9e02"].map(|name| (name.to_string(), String::new()));
+        assert_eq!(memories(&server.into()), 1, "a removal is no memory");
+    }
+
     #[test]
     fn nothing_goes_when_the_home_folder_is_not_known() {
         assert!(gate(vec![String::new()]).is_personal("any text", &Memory::default()));

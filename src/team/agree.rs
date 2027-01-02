@@ -132,7 +132,7 @@ impl Near {
 /// What X may do. The first one that a pair asks for wins.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum Fate {
-    /// The team has the same one from before, so this one leaves the server.
+    /// The team has the same one from before or a newer one, so this one leaves the server.
     Out,
     /// It stays at home, and a file with exactly its text stays on the server.
     Stays,
@@ -159,8 +159,9 @@ fn effect(relation: Option<Relation>, sent: bool, newer: bool) -> (Fate, Hidden)
         (Some(Relation::Same), true, false) => (Fate::Goes, Hidden::Theirs),
         (Some(Relation::Same), false, _) => (Fate::Stays, Hidden::Theirs),
         (Some(Relation::Outdated), _, true) => (Fate::Replaces, Hidden::Theirs),
-        // The install of T takes the place of X when the server has it.
-        (Some(Relation::Outdated), _, false) => (Fate::Stays, Hidden::Own),
+        // T has one line for the address that it takes the place of, and a third person would see every other older one.
+        (Some(Relation::Outdated), true, false) => (Fate::Out, Hidden::Own),
+        (Some(Relation::Outdated), false, false) => (Fate::Stays, Hidden::Own),
     }
 }
 
@@ -268,7 +269,7 @@ mod tests {
             (Some(Outdated), false, true, (Fate::Replaces, Hidden::Theirs)),
             (Some(Outdated), true, true, (Fate::Replaces, Hidden::Theirs)),
             (Some(Outdated), false, false, (Fate::Stays, Hidden::Own)),
-            (Some(Outdated), true, false, (Fate::Stays, Hidden::Own)),
+            (Some(Outdated), true, false, (Fate::Out, Hidden::Own)),
         ] {
             assert_eq!(effect(relation, sent, newer), expected, "{relation:?} sent {sent} newer {newer}");
         }

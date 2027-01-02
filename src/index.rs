@@ -1127,10 +1127,13 @@ pub(crate) fn holds(c: &Candidate, words: &[String]) -> bool {
 
 /// A shared ticket ID, PR number or path; a path matches a path equal to it or ending in `/` plus it.
 pub(crate) fn shares_identifier(a: &str, b: &str) -> bool {
-    let b = rule_identifiers(b);
-    rule_identifiers(a)
-        .iter()
-        .any(|x| b.iter().any(|y| x == y || x.ends_with(&format!("/{y}")) || y.ends_with(&format!("/{x}"))))
+    any_shared(&rule_identifiers(a), &rule_identifiers(b))
+}
+
+/// `shares_identifier` of two texts whose identifiers are already read.
+pub(crate) fn any_shared(a: &[String], b: &[String]) -> bool {
+    let ends = |long: &str, short: &str| long.strip_suffix(short).is_some_and(|rest| rest.is_empty() || rest.ends_with('/'));
+    a.iter().any(|x| b.iter().any(|y| ends(x, y) || ends(y, x)))
 }
 
 fn any_of(terms: &[String]) -> String {
