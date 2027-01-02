@@ -1155,3 +1155,51 @@ fn a_long_habit_list_counts_against_the_codex_cap_and_is_checked_at_the_extracti
     assert!(checked.contains("=== ") && checked.contains("Always follow rule 00.") && !checked.contains("Codex does not read"), "{}", &checked[checked.len() - 400..]);
     assert!(w.args(2).contains(&"model_reasoning_effort=xhigh".to_string()), "{:?}", w.args(2));
 }
+
+/// The memories that an extraction stored go to the team right after it, through the program of their session.
+#[test]
+fn an_extraction_starts_the_check_of_the_team_memory_in_the_program_of_its_session() {
+    let prompt = include_str!("../src/team/check.txt");
+    let answers = r#"{"answers": [{"id": "walrus-dump-blank", "send": true, "why": "code"}]}"#;
+    for (coding_agent, transcript, says, model) in [("codex", session(), codex_says as fn(&str) -> String, "gpt-6-luna"), ("", claude_session(), claude_says, "claude-sonnet-5-5")] {
+        let mut w = World::new(&format!("team-{coding_agent}"));
+        w.set("MONOT_TEAM_FILE", "1");
+        let server = clean_env::team_on(&w.root.join("home"), APP);
+        w.queue("S1", coding_agent, &transcript, 0);
+        w.reply(&in_turn(&[says(ONE_FACT), says(answers)]));
+        w.run(if coding_agent == "codex" { &["extract", "--job", "--codex"] } else { &["extract", "--job"] }, "");
+        let start = Instant::now();
+        while w.log("team").is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(20), "no job: {}", w.log_text());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let line = &w.log("team")[0];
+        assert_eq!((&line["failed"], &line["asked"], &line["calls"], &line["sent"]), (&json!(0), &json!(1), &json!(1), &json!(1)), "{line}");
+        assert_eq!(clean_env::paths_of(&server), [format!("{APP}/asha-rao-3f9a1c/walrus-dump-blank.md"), "monot.json".to_string()]);
+        assert_eq!((w.calls(), w.call(2, "system").as_str()), (2, prompt), "the text of the test and nothing more");
+        assert!(w.call(2, "stdin").ends_with("</item>") && w.call(2, "stdin").starts_with("<item id=\"walrus-dump-blank\""), "{}", w.call(2, "stdin"));
+        let args = w.args(2).join(" ");
+        assert!(args.contains(model) && args.contains("xhigh"), "{args}");
+        if coding_agent == "codex" {
+            let schema: Value = serde_json::from_str(&w.call(2, "schema")).unwrap();
+            assert_eq!(schema["properties"]["answers"]["items"]["required"], json!(["id", "send", "why"]));
+        }
+    }
+}
+
+/// A Codex session of another provider, or one that the job cannot read, gives no model for a memory.
+#[test]
+fn a_codex_session_that_goes_elsewhere_checks_no_memory_for_the_team() {
+    let mut w = World::new("team-elsewhere");
+    w.set("MONOT_TEAM_FILE", "1");
+    let server = clean_env::team_on(&w.root.join("home"), APP);
+    w.memory("walrus-flush", "The walrus dump in src/walrus.py needs a flush.");
+    let other = w.root.join("other.jsonl");
+    fs::write(&other, first_line("made-up", None) + &asked("x")).unwrap();
+    for transcript in [json!(other), Value::Null, json!("")] {
+        let input = json!({"cwd": w.root.join("w"), "coding_agent": "codex", "transcript_path": transcript});
+        w.run(&["team", "--job"], &input.to_string());
+    }
+    assert_eq!((w.log("team").len(), w.calls()), (3, 0));
+    assert!(clean_env::paths_of(&server).is_empty());
+}

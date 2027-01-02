@@ -12625,3 +12625,66 @@ fn team_memory_out_of_sight_has_its_reason_in_why() {
     let row = format!("dropped {} a newer memory or a removal hides it\n", team_address(ASHA, "export-one-run"));
     assert!(code == 0 && out.contains("no memory injected\n") && squeezed(&out).ends_with(&row), "{out}");
 }
+
+#[test]
+fn remember_shows_private_only_with_team_memory_and_marks_what_stays_at_home() {
+    let w = World::new("private").repo("web", Some("git@github.com:acme/web.git"));
+    w.branch("feat/x");
+    let list = |w: &World| {
+        let mut m = Mcp::start(w);
+        let tools = m.call("tools/list", json!({}))["result"]["tools"].as_array().unwrap().clone();
+        m.close();
+        tools
+    };
+    let without = list(&w);
+    assert!(!json!(without).to_string().contains("private"), "{without:?}");
+    team_entry(&w);
+    let mut with = list(&w);
+    let remember = with.iter_mut().find(|t| t["name"] == "remember").unwrap();
+    let private = remember["inputSchema"]["properties"].as_object_mut().unwrap().remove("private").unwrap();
+    assert_eq!(private["type"], json!(["boolean", "null"]));
+    assert_eq!(with, without, "and no other difference");
+
+    let own = w.home.join(".monot/repos").join(TEAM_REPO);
+    let read = |stem: &str| fs::read_to_string(own.join(format!("{stem}.md"))).unwrap();
+    let mut m = Mcp::start(&w);
+    let text = "The walrus importer drops empty rows.";
+    let fact = |more: Value| {
+        let mut args = json!({"text": text, "description": "The walrus importer drops empty rows", "type": "gotcha", "scope": "repo", "name": "walrus"});
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        args
+    };
+    assert!(m.tool("remember", fact(json!({}))).0.starts_with("Stored as "));
+    assert!(m.tool("remember", fact(json!({"private": false}))).0.starts_with("Already stored"));
+    let before = read("walrus");
+    assert!(!before.contains("team:"), "{before}");
+
+    // The same fact again, now private: its file gets the line and keeps each other one.
+    assert!(m.tool("remember", fact(json!({"private": true}))).0.starts_with("Already stored"));
+    let marked = read("walrus");
+    assert_eq!(marked.replacen("team: no\n", "", 1), before);
+    assert!(marked.contains("\nteam: no\n"), "{marked}");
+    m.tool("remember", fact(json!({"private": true})));
+    assert_eq!(read("walrus"), marked, "once");
+
+    // A new one, and one that takes the place of another. A replace without the word keeps the mark.
+    let other = |text: &str, more: Value| {
+        let mut args = json!({"text": text, "description": text, "type": "gotcha", "scope": "repo", "name": "seal"});
+        args.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        args
+    };
+    m.tool("remember", other("Seals sleep on the quay", json!({"private": true})));
+    assert!(read("seal").contains("\nteam: no\n"));
+    let address = format!("{TEAM_REPO}/seal");
+    m.tool("remember", other("Seals sleep in the harbour", json!({"replaces": address})));
+    assert!(read("seal").contains("harbour") && read("seal").contains("\nteam: no\n"));
+    fs::write(own.join("plain.md"), before.replace("walrus", "plain").replace("empty rows", "tabs")).unwrap();
+    m.tool("remember", json!({"text": "Plain text holds no tabs", "description": "Plain text holds no tabs", "type": "gotcha", "scope": "repo", "replaces": format!("{TEAM_REPO}/plain"), "private": true}));
+    assert!(read("plain").contains("no tabs") && read("plain").contains("\nteam: no\n"), "{}", read("plain"));
+    m.close();
+
+    // An older copy from before the mark comes back with it.
+    let (out, code) = w.run(&["restore", &format!("{TEAM_REPO}/plain"), "--to", "1"], "");
+    assert_eq!(code, 0, "{out}");
+    assert!(read("plain").contains("drops tabs") && read("plain").contains("\nteam: no\n"), "{}", read("plain"));
+}

@@ -1785,11 +1785,11 @@ mod tests {
             (json!({"received_at": 3_600_000, "error": ""}), "Last received 1 hour ago."),
             (json!({"received_at": 3_600_000, "error": "Could not reach github.com", "error_at": 6_900_000, "update": false}), "Last received 1 hour ago. Could not reach github.com 5 minutes ago. Monot tries again at your next session."),
         ] {
-            assert_eq!(last(&state, now), text);
+            assert_eq!(last(&state, None, now), text);
         }
-        let update = last(&json!({"error": "acme/memory needs a newer Monot", "error_at": now, "update": true}), now);
+        let update = last(&json!({"error": "acme/memory needs a newer Monot", "error_at": now, "update": true}), None, now);
         assert!(update.starts_with("Nothing received yet. acme/memory needs a newer Monot. Update Monot:\n  curl "), "{update}");
-        assert!(!last(&json!({"error": "", "update": true}), now).contains("Update"));
+        assert!(!last(&json!({"error": "", "update": true}), None, now).contains("Update"));
         assert_eq!(table(&[("Asha".into(), 12), ("Zoë B".into(), 1)]), "Asha    12 memories\nZoë B    1 memory\n");
     }
 }

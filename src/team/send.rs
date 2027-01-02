@@ -375,3 +375,61 @@ fn apply(state: &mut Value) {
 fn words(m: &Memory) -> Words {
     mcp::word_sets((&m.description, &m.body))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn out(body: &str) -> Outgoing {
+        Outgoing { item: Item { name: "a".into(), body: body.into(), ..Item::default() }, file: format!("file {body}") }
+    }
+
+    #[test]
+    fn each_verdict_has_one_step_for_what_the_server_has() {
+        let (new, text) = (out("new"), out("new").item.key());
+        let record = |text: &str, oid: &str, file: &str| json!({"text": text, "oid": oid, "file": update::sha256(file.as_bytes())});
+        let (none, same) = (Value::Null, record(&text, "o1", "file new"));
+        let (older, other_time, marked) = (record("old", "o1", "file old"), record(&text, "o1", "file then"), json!({"text": text, "out": true}));
+        let send = Verdict::Send(new.clone());
+        for (verdict, record, server, step_) in [
+            (&send, &none, None, Step::Put),
+            (&send, &none, Some("o9"), Step::Mark),
+            (&send, &same, Some("o1"), Step::Leave),
+            (&send, &same, Some("o2"), Step::Mark),
+            (&send, &same, None, Step::Mark),
+            (&send, &other_time, Some("o1"), Step::Put),
+            (&send, &older, Some("o1"), Step::Put),
+            (&send, &older, None, Step::Put),
+            (&send, &marked, None, Step::Leave),
+            (&send, &marked, Some("o9"), Step::Leave),
+            (&Verdict::Home, &same, Some("o1"), Step::Take),
+            (&Verdict::Home, &same, None, Step::Leave),
+            (&Verdict::Home, &none, Some("o9"), Step::Leave),
+            (&Verdict::Home, &marked, Some("o9"), Step::Leave),
+            (&Verdict::Alike(text.clone()), &same, Some("o1"), Step::Leave),
+            (&Verdict::Alike(text.clone()), &older, Some("o1"), Step::Take),
+            (&Verdict::Ask(new.clone()), &older, Some("o1"), Step::Leave),
+            (&Verdict::Wait, &older, Some("o1"), Step::Leave),
+        ] {
+            assert_eq!(step(verdict, record, server), step_, "{verdict:?} {record} {server:?}");
+        }
+    }
+
+    #[test]
+    fn a_push_becomes_the_state_and_keeps_what_it_did_not_touch() {
+        let mut state = json!({"files": {"a": {"oid": "o1"}, "b": {"oid": "o2"}, "c": {"text": "t", "out": true}},
+                               "pushing": {"commit": "c1", "files": {"a": {"oid": "o3"}}, "gone": ["b.md"], "total": 2}});
+        apply(&mut state);
+        assert_eq!(state["files"], json!({"a": {"oid": "o3"}, "c": {"text": "t", "out": true}}));
+        assert!(state["pushing"].is_null() && state["sent_at"].is_u64());
+    }
+
+    /// Without a home folder Monot cannot see a path of it in a text.
+    #[test]
+    fn nothing_goes_when_the_home_folder_is_not_known() {
+        let gate = |personal: Vec<String>| Gate { repo: "r", scanner: Scanner::new(), personal, others: vec![], now: 0 };
+        assert!(gate(vec![String::new()]).is_personal("any text", &Memory::default()));
+        assert!(gate(vec!["/home/asha".into()]).is_personal("see /HOME/asha/web", &Memory::default()));
+        assert!(!gate(vec!["/home/asha".into()]).is_personal("see /home/", &Memory::default()));
+    }
+}

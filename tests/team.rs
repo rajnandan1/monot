@@ -1370,10 +1370,14 @@ fn a_memory_goes_to_the_team_and_reaches_the_other_person_under_its_name() {
     }
     assert_eq!((town.tip(), asha.calls().len(), read(&asha.root.join("gh-calls"))), (tip, 1, gh));
 
+    for i in 0..40 {
+        ben.own(&format!("note-{i}"), "preference", "", &format!("The linter step {i} runs before the deploy"));
+    }
     ben.on();
-    assert_eq!(ben.calls(), Vec::<String>::new(), "a person without own memories asks no model");
+    assert_eq!(ben.calls(), Vec::<String>::new(), "a person without a memory that can go asks no model");
     let prompt = ben.feed(&["recall"], &json!({"session_id": "S", "cwd": ben.web, "prompt": "why does the export test need two runs on an empty database"}));
-    assert!(ben.files().keys().any(|path| path.ends_with("/export-two-runs.md")), "{prompt}");
+    assert!(prompt.contains("From Asha Rao (asha-rao), a teammate.") && prompt.contains("The export test needs two runs on an empty database"), "{prompt}");
+    assert!(ben.calls().is_empty() && !prompt.contains(ASHA_MAIL), "{prompt}");
     let text = asha.status();
     assert!(text.contains("\nLast received just now. Last sent just now.\n\nAsha Rao (asha-rao), you   1 memory\n"), "{text}");
     assert!(text.ends_with("\nYou sent in the last 7 days:\n  export-two-runs   The export test needs two runs on an empty database\nTo take one back, tell your assistant: forget export-two-runs\n\n\
@@ -1613,6 +1617,24 @@ fn a_file_that_somebody_took_out_or_changed_goes_again_only_with_a_new_text() {
     fs::rename(asha.monot().join("repos"), asha.monot().join("away")).unwrap();
     asha.job();
     assert_eq!(town.sent(&asha).len(), 5);
+}
+
+/// A teammate's newer text hides the own one, which then stays as it is on the server and goes to no model.
+#[test]
+fn a_memory_that_the_team_replaced_is_not_sent_again() {
+    let town = Town::new("hidden");
+    let asha = town.asha();
+    asha.own("fact", "gotcha", "", &alone(1));
+    asha.on();
+    let newer = memory("newer", "gotcha", WEB, "team 2027-01-01T00:00:00Z", "The walrus sleeps.").replace("\n---\n\n", &format!("\nreplaces: team/{WEB}/{}/fact\n---\n\n", asha.folder()));
+    town.commit(&[(&format!("{WEB}/ben-ito-77b02e/newer.md"), "100644", newer.as_bytes())], "ben@example.invalid");
+    asha.own("fact", "gotcha", "", &alone(9));
+    let tip = town.tip();
+    asha.job();
+    assert_eq!((town.tip(), asha.calls().len()), (tip, 1));
+    town.remove(&format!("{WEB}/ben-ito-77b02e/newer.md"));
+    asha.job();
+    assert!(town.show(&format!("{WEB}/{}/fact.md", asha.folder())).contains(&alone(9)), "it is back when the other one is gone");
 }
 
 /// A state that is gone holds no answer, so no memory goes without a new check, and nothing of the team is deleted.

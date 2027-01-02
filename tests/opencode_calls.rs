@@ -657,3 +657,77 @@ fn an_opencode_run_counts_need_and_one_that_is_turned_off_does_not() {
     assert_eq!(w.log_of("extract").last().unwrap()["skip"], "off");
     assert_eq!(w.read("needs.json"), counted, "a run that was turned off counts nothing");
 }
+
+/// A world with team memory on and one memory, and the folder of the memory repo.
+fn team_world(name: &str) -> (World, std::path::PathBuf) {
+    let mut w = world(name);
+    w.set("MONOT_TEAM_FILE", "1");
+    let server = clean_env::team_on(&w.home, APP);
+    let text = "The walrus dump in src/walrus.py is blank without a flush.";
+    w.write(&format!("repos/{APP}/walrus-dump-blank.md"), &format!("---\nname: walrus-dump-blank\ndescription: {text}\nmetadata:\n  type: gotcha\nscope: {APP}\nsource: x 2026-01-01T00:00:00Z\n---\n\n{text}\n"));
+    (w, server)
+}
+
+/// The items of a call, answered with "send" when `sends` says so.
+fn checked(call: &Value, sends: impl Fn(&str) -> bool) -> Value {
+    let items = prompt_of(call).split("<item id=\"").skip(1);
+    let answers: Vec<Value> = items.map(|item| {
+        let id = item.split('"').next().unwrap();
+        let send = sends(item);
+        json!({"id": id, "send": send, "why": if send { "code" } else { "habit" }})
+    }).collect();
+    json!({"text": json!({"answers": answers}).to_string()})
+}
+
+/// The team job of a session, as the plugin runs it. Gives its model calls.
+fn team_job(w: &World, answer: impl FnMut(&Value) -> Value) -> Vec<Value> {
+    let input = json!({"cwd": w.folder, "coding_agent": "opencode", "transcript_path": w.transcript(S1)});
+    w.plugin(&["team", "--job", "--opencode"], &input, answer).into_iter().filter(|l| l["prompt"].is_string()).collect()
+}
+
+#[test]
+fn an_extraction_gives_the_team_job_to_the_plugin() {
+    let (w, _) = team_world("team-start");
+    w.live(S1, 0, ASK, ANSWER);
+    let mut answers = [facts(&[fact("seal-export", "The seal export stops at 150 rows in src/seal.py.")])].into_iter();
+    let lines = w.plugin(&["extract", "--job", "--opencode"], &Value::Null, |_| answers.next().unwrap_or(json!({"text": r#"{"decisions": []}"#})));
+    let job = lines.iter().find(|l| l["job"] == json!(["team", "--job"])).unwrap();
+    assert_eq!(job["input"], json!({"cwd": w.folder, "coding_agent": "opencode", "transcript_path": w.transcript(S1)}));
+}
+
+#[test]
+fn a_tested_opencode_model_checks_with_the_variant_xhigh() {
+    let (w, server) = team_world("team-tested");
+    w.live(S1, 0, ASK, ANSWER);
+    w.write("extract.toml", &format!("opencode_model = \"acme/other\"\n{}", w.read("extract.toml")));
+    w.sql("UPDATE session_message SET data = replace(replace(data, '\"made-up-model\"', '\"gpt-6-luna\"'), '\"acme\"', '\"openai\"')", []);
+    let calls = team_job(&w, |call| checked(call, |_| true));
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0]["model"], json!({"providerID": "openai", "id": "gpt-6-luna", "variant": "xhigh"}), "a model of another provider reads nothing");
+    let text = "The walrus dump in src/walrus.py is blank without a flush.";
+    let item = format!("<item id=\"walrus-dump-blank\" repository=\"{APP}\" type=\"gotcha\">\n{text}\n\n{text}\n</item>");
+    assert_eq!(prompt_of(&calls[0]), format!("{}\n\n{item}", include_str!("../src/team/check.txt")));
+    assert!(clean_env::paths_of(&server).iter().any(|path| path.ends_with("/walrus-dump-blank.md")));
+    assert!(team_job(&w, |_| panic!("nothing is new")).is_empty());
+}
+
+#[test]
+fn an_opencode_model_without_the_variant_is_another_model_with_its_own_test() {
+    let (w, server) = team_world("team-variant");
+    w.live(S1, 0, ASK, ANSWER);
+    let clean: Vec<Value> = serde_json::from_str(include_str!("../src/team/check.json")).unwrap();
+    let is_clean = |item: &str| clean.iter().filter(|v| v["send"] == true).any(|v| item.contains(v["body"].as_str().unwrap())) || item.starts_with("walrus-dump-blank");
+    let calls = team_job(&w, |call| if call["model"]["variant"] == "xhigh" { json!({"error": "Variant unavailable: xhigh"}) } else { checked(call, is_clean) });
+    let variants: Vec<&Value> = calls.iter().map(|call| &call["model"]["variant"]).collect();
+    assert_eq!(variants, [&json!("xhigh"), &Value::Null, &Value::Null, &Value::Null], "the test of the model in two calls, then the memory");
+    assert!(clean_env::paths_of(&server).iter().any(|path| path.ends_with("/walrus-dump-blank.md")));
+
+    // The next job knows both, and a session with Monot off calls nothing.
+    w.memory(&format!("repos/{APP}"), "seal", "gotcha", "The seal export stops at 150 rows in src/seal.py.", "It stops.");
+    let text = w.read(&format!("repos/{APP}/seal.md"));
+    w.write(&format!("repos/{APP}/seal.md"), &if text.contains("scope: ") { text } else { text.replacen("\n---", &format!("\nscope: {APP}\n---"), 1) });
+    w.write(&format!("off/{S1}"), "");
+    assert!(team_job(&w, |_| panic!("Monot is off")).is_empty());
+    fs::remove_dir_all(w.monot().join("off")).unwrap();
+    assert_eq!(team_job(&w, |call| checked(call, |_| true)).len(), 1);
+}
