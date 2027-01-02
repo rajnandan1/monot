@@ -1,0 +1,1442 @@
+//! Team memory: what one person's assistant learns about a code repo reaches the assistants of the others, through a
+//! private Git repo that the team owns, the memory repo. It is off until a person turns it on for a code repo.
+//!
+//! The memory repo is not trusted. Monot reads it in a bare clone and never checks it out, and only a file that passes
+//! every check below reaches the disk, in `team/<code repo>/<folder id>/`.
+
+use crate::scan::Scanner;
+use crate::update::{self, RunError};
+use crate::{extract, git, index, record};
+use regex::Regex;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{Read, Seek};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::LazyLock;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+pub const HELP: &str = "\
+Usage: monot team <memory repo>
+       monot team
+       monot team off
+
+Run it in your copy of a code repo. The first form turns team memory on for that repo. The
+memory repo is a private Git repo that your team owns, such as acme/monot-memory or
+git@github.com:acme/monot-memory.git. Each person of the team runs the same command.
+The second form shows who is in the team and how many memories each person has there.
+The third form turns it off and deletes the team's memories from this machine.
+";
+
+/// The highest `format` of `monot.json` that this version reads and writes.
+const FORMAT: u64 = 1;
+const MAX_BYTES: u64 = 16 * 1024;
+/// The files of one folder, newest first.
+const MAX_FILES: usize = 1000;
+/// The files that one Git call reads into memory.
+const BATCH: usize = 500;
+const NAME_CHARS: usize = 60;
+const NETWORK: Duration = Duration::from_secs(60);
+const LOCAL: Duration = Duration::from_secs(20);
+const GH: Duration = Duration::from_secs(10);
+/// How long a command that a person types waits for a running job.
+const LOCK_WAIT: Duration = Duration::from_secs(20);
+const TRIES: u64 = 20;
+/// So many refused pushes on a tip that did not move are no race with another person.
+const REFUSALS: u32 = 4;
+const MAIN: &str = "refs/heads/main";
+
+/// Nothing of this machine's settings can start a hook, a signing program or a question.
+const GIT_SETTINGS: [&str; 7] = [
+    "core.hooksPath=/dev/null",
+    "core.fsmonitor=false",
+    "credential.interactive=false",
+    "push.gpgSign=false",
+    "push.recurseSubmodules=no",
+    "gc.autoDetach=false",
+    "maintenance.autoDetach=false",
+];
+/// The Git variables of a person that a call keeps. The others can point Git at another repo, name or program.
+const KEPT: [&str; 9] = [
+    "GIT_SSH", "GIT_SSH_COMMAND", "GIT_SSH_VARIANT", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM", "GIT_EXEC_PATH",
+    "GIT_PROXY_SSL_CAINFO", "GIT_SSL_CAINFO",
+];
+
+/// An https address holds no user, because a token can stand there.
+static ADDRESS: LazyLock<Regex> = LazyLock::new(|| {
+    let host = "[A-Za-z0-9][A-Za-z0-9.-]*";
+    let user = "(?:[A-Za-z0-9_][A-Za-z0-9_.-]*@)?";
+    let path = "[A-Za-z0-9_.~%+][A-Za-z0-9_.~%+-]*(?:/[A-Za-z0-9_.~%+-]+)*/?";
+    Regex::new(&format!("^(?:https://{host}(?::[0-9]+)?/{path}|ssh://{user}{host}(?::[0-9]+)?/{path}|{user}{host}:/?{path})$")).unwrap()
+});
+static SHORT: LazyLock<Regex> = LazyLock::new(|| Regex::new("^[A-Za-z0-9_][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_][A-Za-z0-9_.-]*)+$").unwrap());
+/// What an origin gives to a short address: all before its path, without the user of an https address.
+static ORIGIN: LazyLock<Regex> = LazyLock::new(|| Regex::new("^(?:(https://)(?:[^/]*@)?([^/@]+/)|(ssh://[^/]+/)|([^/:]+:))").unwrap());
+static CODE_REPO: LazyLock<Regex> = LazyLock::new(|| Regex::new("^[a-z0-9][a-z0-9.-]*(?:/[a-z0-9_.~+-]+)+$").unwrap());
+static GH_REPO: LazyLock<Regex> = LazyLock::new(|| Regex::new("^([a-z0-9.-]+)/([a-z0-9_.-]+/[a-z0-9_.-]+)$").unwrap());
+
+/// The address of a memory repo. It holds no password, no option of a program, and no path of this machine, so it can
+/// stand in `extract.toml`, in a message and in the arguments of Git.
+#[derive(Clone, Debug, PartialEq)]
+struct Address(String);
+
+impl Address {
+    fn parse(text: &str) -> Option<Address> {
+        let safe = ADDRESS.is_match(text) && !text.split(['/', ':']).any(|part| part == "." || part == "..");
+        safe.then(|| Address(text.to_string()))
+    }
+
+    /// What a person types: a full address, or `acme/monot-memory`, which takes the host and the protocol of the origin.
+    fn typed(text: &str, origin: &str) -> Option<Address> {
+        if !SHORT.is_match(text) {
+            return Address::parse(text);
+        }
+        let c = ORIGIN.captures(origin).filter(|c| c.get(4).is_none() || !origin.contains("://"))?;
+        let start: String = c.iter().skip(1).flatten().map(|m| m.as_str()).collect();
+        let host = git::normalize(origin).split('/').next().unwrap_or_default().to_string();
+        let path = text.strip_prefix(&format!("{host}/")).unwrap_or(text);
+        // `gitlab.com/acme/monot-memory` names a host other than the origin's, and no protocol.
+        if path.matches('/').count() > 1 && path.split('/').next().is_some_and(|first| first.contains('.')) {
+            return None;
+        }
+        Address::parse(&format!("{start}{}.git", path.trim_end_matches(".git")))
+    }
+
+    fn identity(&self) -> String {
+        git::normalize(&self.0)
+    }
+
+    fn host(&self) -> String {
+        self.identity().split('/').next().unwrap_or_default().to_string()
+    }
+
+    fn name(&self) -> String {
+        short(&self.identity()).to_string()
+    }
+
+    fn clone_dir(&self, home: &Path) -> PathBuf {
+        dir(home).join("git").join(format!("{}.git", crate::fnv(&self.0)))
+    }
+}
+
+/// `acme/web` for a repo on github.com, else the whole identity.
+fn short(identity: &str) -> &str {
+    identity.strip_prefix("github.com/").unwrap_or(identity)
+}
+
+fn dir(home: &Path) -> PathBuf {
+    home.join("team")
+}
+
+// The `team` line of extract.toml.
+
+/// The code repos of the line, each with its memory repo. An entry that does not fit counts as left out.
+fn entries(toml: &str) -> Vec<(String, Address)> {
+    let line = extract::setting(toml, "team").unwrap_or_default();
+    line.split(',')
+        .filter_map(|entry| match entry.split_whitespace().collect::<Vec<_>>()[..] {
+            [repo, address] if CODE_REPO.is_match(repo) => Some((repo.to_string(), Address::parse(address)?)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn memory_repo(home: &Path, repo: &str) -> Option<Address> {
+    entries(&extract::settings_text(home)).into_iter().find(|(r, _)| r == repo).map(|(_, address)| address)
+}
+
+/// The settings with another entry for a code repo, or without one. The other entries and each other line stay as they
+/// are, and a line with no entry goes.
+fn edited(toml: &str, repo: &str, address: Option<&Address>) -> String {
+    let old = extract::setting(toml, "team").unwrap_or_default();
+    let new = address.map(|a| format!("{repo} {}", a.0));
+    let mut all: Vec<String> = old.split(',').map(|e| e.trim().to_string()).filter(|e| !e.is_empty()).collect();
+    match all.iter().position(|e| e.split_whitespace().next() == Some(repo)) {
+        Some(at) => drop(all.splice(at..=at, new)),
+        None => all.extend(new),
+    }
+    let is_team = |line: &str| line.split_once('=').is_some_and(|(key, _)| key.trim() == "team");
+    let line = if all.is_empty() { String::new() } else { format!("team = \"{}\"", all.join(", ")) };
+    let (mut out, mut written) = (String::new(), false);
+    for each in toml.split_inclusive('\n') {
+        if written || !is_team(each) {
+            out += each;
+            continue;
+        }
+        written = true;
+        if !line.is_empty() {
+            out += &format!("{line}{}\n", comment_of(each));
+        }
+    }
+    if !written && !line.is_empty() {
+        let end = if out.is_empty() || out.ends_with('\n') { "" } else { "\n" };
+        out += &format!("{end}{line}\n");
+    }
+    out
+}
+
+/// The comment after the value of a line, with the space before it.
+fn comment_of(line: &str) -> String {
+    let value = line.split_once('=').map_or("", |(_, v)| v.trim());
+    let after = value.strip_prefix('"').and_then(|v| v.split_once('"')).map_or(value, |(_, rest)| rest);
+    after.find('#').map_or(String::new(), |at| format!(" {}", &after[at..]))
+}
+
+/// Writes the entry of a code repo into `extract.toml`, through a link when the file is one.
+fn set_entry(home: &Path, repo: &str, address: Option<&Address>) -> std::io::Result<()> {
+    let _lock = extract::settings_lock(home)?;
+    let path = fs::canonicalize(home.join("extract.toml"))?;
+    let (old, mode) = (fs::read_to_string(&path)?, fs::metadata(&path)?.permissions());
+    let new = edited(&old, repo, address);
+    if new != old {
+        crate::write_atomic(&path, &new)?;
+        fs::set_permissions(&path, mode)?;
+    }
+    Ok(())
+}
+
+// team/state.json and team/lock.
+
+fn load(home: &Path) -> Value {
+    let text = fs::read_to_string(dir(home).join("state.json")).unwrap_or_default();
+    serde_json::from_str(&text).ok().filter(Value::is_object).unwrap_or_else(|| json!({}))
+}
+
+/// Changes the state and keeps each key that Monot does not know. The caller holds the lock.
+fn save(home: &Path, change: impl FnOnce(&mut Value)) -> std::io::Result<()> {
+    let mut state = load(home);
+    change(&mut state);
+    crate::write_atomic(&dir(home).join("state.json"), &state.to_string())
+}
+
+/// Writes fields of the state of one code repo.
+fn note(home: &Path, repo: &str, fields: Value) -> std::io::Result<()> {
+    save(home, |state| {
+        if !state["repos"][repo].is_object() {
+            if !state["repos"].is_object() {
+                state["repos"] = json!({});
+            }
+            state["repos"][repo] = json!({});
+        }
+        for (key, value) in fields.as_object().into_iter().flatten() {
+            state["repos"][repo][key] = value.clone();
+        }
+    })
+}
+
+fn stored_folder(home: &Path) -> Option<String> {
+    load(home)["folder"].as_str().filter(|id| is_name(id)).map(String::from)
+}
+
+/// The own folder id, made once and kept: the username or the name, and 6 random hex digits.
+fn own_folder(home: &Path, author: &Author) -> std::io::Result<String> {
+    if let Some(id) = stored_folder(home) {
+        return Ok(id);
+    }
+    let base = if author.username.is_empty() { &author.name } else { &author.username };
+    let base: String = base.chars().take(57).collect();
+    let id = format!("{}-{:06x}", index::name_of(&base), random()? & 0xff_ffff);
+    save(home, |state| state["folder"] = json!(id))?;
+    Ok(id)
+}
+
+fn random() -> std::io::Result<u64> {
+    let mut bytes = [0; 8];
+    fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+    Ok(u64::from_ne_bytes(bytes))
+}
+
+/// The lock of everything that changes the state or a clone, or None when another process holds it after the wait.
+fn lock(home: &Path, wait: Duration) -> std::io::Result<Option<fs::File>> {
+    crate::create_private_dir(&dir(home))?;
+    let lock = fs::File::create(dir(home).join("lock"))?;
+    let started = Instant::now();
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(Some(lock)),
+            Err(fs::TryLockError::WouldBlock) if started.elapsed() < wait => std::thread::sleep(Duration::from_millis(50)),
+            Err(fs::TryLockError::WouldBlock) => return Ok(None),
+            Err(fs::TryLockError::Error(e)) => return Err(e),
+        }
+    }
+}
+
+/// Deletes each clone that no entry uses. The caller holds the lock.
+fn tidy(home: &Path) {
+    let used: Vec<PathBuf> = entries(&extract::settings_text(home)).iter().map(|(_, a)| a.clone_dir(home)).collect();
+    for clone in fs::read_dir(dir(home).join("git")).into_iter().flatten().flatten() {
+        if !used.contains(&clone.path()) {
+            let _ = fs::remove_dir_all(clone.path());
+        }
+    }
+}
+
+// The Git and gh calls.
+
+/// Why a Git step did not end well. The text of Git itself goes nowhere, because it can hold an address or a name.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Fail {
+    Offline,
+    Login,
+    Missing,
+    Refused,
+    Busy,
+    Newer,
+    Format,
+    Git,
+    Disk,
+}
+
+impl Fail {
+    /// The reason from what Git wrote to stderr in the C locale.
+    fn of(stderr: &str) -> Fail {
+        let text = stderr.to_lowercase();
+        let says = |words: &[&str]| words.iter().any(|w| text.contains(w));
+        if says(&["could not resolve", "couldn't resolve", "timed out", "connection refused", "connection reset", "unreachable", "no route to host", "failed to connect", "could not connect", "couldn't connect"]) {
+            Fail::Offline
+        } else if says(&["error: 403", "denied to", "read only", "read-only", "not allowed to push", "write access"]) {
+            Fail::Refused
+        } else if says(&["not found", "does not exist", "does not appear to be a git repository", "could not be found"]) {
+            Fail::Missing
+        } else if says(&["could not read username", "could not read password", "authentication failed", "permission denied", "host key verification failed"]) {
+            Fail::Login
+        } else {
+            Fail::Git
+        }
+    }
+
+    /// One clause that a time can follow, as in "Could not reach github.com 5 minutes ago".
+    fn why(self, address: &Address) -> String {
+        let (host, name) = (address.host(), address.name());
+        match self {
+            Fail::Offline => format!("Could not reach {host}"),
+            Fail::Login => format!("Git could not log in to {host}"),
+            Fail::Missing => format!("{name} did not exist, or you had no access to it"),
+            Fail::Refused => format!("{host} refused a push to {name}"),
+            Fail::Busy => format!("Other people wrote to {name} at the same time"),
+            Fail::Newer => format!("{name} needs a newer Monot"),
+            Fail::Format => format!("Monot could not read monot.json of {name}"),
+            Fail::Git => format!("Git could not read {name}"),
+            Fail::Disk => "Monot could not write to its folder".into(),
+        }
+    }
+
+    /// The stop of a turn on: what is wrong, and on the next line what to do.
+    fn stop(self, address: &Address) -> String {
+        let (host, name, again) = (address.host(), address.name(), "then run this command again.");
+        match self {
+            Fail::Offline => format!("Monot could not reach {host}.\nCheck your connection, {again}"),
+            Fail::Login | Fail::Git => format!("Git could not read {name} without a question.\nMake sure that this command works and asks nothing, {again}\n  git ls-remote {}", address.0),
+            Fail::Missing => format!("{name} does not exist, or you have no access to it.\nCheck the name, or ask its owner for write access, {again}"),
+            Fail::Refused => format!("you cannot push to {name}.\nAsk its owner for write access, {again}"),
+            Fail::Busy => format!("other people write to {name} at the same time.\nWait a minute, {again}"),
+            Fail::Newer => format!("{name} needs a newer Monot.\nUpdate Monot, {again}\n  {}", crate::INSTALL),
+            Fail::Format => format!("Monot cannot read monot.json of {name}.\nAsk your team who changed that file, {again}"),
+            Fail::Disk => format!("Monot cannot write to its folder.\nCheck the free space and the permissions of the disk, {again}"),
+        }
+    }
+}
+
+impl From<std::io::Error> for Fail {
+    fn from(_: std::io::Error) -> Fail {
+        Fail::Disk
+    }
+}
+
+/// A program in a folder that can ask nothing and that takes nothing from the session or the hook around it.
+fn quiet(program: &str, folder: &Path) -> Command {
+    let mut cmd = Command::new(program);
+    for (key, _) in std::env::vars_os() {
+        let name = key.to_string_lossy();
+        let other = ["GIT_", "CLAUDE", "CODEX", "MONOT"].iter().any(|p| name.starts_with(p)) && !KEPT.contains(&&*name);
+        if other || ["SSH_ASKPASS", "GH_FORCE_TTY", "CLICOLOR_FORCE", "LANGUAGE"].contains(&&*name) {
+            cmd.env_remove(&key);
+        }
+    }
+    cmd.current_dir(folder)
+        .envs([("LC_ALL", "C"), ("GIT_TERMINAL_PROMPT", "0"), ("GIT_ASKPASS", ""), ("SSH_ASKPASS_REQUIRE", "never"), ("GCM_INTERACTIVE", "never")])
+        .envs([("GH_PROMPT_DISABLED", "1"), ("GH_NO_UPDATE_NOTIFIER", "1")])
+        .env("GIT_ALLOW_PROTOCOL", protocols());
+    cmd
+}
+
+/// Only a test of a debug build lets Git read a folder of this disk, and only its own environment can say so.
+fn protocols() -> &'static str {
+    if cfg!(debug_assertions) && std::env::var_os("MONOT_TEAM_FILE").is_some() { "https:ssh:file" } else { "https:ssh" }
+}
+
+fn git_command(folder: &Path) -> Command {
+    let mut cmd = quiet("git", folder);
+    cmd.args(GIT_SETTINGS.iter().flat_map(|s| ["-c", s]));
+    cmd
+}
+
+/// The ssh command of a Git call: the person's own one, or `ssh`, and ssh itself never asks.
+fn ssh_command(own: Option<String>) -> String {
+    let own = own.map(|c| c.trim().to_string()).filter(|c| !c.is_empty()).unwrap_or_else(|| "ssh".into());
+    let program = own.split_whitespace().next().unwrap_or_default();
+    if program.rsplit('/').next() == Some("ssh") { format!("{own} -o BatchMode=yes") } else { own }
+}
+
+/// What a setting of Git is in a code repo, which can have its own name, email or key.
+fn git_setting(folder: &Path, key: &str) -> Option<String> {
+    let (status, out) = update::run_for(git_command(folder).args(["config", "--get", key]), None, LOCAL).ok()?;
+    status.success().then(|| out.trim().to_string()).filter(|v| !v.is_empty())
+}
+
+/// The name and the email that a commit in a code repo gets.
+struct Signer {
+    name: String,
+    email: String,
+}
+
+impl Signer {
+    fn of(folder: &Path) -> Option<Signer> {
+        git_setting(folder, "user.name")?;
+        git_setting(folder, "user.email")?;
+        let (status, out) = update::run_for(git_command(folder).args(["var", "GIT_AUTHOR_IDENT"]), None, LOCAL).ok()?;
+        let (name, rest) = out.split_once(" <").filter(|_| status.success())?;
+        Some(Signer { name: name.into(), email: rest.split_once('>')?.0.into() })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Seen {
+    Public,
+    Private,
+    Unknown,
+}
+
+fn seen(reply: &Value) -> Seen {
+    match (reply["visibility"].as_str(), reply["private"].as_bool()) {
+        (Some("public"), _) | (_, Some(false)) => Seen::Public,
+        (_, Some(true)) => Seen::Private,
+        _ => Seen::Unknown,
+    }
+}
+
+/// Who can see the memory repo, and the username of the person, as their own `gh` says. Without an answer both are unknown.
+fn ask_gh(folder: &Path, address: &Address) -> (Seen, String) {
+    let identity = address.identity();
+    let Some(c) = GH_REPO.captures(&identity) else {
+        return (Seen::Unknown, String::new());
+    };
+    let get = |path: &str| -> Value {
+        let run = update::run_for(quiet("gh", folder).args(["api", "--hostname", &c[1], path]), None, GH);
+        run.ok().filter(|(status, _)| status.success()).and_then(|(_, out)| serde_json::from_str(&out).ok()).unwrap_or_default()
+    };
+    (seen(&get(&format!("repos/{}", &c[2]))), clean_username(get("user")["login"].as_str().unwrap_or("")))
+}
+
+/// One file of the memory repo, as `git ls-tree` names it. A path that is not UTF-8 holds a character that no check lets pass.
+#[derive(Debug, PartialEq)]
+struct Item {
+    mode: String,
+    oid: String,
+    size: Option<u64>,
+    path: String,
+}
+
+fn items(listing: &[u8]) -> Vec<Item> {
+    listing
+        .split(|b| *b == 0)
+        .filter_map(|line| {
+            let line = String::from_utf8_lossy(line).into_owned();
+            let (about, path) = line.split_once('\t')?;
+            let [mode, _, oid, size] = about.split_whitespace().collect::<Vec<_>>()[..] else {
+                return None;
+            };
+            Some(Item { mode: mode.into(), oid: oid.into(), size: size.parse().ok(), path: path.into() })
+        })
+        .collect()
+}
+
+/// The contents in the answer of `git cat-file --batch`, in the order of the question.
+fn contents(mut out: &[u8]) -> Vec<&[u8]> {
+    let mut all = vec![];
+    while let Some(end) = out.iter().position(|b| *b == b'\n') {
+        let size = std::str::from_utf8(&out[..end]).ok().and_then(|head| head.rsplit(' ').next()?.parse::<usize>().ok());
+        let Some(text) = size.and_then(|size| out.get(end + 1..end + 1 + size)) else {
+            break;
+        };
+        all.push(text);
+        out = out.get(end + 2 + text.len()..).unwrap_or_default();
+    }
+    all
+}
+
+/// The bare clone of a memory repo in `team/git/`. The caller holds the lock, so one process works in it.
+struct Bare {
+    dir: PathBuf,
+    address: Address,
+    ssh: String,
+}
+
+impl Bare {
+    fn new(home: &Path, address: &Address, code_repo: &Path) -> Bare {
+        let own = std::env::var("GIT_SSH_COMMAND").ok().or_else(|| git_setting(code_repo, "core.sshCommand"));
+        Bare { dir: address.clone_dir(home), address: address.clone(), ssh: ssh_command(own) }
+    }
+
+    /// Runs Git in the clone with an index of its own, and gives the exit, stdout and stderr.
+    fn run(&self, args: &[&str], stdin: &[u8], signer: Option<&Signer>, limit: Duration) -> Result<(bool, Vec<u8>, String), Fail> {
+        let mut cmd = git_command(&self.dir);
+        if std::env::var_os("GIT_SSH").is_none() {
+            cmd.env("GIT_SSH_COMMAND", &self.ssh);
+        }
+        if let Some(s) = signer {
+            cmd.envs([("GIT_AUTHOR_NAME", &s.name), ("GIT_COMMITTER_NAME", &s.name), ("GIT_AUTHOR_EMAIL", &s.email), ("GIT_COMMITTER_EMAIL", &s.email)]);
+        }
+        // A file and no pipe: an ssh that stays for the next call keeps stderr open.
+        let errors = self.dir.join("stderr");
+        let mut file = fs::File::options().create(true).truncate(true).read(true).write(true).open(&errors)?;
+        fs::remove_file(&errors)?;
+        cmd.arg("--git-dir").arg(&self.dir).args(args).env("GIT_INDEX_FILE", self.dir.join("own.index")).stderr(Stdio::from(file.try_clone()?));
+        let (status, out) = update::run_bytes(&mut cmd, Some(stdin), limit).map_err(|e| match e {
+            RunError::Late(..) => Fail::Offline,
+            RunError::Start(..) => Fail::Git,
+        })?;
+        let mut said = vec![];
+        file.rewind()?;
+        file.read_to_end(&mut said)?;
+        Ok((status.success(), out, String::from_utf8_lossy(&said).into_owned()))
+    }
+
+    /// A step on the clone alone that has to work.
+    fn step(&self, args: &[&str], stdin: &[u8]) -> Result<Vec<u8>, Fail> {
+        self.signed(args, stdin, None)
+    }
+
+    fn signed(&self, args: &[&str], stdin: &[u8], signer: Option<&Signer>) -> Result<Vec<u8>, Fail> {
+        match self.run(args, stdin, signer, LOCAL)? {
+            (true, out, _) => Ok(out),
+            _ => Err(Fail::Git),
+        }
+    }
+
+    fn line(&self, args: &[&str], stdin: &[u8]) -> Result<String, Fail> {
+        Ok(String::from_utf8_lossy(&self.step(args, stdin)?).trim().to_string())
+    }
+
+    /// The commit of the server's `main`, or None for an empty memory repo. A clone that a killed run broke is made again.
+    fn fetch(&self) -> Result<Option<String>, Fail> {
+        match self.fetch_once() {
+            Err(Fail::Git) => {
+                fs::remove_dir_all(&self.dir)?;
+                self.fetch_once()
+            }
+            done => done,
+        }
+    }
+
+    fn fetch_once(&self) -> Result<Option<String>, Fail> {
+        crate::create_private_dir(&self.dir)?;
+        self.step(&["init", "-q", "--bare", "--template="], b"")?;
+        let main = format!("+{MAIN}:{MAIN}");
+        let (done, _, said) = self.run(&["fetch", "-q", "--no-tags", "--no-recurse-submodules", "--", &self.address.0, &main], b"", None, NETWORK)?;
+        match done {
+            true => self.line(&["rev-parse", "--verify", "-q", &format!("{MAIN}^{{commit}}")], b"").map(Some),
+            false if said.to_lowercase().contains("couldn't find remote ref") => Ok(None),
+            false => Err(Fail::of(&said)),
+        }
+    }
+
+    fn list(&self, tip: &str, path: &str) -> Result<Vec<Item>, Fail> {
+        Ok(items(&self.step(&["ls-tree", "-r", "-z", "-l", "--full-tree", tip, "--", path], b"")?))
+    }
+
+    fn read(&self, items: &[&Item]) -> Result<Vec<Vec<u8>>, Fail> {
+        let oids: String = items.iter().map(|i| format!("{}\n", i.oid)).collect();
+        let out = self.step(&["cat-file", "--batch"], oids.as_bytes())?;
+        let all: Vec<Vec<u8>> = contents(&out).into_iter().map(<[u8]>::to_vec).collect();
+        if all.len() == items.len() { Ok(all) } else { Err(Fail::Git) }
+    }
+
+    /// Whether the memory repo has its `monot.json`. A format that this version does not know is an error.
+    fn has_format(&self, tip: &str) -> Result<bool, Fail> {
+        let all = self.list(tip, "monot.json")?;
+        let Some(item) = all.first() else {
+            return Ok(false);
+        };
+        if item.path != "monot.json" || !small_file(item) {
+            return Err(Fail::Format);
+        }
+        let bytes = self.read(&[item])?.concat();
+        match serde_json::from_slice::<Value>(&bytes).ok().and_then(|v| v["format"].as_u64()) {
+            Some(1..=FORMAT) => Ok(true),
+            Some(newer) if newer > FORMAT => Err(Fail::Newer),
+            _ => Err(Fail::Format),
+        }
+    }
+
+    /// The oldest commit first: who changed each `author.json` last, by folder id.
+    fn emails(&self, tip: &str, repo: &str) -> Result<Vec<(String, String)>, Fail> {
+        let paths = format!(":(glob){repo}/*/author.json");
+        let log = self.step(&["log", "--no-show-signature", "--format=%x00%ae", "--name-only", tip, "--", &paths], b"")?;
+        Ok(last_emails(&String::from_utf8_lossy(&log)))
+    }
+
+    /// Puts the files of the own folder on the server and leaves each other file there as it is, also in the own folder.
+    /// A push that another person beat starts again from their commit. Gives false when the server had it all.
+    fn send(&self, mut tip: Option<String>, own: &str, files: &BTreeMap<String, String>, signer: &Signer) -> Result<bool, Fail> {
+        let mut refused = 0;
+        for tried in 1..=TRIES {
+            let Some(commit) = self.commit(tip.as_deref(), own, files, signer)? else {
+                return Ok(false);
+            };
+            let to = format!("{commit}:{MAIN}");
+            let (done, out, said) = self.run(&["push", "--porcelain", "--no-verify", "--", &self.address.0, &to], b"", None, NETWORK)?;
+            if done {
+                return Ok(true);
+            }
+            if !out.split(|b| *b == b'\n').any(|line| line.starts_with(b"!")) {
+                return Err(Fail::of(&said));
+            }
+            std::thread::sleep(Duration::from_millis(50 + random()? % (100 * tried)));
+            let now = self.fetch()?;
+            refused = if now == tip { refused + 1 } else { 0 };
+            if refused == REFUSALS {
+                return Err(Fail::Refused);
+            }
+            tip = now;
+        }
+        Err(Fail::Busy)
+    }
+
+    /// A commit with the files over the tip, or None when the tip holds them.
+    fn commit(&self, tip: Option<&str>, own: &str, files: &BTreeMap<String, String>, signer: &Signer) -> Result<Option<String>, Fail> {
+        for left in ["own.index", "own.index.lock"] {
+            let _ = fs::remove_file(self.dir.join(left));
+        }
+        let mut lines = String::new();
+        let mut add = |path: &str, text: &str| -> Result<(), Fail> {
+            lines += &format!("100644 {} 0\t{path}\0", self.line(&["hash-object", "-w", "--stdin"], text.as_bytes())?);
+            Ok(())
+        };
+        if !tip.map_or(Ok(false), |tip| self.has_format(tip))? {
+            add("monot.json", &format!("{{\"format\": {FORMAT}}}\n"))?;
+        }
+        for (name, text) in files {
+            add(&format!("{own}/{name}"), text)?;
+        }
+        if let Some(tip) = tip {
+            self.step(&["read-tree", tip], b"")?;
+        }
+        self.step(&["update-index", "-z", "--index-info"], lines.as_bytes())?;
+        let tree = self.line(&["write-tree"], b"")?;
+        let mut args = vec!["commit-tree", &tree, "-m", "Update a folder of Monot"];
+        if let Some(tip) = tip {
+            if self.line(&["rev-parse", &format!("{tip}^{{tree}}")], b"")? == tree {
+                return Ok(None);
+            }
+            args.extend(["-p", tip]);
+        }
+        let commit = self.signed(&args, b"", Some(signer))?;
+        Ok(Some(String::from_utf8_lossy(&commit).trim().to_string()))
+    }
+}
+
+/// The folder ids in a log of newest commits first, turned round, each with the email of its newest commit.
+fn last_emails(log: &str) -> Vec<(String, String)> {
+    let mut all: Vec<(String, String)> = vec![];
+    for commit in log.split('\0') {
+        let mut lines = commit.lines();
+        let email = lines.next().unwrap_or_default();
+        for id in lines.filter_map(|path| path.strip_suffix("/author.json")?.rsplit('/').next()) {
+            let last = match all.iter().position(|(known, _)| known == id) {
+                Some(at) => all.remove(at).1,
+                None => email.to_string(),
+            };
+            all.push((id.to_string(), last));
+        }
+    }
+    all.reverse();
+    all
+}
+
+// The checks of a file that another install wrote.
+
+/// Where a path of the memory repo points, for the code repo that it is read for.
+#[derive(Debug, PartialEq)]
+enum Place<'a> {
+    Author(&'a str),
+    Memory(&'a str, &'a str),
+    Removal(&'a str, &'a str),
+}
+
+fn place<'a>(repo: &str, path: &'a str) -> Option<Place<'a>> {
+    let parts: Vec<&str> = path.strip_prefix(repo)?.strip_prefix('/')?.split('/').collect();
+    let stem = |file: &'a str| file.strip_suffix(".md").filter(|stem| is_name(stem));
+    match parts[..] {
+        [id, "author.json"] if is_name(id) => Some(Place::Author(id)),
+        [id, file] if is_name(id) => Some(Place::Memory(id, stem(file)?)),
+        [id, "removed", file] if is_name(id) => Some(Place::Removal(id, stem(file)?)),
+        _ => None,
+    }
+}
+
+/// A folder id or the stem of a memory: equal to its own `name_of` form, so it holds no dot, slash or control character.
+/// The bytes leave room for an ending in the 255 that a disk takes.
+fn is_name(text: &str) -> bool {
+    text.len() <= 240 && index::name_of(text) == text
+}
+
+fn small_file(item: &Item) -> bool {
+    item.mode == "100644" && item.size.is_some_and(|size| size <= MAX_BYTES)
+}
+
+/// The time in milliseconds of `team 2026-12-30T09:12:44Z`, also with milliseconds.
+fn source_time(source: &str) -> Option<u64> {
+    let stamp = source.strip_prefix("team ")?;
+    let secs = record::parse_iso(stamp)?;
+    let ms = match stamp.get(19..)? {
+        "Z" => 0,
+        rest => rest.strip_prefix('.')?.strip_suffix('Z').filter(|ms| ms.len() == 3)?.parse().ok()?,
+    };
+    // A day such as 2026-02-31 reads as another one.
+    (record::iso(secs)[..19] == stamp[..19]).then_some(secs * 1000 + ms)
+}
+
+/// The time of a memory that may come in: a decision, gotcha or pointer of this code repo.
+fn memory_time(repo: &str, text: &str) -> Option<u64> {
+    let m = index::parse(text);
+    let sent = ["decision", "gotcha", "pointer"].contains(&m.kind.as_str()) && m.scope == repo;
+    source_time(&m.source).filter(|_| sent)
+}
+
+/// The time of a removal file: it names a memory of a folder of this code repo, and has no body.
+fn removal_time(repo: &str, text: &str) -> Option<u64> {
+    let m = index::parse(text);
+    let removes = text.lines().find_map(|l| l.strip_prefix("removes:"))?.trim();
+    let named = matches!(place(repo, &format!("{}.md", removes.strip_prefix("team/")?)), Some(Place::Memory(..)));
+    source_time(&m.source).filter(|_| named && m.body.is_empty())
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Author {
+    name: String,
+    username: String,
+}
+
+impl Author {
+    fn parse(text: &str) -> Option<Author> {
+        let v: Value = serde_json::from_str(text).ok()?;
+        Some(Author { name: clean_name(v["name"].as_str()?), username: clean_username(v["username"].as_str().unwrap_or("")) })
+    }
+
+    fn json(&self) -> String {
+        format!("{}\n", json!({"name": self.name, "username": self.username}))
+    }
+
+    fn shown(&self) -> String {
+        if self.username.is_empty() { self.name.clone() } else { format!("{} ({})", self.name, self.username) }
+    }
+}
+
+/// A name goes into the context of an assistant, so only letters, digits, spaces and `.-'` stay.
+fn clean_name(name: &str) -> String {
+    let kept: String = name.chars().filter(|c| c.is_alphanumeric() || " .-'".contains(*c)).collect();
+    let kept = kept.split_whitespace().collect::<Vec<_>>().join(" ");
+    kept.chars().take(NAME_CHARS).collect::<String>().trim_end().to_string()
+}
+
+fn clean_username(name: &str) -> String {
+    name.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').take(NAME_CHARS).collect()
+}
+
+/// The own author: `team_name` of the settings or else the name of Git, which can be an email.
+fn own_author(toml: &str, signer: &Signer, username: String) -> Author {
+    let set = extract::setting(toml, "team_name").map(|n| clean_name(&n)).filter(|n| !n.is_empty());
+    let name = set.unwrap_or_else(|| clean_name(signer.name.split('@').next().unwrap_or_default()));
+    let name = if name.is_empty() { if username.is_empty() { "Teammate".into() } else { username.clone() } } else { name };
+    Author { name, username }
+}
+
+/// What one folder of the memory repo gives to this machine.
+#[derive(Default)]
+struct Folder {
+    author: Option<Author>,
+    you: bool,
+    /// The path in the folder, the time in milliseconds and the text, newest first.
+    files: Vec<(String, u64, String)>,
+}
+
+impl Folder {
+    fn memories(&self) -> usize {
+        self.files.iter().filter(|(path, ..)| !path.contains('/')).count()
+    }
+}
+
+/// The accepted files of a code repo by folder id, without the memories of the own folder.
+#[derive(Default)]
+struct Received {
+    folders: BTreeMap<String, Folder>,
+    /// The memories of the own folder on the server.
+    sent: usize,
+    left_out: usize,
+}
+
+impl Received {
+    /// Takes one file that is small enough, or counts it as left out.
+    fn take(&mut self, repo: &str, path: &str, bytes: &[u8], scanner: &Scanner) {
+        if self.accept(repo, path, bytes, scanner).is_none() {
+            self.left_out += 1;
+        }
+    }
+
+    fn accept(&mut self, repo: &str, path: &str, bytes: &[u8], scanner: &Scanner) -> Option<()> {
+        let text = std::str::from_utf8(bytes).ok().filter(|text| scanner.redact(text).1.is_empty())?;
+        let (id, file) = match place(repo, path)? {
+            Place::Author(id) => {
+                let author = Author::parse(text)?;
+                self.folders.entry(id.into()).or_default().author = Some(author);
+                return Some(());
+            }
+            Place::Memory(id, stem) => (id, (format!("{stem}.md"), memory_time(repo, text)?, text.to_string())),
+            Place::Removal(id, stem) => (id, (format!("removed/{stem}.md"), removal_time(repo, text)?, text.to_string())),
+        };
+        self.folders.entry(id.into()).or_default().files.push(file);
+        Some(())
+    }
+
+    /// Keeps the newest files of each folder.
+    fn trim(&mut self) {
+        for folder in self.folders.values_mut() {
+            folder.files.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            self.left_out += folder.files.len().saturating_sub(MAX_FILES);
+            folder.files.truncate(MAX_FILES);
+        }
+    }
+
+    /// Gives each folder the name to show. `emails` has the folder ids in the order in which people came. Of two people with
+    /// one name, no username and different emails, the second one gets a number.
+    fn name(&mut self, own: &str, emails: &[(String, String)]) {
+        let email = |id: &str| emails.iter().find(|(known, _)| known == id).map_or("", |(_, email)| email.as_str());
+        let me = self.folders.get(own).and_then(|f| f.author.clone()).unwrap_or_default();
+        let mut names: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+        let rank = |id: &str| emails.iter().position(|(known, _)| known == id).unwrap_or(emails.len());
+        let mut order: Vec<(&String, &mut Folder)> = self.folders.iter_mut().collect();
+        order.sort_by_key(|(id, _)| rank(id));
+        for (id, folder) in order {
+            let mut author = folder.author.take().unwrap_or_default();
+            if author.name.is_empty() {
+                author.name = if author.username.is_empty() { id.clone() } else { author.username.clone() };
+            }
+            let mail = email(id);
+            folder.you = author.username == me.username && (!me.username.is_empty() || !mail.is_empty() && mail == email(own));
+            if author.username.is_empty() {
+                let same = names.entry(author.name.to_lowercase()).or_default();
+                let at = same.iter().position(|known| *known == mail).unwrap_or(same.len());
+                if at == same.len() {
+                    same.push(mail);
+                }
+                if at > 0 {
+                    author.name += &format!(" {}", at + 1);
+                }
+            }
+            folder.author = Some(author);
+        }
+    }
+
+    /// The memories of other folders, and the folders that have one.
+    fn memories(&self, own: &str) -> (usize, usize) {
+        let counts = self.folders.iter().filter(|(id, _)| *id != own).map(|(_, f)| f.memories()).filter(|n| *n > 0);
+        counts.fold((0, 0), |(all, people), n| (all + n, people + 1))
+    }
+}
+
+/// Reads and checks the files of a code repo at a commit. It writes nothing outside the clone.
+// ken: reads and scans every file each time; compare with the files on the disk first when a team has thousands.
+fn receive(clone: &Bare, tip: Option<&str>, repo: &str, own: &str) -> Result<Received, Fail> {
+    let mut got = Received::default();
+    let Some(tip) = tip else {
+        return Ok(got);
+    };
+    clone.has_format(tip)?;
+    let (mut wanted, all) = (vec![], clone.list(tip, &format!("{repo}/"))?);
+    for item in &all {
+        match place(repo, &item.path).filter(|_| small_file(item)) {
+            Some(Place::Memory(id, _)) if id == own => got.sent += 1,
+            Some(_) => wanted.push(item),
+            None => got.left_out += 1,
+        }
+    }
+    let scanner = Scanner::new();
+    for batch in wanted.chunks(BATCH) {
+        for (item, bytes) in batch.iter().zip(clone.read(batch)?) {
+            got.take(repo, &item.path, &bytes, &scanner);
+        }
+        got.trim();
+    }
+    got.name(own, &clone.emails(tip, repo)?);
+    Ok(got)
+}
+
+fn files_below(dir: &Path) -> Vec<PathBuf> {
+    let entries = fs::read_dir(dir).into_iter().flatten().flatten();
+    entries
+        .flat_map(|e| if e.file_type().is_ok_and(|t| t.is_dir()) { files_below(&e.path()) } else { vec![e.path()] })
+        .collect()
+}
+
+/// Deletes the empty folders below and including `dir`.
+fn prune(dir: &Path) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())) {
+        prune(&entry.path());
+    }
+    let _ = fs::remove_dir(dir);
+}
+
+/// Makes `team/<code repo>/` hold the received files and nothing else, and gives how many it wrote and deleted. The caller
+/// holds `memory_lock`. A file that has its text and its time stays untouched, so a run after a kill ends in the same state.
+fn store(base: &Path, own: &str, got: &Received) -> std::io::Result<(usize, usize)> {
+    let mut wanted: BTreeMap<PathBuf, (String, Option<SystemTime>)> = BTreeMap::new();
+    for (id, folder) in &got.folders {
+        if let Some(author) = folder.author.as_ref().filter(|_| id != own) {
+            let text = json!({"name": author.name, "username": author.username, "you": folder.you}).to_string();
+            wanted.insert(base.join(id).join("author.json"), (text, None));
+        }
+        for (path, ms, text) in &folder.files {
+            wanted.insert(base.join(id).join(path), (text.clone(), Some(UNIX_EPOCH + Duration::from_millis(*ms))));
+        }
+    }
+    let (mut new, mut gone) = (0, 0);
+    for path in files_below(base).iter().filter(|p| !wanted.contains_key(*p)) {
+        fs::remove_file(path)?;
+        gone += 1;
+    }
+    for (path, (text, time)) in &wanted {
+        let timed = || time.is_none() || fs::metadata(path).and_then(|m| m.modified()).ok() == *time;
+        if fs::read(path).is_ok_and(|old| old == text.as_bytes()) && timed() {
+            continue;
+        }
+        crate::write_atomic(path, text)?;
+        if let Some(time) = time {
+            fs::File::options().write(true).open(path)?.set_modified(*time)?;
+        }
+        new += 1;
+    }
+    prune(base);
+    Ok((new, gone))
+}
+
+// The job.
+
+/// Starts the job for a session in a code repo that is on. It gets the folder only, never the hook's whole input.
+pub fn start(input: &Value) -> crate::Result<()> {
+    let on = entries(&extract::settings_text(&crate::home()));
+    let here = |cwd: &str| git::Repo::find(cwd).is_some_and(|repo| on.iter().any(|(r, _)| *r == repo.identity));
+    if on.is_empty() || !here(input["cwd"].as_str().unwrap_or("")) {
+        return Ok(());
+    }
+    crate::detach(&["team", "--job"], Some(&json!({"cwd": input["cwd"], "coding_agent": input["coding_agent"]})))
+}
+
+/// `monot team --job`, one at a time: gets the files of the others for the session's code repo.
+pub fn job() -> crate::Result<()> {
+    let home = crate::home();
+    let input = crate::read_input()?;
+    let Some(repo) = git::Repo::find(input["cwd"].as_str().unwrap_or("")) else {
+        return Ok(());
+    };
+    let Some(address) = memory_repo(&home, &repo.identity) else {
+        return Ok(());
+    };
+    let Some(_lock) = lock(&home, Duration::ZERO)? else {
+        return Ok(());
+    };
+    tidy(&home);
+    let now = crate::now_ms() as u64;
+    match get(&home, &repo, &address) {
+        Ok(Some((got, own, new, gone))) => {
+            let (memories, people) = got.memories(&own);
+            note(&home, &repo.identity, json!({"received_at": now, "sent": got.sent, "error": ""}))?;
+            crate::log(json!({"event": "team", "people": people, "memories": memories, "new": new, "gone": gone, "left_out": got.left_out, "failed": 0}));
+        }
+        Ok(None) => {}
+        Err(fail) => {
+            note(&home, &repo.identity, json!({"error": fail.why(&address), "error_at": now, "update": fail == Fail::Newer}))?;
+            crate::log(json!({"event": "team", "failed": 1}));
+        }
+    }
+    Ok(())
+}
+
+/// Fetches, checks and stores. None when the person turned the code repo off since the job started.
+fn get(home: &Path, repo: &git::Repo, address: &Address) -> Result<Option<(Received, String, usize, usize)>, Fail> {
+    let own = stored_folder(home).unwrap_or_default();
+    let clone = Bare::new(home, address, &repo.folder);
+    let tip = clone.fetch()?;
+    let got = receive(&clone, tip.as_deref(), &repo.identity, &own)?;
+    let _lock = extract::memory_lock(home).map_err(|_| Fail::Disk)?;
+    if memory_repo(home, &repo.identity).as_ref() != Some(address) {
+        return Ok(None);
+    }
+    let (new, gone) = store(&dir(home).join(&repo.identity), &own, &got)?;
+    Ok(Some((got, own, new, gone)))
+}
+
+// The commands that a person types.
+
+/// The code repo of a folder and the address of its origin, or what to do first.
+fn code_repo(cwd: &Path) -> Result<(git::Repo, String), String> {
+    let repo = git::Repo::find(&cwd.to_string_lossy())
+        .ok_or("this folder is not in a Git repo.\nGo to your copy of the code repo, then run this command again.")?;
+    let origin = repo.origin().ok_or(
+        "this repo has no remote named origin, so its name is different on each machine.\nAdd one with this command, then run this command again:\n  git remote add origin <address>",
+    )?;
+    if !CODE_REPO.is_match(&repo.identity) {
+        return Err("Monot cannot use the address of this repo's origin.\nGive origin an https or ssh address, then run this command again.".into());
+    }
+    Ok((repo, origin))
+}
+
+/// `monot team <memory repo>`. Each stop comes before the first change of the settings.
+pub fn turn_on(home: &Path, cwd: &Path, typed: &str) -> Result<String, String> {
+    prepare(home, cwd, typed).map_err(|why| format!("Not turned on, and nothing was sent: {why}")).and_then(|on| {
+        let save = || -> crate::Result<()> {
+            crate::create_private_dir(home)?;
+            extract::default_settings(home)?;
+            Ok(set_entry(home, &on.repo.identity, Some(&on.address))?)
+        };
+        save().map_err(|e| format!("Not turned on: Monot cannot write extract.toml: {e}\n{} has only your name.", on.address.name()))?;
+        crate::detach(&["team", "--job"], Some(&json!({"cwd": on.repo.folder}))).map_err(|e| format!("Team memory is on, but its job did not start: {e}"))?;
+        Ok(on.screen())
+    })
+}
+
+/// A turn on whose name is on the server.
+struct On {
+    repo: git::Repo,
+    address: Address,
+    private: bool,
+    author: Author,
+    /// The memories of the others, and the people who sent them.
+    team: (usize, usize),
+}
+
+fn prepare(home: &Path, cwd: &Path, typed: &str) -> Result<On, String> {
+    let (repo, origin) = code_repo(cwd)?;
+    let address = Address::typed(typed, &origin).ok_or(
+        "Monot cannot use that address.\nGive a short name such as acme/monot-memory, or an https or ssh address without a password, then run this command again.",
+    )?;
+    let (here, name) = (short(&repo.identity), address.name());
+    if address.identity() == repo.identity {
+        return Err(format!("{name} is the code repo itself.\nMake a private repo for the memories of your team, then run this command with its name."));
+    }
+    let toml = extract::settings_text(home);
+    if let Some(other) = memory_repo(home, &repo.identity).filter(|a| a.identity() != address.identity()) {
+        return Err(format!("{here} already uses the memory repo {}.\nTo change it, run monot team off, then run this command again.", other.name()));
+    }
+    let signer = Signer::of(&repo.folder).ok_or(
+        "Git has no name or email for you.\nRun these two lines with your own name and email, then run this command again:\n  git config --global user.name 'Your Name'\n  git config --global user.email 'you@example.com'",
+    )?;
+    let (seen, username) = ask_gh(&repo.folder, &address);
+    if seen == Seen::Public {
+        return Err(format!("{name} is public, so anyone could read your memories.\nMake it private on GitHub, then run this command again."));
+    }
+    let author = own_author(&toml, &signer, username);
+    let before = dir(home).exists();
+    let (author, team) = register(home, &repo, &address, &signer, author).inspect_err(|_| {
+        if !before {
+            let _ = fs::remove_dir_all(dir(home));
+        }
+    })?;
+    Ok(On { repo, address, private: seen == Seen::Private, author, team })
+}
+
+/// Puts the own name on the server, which is also the test of the write access, and counts what the team has there.
+fn register(home: &Path, repo: &git::Repo, address: &Address, signer: &Signer, mut author: Author) -> Result<(Author, (usize, usize)), String> {
+    let stop = |fail: Fail| fail.stop(address);
+    let disk = |_| stop(Fail::Disk);
+    let _lock = lock(home, LOCK_WAIT).map_err(disk)?.ok_or("another job of Monot is running.\nWait a minute, then run this command again.")?;
+    let sent = || -> Result<(Author, (usize, usize)), Fail> {
+        let own = own_folder(home, &author)?;
+        let clone = Bare::new(home, address, &repo.folder);
+        let tip = clone.fetch()?;
+        let got = receive(&clone, tip.as_deref(), &repo.identity, &own)?;
+        // gh can be away or logged out today.
+        if let Some(known) = got.folders.get(&own).and_then(|f| f.author.as_ref()).filter(|_| author.username.is_empty()) {
+            author.username = known.username.clone();
+        }
+        clone.send(tip, &format!("{}/{own}", repo.identity), &BTreeMap::from([("author.json".into(), author.json())]), signer)?;
+        note(home, &repo.identity, json!({"name": author.name, "username": author.username, "error": ""}))?;
+        Ok((author, got.memories(&own)))
+    };
+    let done = sent();
+    if done.is_err() {
+        tidy(home);
+    }
+    done.map_err(stop)
+}
+
+/// `1 memory`, `2 memories`.
+fn counted(n: usize, one: &str, more: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { more })
+}
+
+impl On {
+    fn screen(&self) -> String {
+        let (web, name) = (short(&self.repo.identity), self.address.name());
+        let mut text = format!("Team memory is on for {web}.\nMemory repo:  {name}{}\nYour name:    {}\n", if self.private { " (private)" } else { "" }, self.author.shown());
+        let (memories, people) = self.team;
+        if memories > 0 {
+            text += &format!("The team has {} from {}. Your next session can use them.\n", counted(memories, "memory", "memories"), counted(people, "person", "people"));
+        }
+        if !self.private {
+            text += &format!("\nMonot could not check that {name} is private. Make sure that only your team can read it.\n");
+        }
+        let goes = ["Your habits, rules and global memories stay on this machine."];
+        text += &format!("\n{}\n\nSee what the team has:  monot team\nTurn it off:            monot team off\n", goes.join("\n"));
+        if memories == 0 {
+            text += &format!("Teammates run the same command in their copy of {web}.\n");
+        }
+        text
+    }
+}
+
+/// `5 minutes ago`, from two times in milliseconds.
+fn ago(now: u64, at: u64) -> String {
+    let minutes = now.saturating_sub(at) / 60_000;
+    match (minutes, minutes / 60, minutes / 1440) {
+        (0, ..) => "just now".into(),
+        (n, 0, _) => format!("{} ago", counted(n as usize, "minute", "minutes")),
+        (_, n, 0) => format!("{} ago", counted(n as usize, "hour", "hours")),
+        (_, _, 1) => "yesterday".into(),
+        (_, _, n) => format!("{n} days ago"),
+    }
+}
+
+/// `monot team`: what this machine knows, without a network call.
+pub fn status(home: &Path, cwd: &Path) -> Result<String, String> {
+    let (repo, _) = code_repo(cwd).map_err(|why| format!("no team memory here: {why}"))?;
+    let web = short(&repo.identity);
+    let Some(address) = memory_repo(home, &repo.identity) else {
+        return Ok(format!("Team memory is off for {web}.\nTo turn it on, run this command with the name of your team's private memory repo:\n  monot team acme/monot-memory\n"));
+    };
+    let state = load(home)["repos"][&repo.identity].clone();
+    let text = format!("Team memory is on for {web}, through {}.\n{}\n\n", address.name(), last(&state, crate::now_ms() as u64));
+    Ok(text + &table(&people(&dir(home).join(&repo.identity), &state)))
+}
+
+/// The line about the last job and the last error.
+fn last(state: &Value, now: u64) -> String {
+    let at = |key: &str| state[key].as_u64().unwrap_or(0);
+    let mut line = match at("received_at") {
+        0 => "Nothing received yet.".to_string(),
+        received => format!("Last received {}.", ago(now, received)),
+    };
+    let error = state["error"].as_str().unwrap_or("");
+    if state["update"] == true && !error.is_empty() {
+        line += &format!(" {error}. Update Monot:\n  {}", crate::INSTALL);
+    } else if !error.is_empty() {
+        line += &format!(" {error} {}. Monot tries again at your next session.", ago(now, at("error_at")));
+    }
+    line
+}
+
+/// Each person with their number of memories: the own folder first, then the others by name.
+fn people(base: &Path, state: &Value) -> Vec<(String, usize)> {
+    let author = |v: &Value| Author { name: v["name"].as_str().unwrap_or("").into(), username: v["username"].as_str().unwrap_or("").into() };
+    let mut others = vec![];
+    for entry in fs::read_dir(base).into_iter().flatten().flatten() {
+        let Some(v) = fs::read_to_string(entry.path().join("author.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else {
+            continue;
+        };
+        let you = if v["you"] == true { ", you on another machine" } else { "" };
+        others.push((author(&v).shown() + you, index::files(&entry.path(), false).len()));
+    }
+    others.sort();
+    let own = author(state).shown();
+    let own = if own.is_empty() { "You".into() } else { own + ", you" };
+    others.insert(0, (own, state["sent"].as_u64().unwrap_or(0) as usize));
+    others
+}
+
+fn table(rows: &[(String, usize)]) -> String {
+    let name = rows.iter().map(|(name, _)| name.chars().count()).max().unwrap_or(0);
+    let count = rows.iter().map(|(_, n)| n.to_string().len()).max().unwrap_or(0);
+    rows.iter().map(|(who, n)| format!("{who:<name$}   {n:>count$} {}\n", if *n == 1 { "memory" } else { "memories" })).collect()
+}
+
+/// `monot team off`. The line goes first, so no job writes the files again, and a second run ends what a kill left.
+pub fn turn_off(home: &Path, cwd: &Path) -> Result<String, String> {
+    let (repo, _) = code_repo(cwd).map_err(|why| format!("no team memory here: {why}"))?;
+    let (web, base) = (short(&repo.identity), dir(home).join(&repo.identity));
+    if memory_repo(home, &repo.identity).is_none() && !base.exists() {
+        return Ok(format!("Team memory was not on for {web}.\n"));
+    }
+    let off = || -> crate::Result<()> {
+        if home.join("extract.toml").exists() {
+            set_entry(home, &repo.identity, None)?;
+        }
+        let memory = extract::memory_lock(home)?;
+        store(&base, "", &Received::default())?;
+        // The folders of the host and the owner go too when no other code repo is in them.
+        for parent in base.ancestors().skip(1).take_while(|p| *p != dir(home)) {
+            let _ = fs::remove_dir(parent);
+        }
+        drop(memory);
+        if let Some(_lock) = lock(home, LOCK_WAIT)? {
+            tidy(home);
+        }
+        Ok(())
+    };
+    off().map_err(|e| format!("Monot could not turn team memory off for {web}: {e}"))?;
+    let kept = match index::files(&home.join("repos").join(&repo.identity), false).len() {
+        0 => String::new(),
+        n => format!(" and kept your own {n}"),
+    };
+    Ok(format!("Team memory is off for {web}.\nMonot deleted the team's memories from this machine{kept}.\n"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WEB: &str = "github.com/acme/web";
+    const TIME: &str = "team 2026-12-30T09:12:44Z";
+
+    fn address(text: &str) -> Address {
+        Address::parse(text).unwrap()
+    }
+
+    #[test]
+    fn an_address_holds_no_secret_no_option_and_no_local_path() {
+        for good in ["git@github.com:acme/monot-memory.git", "github.com:acme/memory", "https://github.com/acme/memory", "https://git.example.com:8443/a/b/c.git/", "ssh://git@git.example.com:22/acme/memory", "git@host:/srv/git/memory.git", "https://dev.azure.com/acme/My%20App/_git/memory"] {
+            assert_eq!(Address::parse(good).map(|a| a.0).as_deref(), Some(good));
+        }
+        for bad in ["", "memory", "acme/memory", "https://user:secret@github.com/a/b", "https://token@github.com/a/b", "ssh://git:secret@github.com/a/b", "http://github.com/a/b", "git://github.com/a/b",
+            "file:///srv/a", "/srv/a", "./a/b", "../a/b", "~/a/b", "ext::sh -c x", "-oProxyCommand=x:a/b", "--upload-pack=x", "git@-host:a/b", "git@host:-a/b", "git@host:a/../b", "https://github.com/a/b?token=x", "https://github.com/a/b#x",
+            "git@host:a b", "git@host:a,b", "git@host:a\"b", "git@host:a/b\n", "https://github.com", "https://github.com//a"] {
+            assert_eq!(Address::parse(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_short_address_takes_the_host_and_the_protocol_of_the_origin() {
+        for (typed, origin, full) in [
+            ("acme/memory", "git@github.com:acme/web.git", "git@github.com:acme/memory.git"),
+            ("acme/memory.git", "https://github.com/acme/web", "https://github.com/acme/memory.git"),
+            ("acme/memory", "https://asha:secret@github.com/acme/web", "https://github.com/acme/memory.git"),
+            ("acme/memory", "https://token@git.example.com:8443/acme/web", "https://git.example.com:8443/acme/memory.git"),
+            ("acme/ui/memory", "ssh://git@gitlab.example.com:22/acme/web", "ssh://git@gitlab.example.com:22/acme/ui/memory.git"),
+            ("github.com/acme/memory", "git@github.com:acme/web", "git@github.com:acme/memory.git"),
+            ("git@gitlab.com:acme/memory", "https://github.com/acme/web", "git@gitlab.com:acme/memory"),
+        ] {
+            assert_eq!(Address::typed(typed, origin).map(|a| a.0).as_deref(), Some(full), "{typed} {origin}");
+        }
+        for (typed, origin) in [("acme/memory", "http://github.com/acme/web"), ("acme/memory", "ssh://git:pw@github.com/acme/web"), ("acme/memory", "/srv/web"), ("gitlab.com/acme/memory", "git@github.com:acme/web"), ("memory", "git@github.com:acme/web")] {
+            assert_eq!(Address::typed(typed, origin), None, "{typed} {origin}");
+        }
+        let a = address("git@github.com:Acme/Memory.git");
+        assert_eq!((a.identity().as_str(), a.host().as_str(), a.name().as_str()), ("github.com/acme/memory", "github.com", "acme/memory"));
+        assert_eq!(address("https://git.example.com/a/b").name(), "git.example.com/a/b");
+    }
+
+    #[test]
+    fn the_line_gives_the_entries_that_fit() {
+        let toml = "pick = true\nteam = \"github.com/acme/web git@github.com:acme/memory.git, github.com/acme/api, one two three, github.com/acme/x https://u:p@h/a, ../up git@h:a/b,github.com/acme/cli https://github.com/acme/memory\" # mine\n";
+        let found: Vec<(String, String)> = entries(toml).into_iter().map(|(r, a)| (r, a.0)).collect();
+        assert_eq!(found, [(WEB.to_string(), "git@github.com:acme/memory.git".to_string()), ("github.com/acme/cli".into(), "https://github.com/acme/memory".into())]);
+        assert!(entries("").is_empty() && entries("# team = \"github.com/acme/web git@h:a/b\"\n").is_empty());
+    }
+
+    #[test]
+    fn a_change_of_the_line_keeps_everything_else() {
+        let a = address("git@h:a/b");
+        for (old, on, off) in [
+            ("", "team = \"github.com/acme/web git@h:a/b\"\n", ""),
+            ("pick = true", "pick = true\nteam = \"github.com/acme/web git@h:a/b\"\n", "pick = true"),
+            ("# team = x\n\npick = true # yes\n", "# team = x\n\npick = true # yes\nteam = \"github.com/acme/web git@h:a/b\"\n", "# team = x\n\npick = true # yes\n"),
+            ("a = 1\n team = \"x broken, github.com/acme/web git@h:old/b, y z\"   # note\nb = 2\nteam = \"second\"\n", "a = 1\nteam = \"x broken, github.com/acme/web git@h:a/b, y z\" # note\nb = 2\nteam = \"second\"\n", "a = 1\nteam = \"x broken, y z\" # note\nb = 2\nteam = \"second\"\n"),
+            ("team = \"github.com/acme/web git@h:a/b\"\nlast = 1\n", "team = \"github.com/acme/web git@h:a/b\"\nlast = 1\n", "last = 1\n"),
+            ("team = \"\"\n", "team = \"github.com/acme/web git@h:a/b\"\n", ""),
+            ("team = github.com/acme/api git@h:a/b # c\n", "team = \"github.com/acme/api git@h:a/b, github.com/acme/web git@h:a/b\" # c\n", "team = \"github.com/acme/api git@h:a/b\" # c\n"),
+        ] {
+            assert_eq!(edited(old, WEB, Some(&a)), on, "{old}");
+            assert_eq!(edited(old, WEB, None), off, "{old}");
+        }
+    }
+
+    #[test]
+    fn a_path_points_to_an_author_a_memory_or_a_removal() {
+        let at = |path: &str| format!("{WEB}/{path}");
+        assert_eq!(place(WEB, &at("asha-rao-3f9a1c/author.json")), Some(Place::Author("asha-rao-3f9a1c")));
+        assert_eq!(place(WEB, &at("asha-rao-3f9a1c/export-two-runs.md")), Some(Place::Memory("asha-rao-3f9a1c", "export-two-runs")));
+        assert_eq!(place(WEB, &at("asha-rao-3f9a1c/removed/5c1d9e02.md")), Some(Place::Removal("asha-rao-3f9a1c", "5c1d9e02")));
+        for bad in ["a/../b.md", "../a/b.md", "a//b.md", "/a/b.md", "a/.md", "a/b", "a/B.md", "a/b.c.md", "a/b\u{1b}.md", "a/b\n.md", "a/b .md", "A/b.md", "./b.md", "b.md", "a/removed/..md", "a/removed/b/c.md", "a/handoffs/b.md", "A/author.json", "A/removed/b.md", "removed/a/b.md", ""] {
+            assert_eq!(place(WEB, &at(bad)), None, "{bad:?}");
+        }
+        assert_eq!(place(WEB, "github.com/acme/website/b.md"), None);
+        assert_eq!(place(WEB, "github.com/acme/api/a/b.md"), None);
+        // 64 letters of 4 bytes pass the form of a name, and no disk takes the file name.
+        assert!(is_name(&"a".repeat(64)) && !is_name(&"a".repeat(65)) && !is_name(&"𠀀".repeat(64)) && is_name(&"𠀀".repeat(60)));
+    }
+
+    #[test]
+    fn only_a_plain_file_within_the_limit_is_read() {
+        let item = |mode: &str, size| Item { mode: mode.into(), oid: String::new(), size, path: String::new() };
+        assert!(small_file(&item("100644", Some(0))) && small_file(&item("100644", Some(16_384))));
+        for (mode, size) in [("100644", Some(16_385)), ("100644", None), ("100755", Some(1)), ("120000", Some(1)), ("160000", None)] {
+            assert!(!small_file(&item(mode, size)), "{mode} {size:?}");
+        }
+    }
+
+    #[test]
+    fn a_source_holds_the_word_team_and_a_real_time() {
+        assert_eq!(source_time(TIME), Some(1_798_621_964_000));
+        assert_eq!(source_time("team 2026-12-30T09:12:44.120Z"), Some(1_798_621_964_120));
+        for bad in ["", "team", "team ", "S 2026-12-30T09:12:44Z", "team 2026-12-30", "team 2026-12-30T09:12:44", "team 2026-12-30T09:12:44+01:00", "team 2026-02-31T09:12:44Z", "team 2026-12-30T25:12:44Z", "team 2026-12-30T09:12:44Z x",
+            "team 2026-12-30T09:12:44.12Z", "team 2026-12-30T09:12:44.1é", "team 1960-12-30T09:12:44Z", "team 2026-12-30 09:12:44Z"] {
+            assert_eq!(source_time(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_memory_and_a_removal_belong_to_the_code_repo() {
+        let memory = |kind: &str, scope: &str| format!("---\nname: a\ndescription: d\nmetadata:\n  type: {kind}\nscope: {scope}\nsource: {TIME}\n---\n\nbody\n");
+        for kind in ["decision", "gotcha", "pointer"] {
+            assert_eq!(memory_time(WEB, &memory(kind, WEB)), Some(1_798_621_964_000), "{kind}");
+        }
+        for (kind, scope) in [("preference", WEB), ("state", WEB), ("", WEB), ("gotcha", "global"), ("gotcha", "github.com/acme/api"), ("gotcha", "")] {
+            assert_eq!(memory_time(WEB, &memory(kind, scope)), None, "{kind} {scope}");
+        }
+        assert_eq!(memory_time(WEB, "a gotcha without frontmatter"), None);
+        let removal = |removes: &str, body: &str| format!("---\nremoves: {removes}\nsource: {TIME}\n---\n{body}");
+        assert_eq!(removal_time(WEB, &removal("team/github.com/acme/web/ben-ito-77b02e/old", "")), Some(1_798_621_964_000));
+        for (removes, body) in [("team/github.com/acme/web/ben-ito-77b02e/old", "text"), ("github.com/acme/web/old", ""), ("team/github.com/acme/api/x/old", ""), ("team/github.com/acme/web/x/../y", ""), ("team/github.com/acme/web/x/removed/y", ""), ("", "")] {
+            assert_eq!(removal_time(WEB, &removal(removes, body)), None, "{removes} {body}");
+        }
+    }
+
+    #[test]
+    fn names_keep_letters_digits_and_four_marks() {
+        assert_eq!(clean_name("  Zoë  O'Neil-Smith\t Jr. 3 "), "Zoë O'Neil-Smith Jr. 3");
+        assert_eq!(clean_name("a\n\"b\" <c@d.e> [x]"), "ab cd.e x");
+        assert_eq!(clean_name(&format!("{} b", "a".repeat(59))), "a".repeat(59), "no space at the cut");
+        assert_eq!(clean_username("asha-rao_é@ 1"), "asha-rao1");
+        let signer = |name: &str| Signer { name: name.into(), email: String::new() };
+        let own = |toml: &str, name: &str, username: &str| own_author(toml, &signer(name), username.into()).shown();
+        assert_eq!(own("", "Asha Rao", "asha-rao"), "Asha Rao (asha-rao)");
+        assert_eq!(own("team_name = \"Asha\"\n", "Asha Rao", ""), "Asha");
+        assert_eq!(own("team_name = \"!!\"\n", "asha@example.invalid", ""), "asha");
+        assert_eq!((own("", "***", "asha-rao"), own("", "***", "")), ("asha-rao (asha-rao)".into(), "Teammate".into()));
+        assert_eq!(Author::parse("{\"name\": \"A_b\", \"username\": 3}"), Some(Author { name: "Ab".into(), username: String::new() }));
+        assert_eq!((Author::parse("{\"username\": \"a\"}"), Author::parse("[]")), (None, None));
+    }
+
+    #[test]
+    fn what_git_says_gives_the_reason() {
+        for (said, fail) in [
+            ("fatal: unable to access 'x': Could not resolve host: github.com", Fail::Offline),
+            ("ssh: connect to host github.com port 22: Operation timed out", Fail::Offline),
+            ("remote: Permission to acme/m.git denied to carla.\nfatal: unable to access: The requested URL returned error: 403", Fail::Refused),
+            ("ERROR: The key you are authenticating with has been marked as read only.", Fail::Refused),
+            ("ERROR: Repository not found.\nfatal: Could not read from remote repository.", Fail::Missing),
+            ("fatal: could not read Username for 'https://github.com': terminal prompts disabled", Fail::Login),
+            ("git@github.com: Permission denied (publickey).", Fail::Login),
+            ("Host key verification failed.", Fail::Login),
+            ("error: something else", Fail::Git),
+        ] {
+            assert_eq!(Fail::of(said), fail, "{said}");
+        }
+        let a = address("git@github.com:acme/memory.git");
+        for fail in [Fail::Offline, Fail::Login, Fail::Missing, Fail::Refused, Fail::Busy, Fail::Newer, Fail::Format, Fail::Git, Fail::Disk] {
+            assert!(!fail.why(&a).ends_with('.') && fail.stop(&a).contains("then run this command again"), "{fail:?}");
+        }
+    }
+
+    #[test]
+    fn ssh_never_asks_and_another_program_stays_as_it_is() {
+        let cmd = |own: &str| ssh_command(Some(own.into()));
+        assert_eq!((ssh_command(None).as_str(), cmd("  ").as_str()), ("ssh -o BatchMode=yes", "ssh -o BatchMode=yes"));
+        assert_eq!(cmd("/usr/bin/ssh -i ~/.ssh/work"), "/usr/bin/ssh -i ~/.ssh/work -o BatchMode=yes");
+        assert_eq!(cmd("plink -batch"), "plink -batch");
+    }
+
+    #[test]
+    fn a_reply_of_gh_says_who_can_see_the_repo() {
+        for (reply, who) in [
+            (json!({"visibility": "public", "private": false}), Seen::Public),
+            (json!({"private": false}), Seen::Public),
+            (json!({"visibility": "public"}), Seen::Public),
+            (json!({"visibility": "private", "private": true}), Seen::Private),
+            (json!({"visibility": "internal", "private": true}), Seen::Private),
+            (json!({"visibility": "private"}), Seen::Unknown),
+            (Value::Null, Seen::Unknown),
+        ] {
+            assert_eq!(seen(&reply), who, "{reply}");
+        }
+    }
+
+    #[test]
+    fn the_answers_of_git_are_read_by_their_sizes() {
+        let listing = b"100644 blob aa11      12\tgithub.com/acme/web/a/b c.md\x00160000 commit bb22       -\tsub\x00100644 blob cc33       1\tx\ty\xff\0";
+        let all = items(listing);
+        assert_eq!(all[0], Item { mode: "100644".into(), oid: "aa11".into(), size: Some(12), path: "github.com/acme/web/a/b c.md".into() });
+        assert_eq!((all.len(), all[1].size, all[2].path.as_str()), (3, None, "x\ty\u{fffd}"));
+        assert_eq!(contents(b"aa blob 3\na\nb\nbb blob 0\n\ncc blob 2\n\xff\n\n"), [&b"a\nb"[..], b"", b"\xff\n"]);
+        assert_eq!((contents(b"").len(), contents(b"aa missing\n").len(), contents(b"aa blob 9\nshort\n").len()), (0, 0, 0));
+    }
+
+    #[test]
+    fn the_last_commit_gives_the_email_and_the_first_one_the_order() {
+        let log = "\0new@x\n\nr/a-1/author.json\n\0b@x\n\nr/b-2/author.json\nr/b-2/other.md\n\0old@x\n\nr/a-1/author.json\n";
+        assert_eq!(last_emails(log), [("a-1".to_string(), "new@x".to_string()), ("b-2".into(), "b@x".into())]);
+        assert!(last_emails("").is_empty());
+    }
+
+    #[test]
+    fn two_people_with_one_name_stay_apart() {
+        let folder = |name: &str, username: &str| Folder { author: Some(Author { name: name.into(), username: username.into() }), ..Folder::default() };
+        let shown = |own: &str, folders: Vec<(&str, Folder)>, emails: &[(&str, &str)]| -> Vec<String> {
+            let mut got = Received { folders: folders.into_iter().map(|(id, f)| (id.to_string(), f)).collect(), ..Received::default() };
+            got.name(own, &emails.iter().map(|(id, mail)| (id.to_string(), mail.to_string())).collect::<Vec<_>>());
+            got.folders.values().map(|f| format!("{}{}", f.author.as_ref().unwrap().shown(), if f.you { ", you" } else { "" })).collect()
+        };
+        let asha = || folder("Asha Rao", "");
+        let emails = [("c", "one"), ("b", "two"), ("a", "one"), ("d", "three")];
+        assert_eq!(shown("d", vec![("a", asha()), ("b", asha()), ("c", asha()), ("d", folder("Ben Ito", ""))], &emails), ["Asha Rao", "Asha Rao 2", "Asha Rao", "Ben Ito, you"]);
+        assert_eq!(shown("a", vec![("a", folder("Asha", "asha-rao")), ("b", folder("Asha", "asha-rao")), ("c", folder("Asha", "other")), ("d", folder("Asha", ""))], &emails),
+            ["Asha (asha-rao), you", "Asha (asha-rao), you", "Asha (other)", "Asha"]);
+        assert_eq!(shown("x", vec![("a", asha()), ("b", folder("", "ben-ito")), ("c", Folder::default())], &[]), ["Asha Rao", "ben-ito (ben-ito)", "c"], "an unknown email is nobody's");
+    }
+
+    #[test]
+    fn a_folder_keeps_its_newest_files() {
+        let files = (0..1002).map(|i| (format!("n-{i}.md"), i, String::new())).collect();
+        let mut got = Received { folders: BTreeMap::from([("a".into(), Folder { files, ..Folder::default() })]), ..Received::default() };
+        got.trim();
+        let kept = &got.folders["a"].files;
+        assert_eq!((kept.len(), kept[0].1, kept[999].1, got.left_out), (1000, 1001, 2, 2));
+        got.folders.get_mut("a").unwrap().files.push(("removed/x.md".into(), 1, String::new()));
+        assert_eq!((got.memories("b"), got.memories("a")), ((1000, 1), (0, 0)));
+    }
+
+    #[test]
+    fn a_time_reads_as_a_person_says_it() {
+        let (minute, hour) = (60_000, 3_600_000);
+        for (ms, text) in [(0, "just now"), (minute - 1, "just now"), (minute, "1 minute ago"), (59 * minute, "59 minutes ago"), (hour, "1 hour ago"), (23 * hour, "23 hours ago"), (24 * hour, "yesterday"), (48 * hour, "2 days ago")] {
+            assert_eq!(ago(100 * hour, 100 * hour - ms), text);
+        }
+        assert_eq!(ago(0, hour), "just now", "a clock that went back");
+    }
+
+    #[test]
+    fn the_status_line_shows_the_last_error_only() {
+        let now = 7_200_000;
+        for (state, text) in [
+            (json!({}), "Nothing received yet."),
+            (json!({"received_at": 3_600_000, "error": ""}), "Last received 1 hour ago."),
+            (json!({"received_at": 3_600_000, "error": "Could not reach github.com", "error_at": 6_900_000, "update": false}), "Last received 1 hour ago. Could not reach github.com 5 minutes ago. Monot tries again at your next session."),
+        ] {
+            assert_eq!(last(&state, now), text);
+        }
+        let update = last(&json!({"error": "acme/memory needs a newer Monot", "error_at": now, "update": true}), now);
+        assert!(update.starts_with("Nothing received yet. acme/memory needs a newer Monot. Update Monot:\n  curl "), "{update}");
+        assert!(!last(&json!({"error": "", "update": true}), now).contains("Update"));
+        assert_eq!(table(&[("Asha".into(), 12), ("Zoë B".into(), 1)]), "Asha    12 memories\nZoë B    1 memory\n");
+    }
+}

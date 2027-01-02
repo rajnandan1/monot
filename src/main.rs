@@ -16,6 +16,7 @@ mod record;
 mod rules;
 mod scan;
 mod stats;
+mod team;
 mod turn;
 mod update;
 mod why;
@@ -188,6 +189,7 @@ fn run(args: &[String], started: u128) {
         ["github", "--job"] => github::job(),
         ["import", "--job"] => extract::import::job(),
         ["stats", "--job"] => stats::job(),
+        ["team", "--job"] => team::job(),
         _ => return,
     };
     if let Err(e) = result {
@@ -244,6 +246,12 @@ fn user_command(args: &[&str]) -> Option<std::result::Result<String, String>> {
         ["doctor", ..] => Err(doctor::HELP.into()),
         ["stats", "--help" | "-h"] => Ok(stats::HELP.into()),
         ["stats", rest @ ..] if rest != ["--job"] => stats::cli(rest),
+        ["team", "--job"] => return None,
+        ["team", "--help" | "-h"] => Ok(team::HELP.into()),
+        ["team"] => team::status(&home(), &cwd()),
+        ["team", "off"] => team::turn_off(&home(), &cwd()),
+        ["team", address] => team::turn_on(&home(), &cwd(), address),
+        ["team", ..] => Err(team::HELP.into()),
         ["why"] => why::cli("5"),
         ["why", "--help" | "-h"] => Ok(why::HELP.into()),
         ["why", n] => why::cli(n),
@@ -481,6 +489,7 @@ fn handoff() -> Result<Value> {
         detach(&["update", "--job"], None),
         detach(&["stats", "--job"], None),
         read_input().map_or(Ok(()), |input| github::start(&input)),
+        read_input().map_or(Ok(()), |input| team::start(&input)),
     ];
     let mut out = json!({});
     let notices = match shown {
