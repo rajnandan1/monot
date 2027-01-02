@@ -227,6 +227,24 @@ impl Person {
         self.gh(&format!("case \"$4\" in user) echo '{{\"login\": \"{login}\"}}';; repos/acme/monot-memory) echo '{{\"private\": {private}, \"visibility\": \"{visibility}\"}}';; *) exit 1;; esac"));
     }
 
+    /// Puts a git on the PATH that does this for a push, and the same as ever for each other call.
+    fn push_ends(&self, script: &str) {
+        let real = std::env::var("PATH").unwrap();
+        program(&self.root.join("bin/git"), &format!("#!/bin/sh\nPATH='{real}'\ncase \"$*\" in *' push '*) {script};; esac\nexec git \"$@\"\n"));
+    }
+
+    /// The calls of git that a hook itself makes, and what it prints. The jobs that it starts make their own calls.
+    fn hook(&self, args: &[&str], input: &Value) -> (Vec<String>, String) {
+        let calls = self.root.join("hook-calls");
+        let real = std::env::var("PATH").unwrap();
+        program(&self.root.join("bin/git"), &format!("#!/bin/sh\necho \"$PPID $*\" >> '{}'\nPATH='{real}' exec git \"$@\"\n", calls.display()));
+        let mut child = self.command(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let of_hook = format!("{} ", child.id());
+        child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();
+        let text = text_of(&child.wait_with_output().unwrap());
+        (read(&calls).lines().filter_map(|l| l.strip_prefix(&of_hook)).map(String::from).collect(), text)
+    }
+
     /// Puts a git on the PATH that writes down each call, and returns where.
     fn count_git(&self) -> PathBuf {
         let (calls, real) = (self.root.join("git-calls"), std::env::var("PATH").unwrap());
@@ -333,6 +351,10 @@ fn the_first_person_and_the_second_turn_it_on() {
     asha.gh_user("asha-rao", "private");
     put(&asha.monot().join("extract.toml"), "# mine\npick = true # keep\nextract = false");
     let code_repo = bytes(&asha.web);
+    // What Asha has already stays at home.
+    for path in [format!("repos/{WEB}/walrus-own.md"), "global/walrus-global.md".into(), format!("repos/{WEB}/handoffs/walrus-handoff.md")] {
+        put(&asha.monot().join(path), &gotcha("walrus").replace("two runs", "a walrus"));
+    }
 
     let text = asha.on();
     let id = asha.folder();
@@ -372,6 +394,8 @@ fn the_first_person_and_the_second_turn_it_on() {
         let text = town.show(&path);
         assert!(!text.contains("example.invalid") && !text.contains(town.root.to_str().unwrap()), "{path}: {text}");
     }
+    let objects = git(&town.server(), &["cat-file", "--batch-all-objects", "--batch"], b"");
+    assert!(objects.contains("asha-rao") && !objects.contains("walrus"), "no object holds an own memory, also not one outside main");
 }
 
 #[test]
@@ -848,6 +872,113 @@ fn each_stop_of_the_turn_on_changes_nothing() {
     assert_eq!((town.tip(), carla.toml()), (tip, toml));
 }
 
+/// A push can reach the server and its answer can get lost.
+#[test]
+fn after_a_push_without_an_answer_the_next_run_continues_with_the_same_folder() {
+    let town = Town::new("answer");
+    let ben = town.ben();
+    put(&ben.monot().join("extract.toml"), "pick = true\n");
+    let stopped = |what: &str| {
+        let (code, text) = ben.run(&["team", "acme/monot-memory"]);
+        assert_eq!((code, ben.toml().as_str()), (1, "pick = true\n"), "{what}: {text}");
+        assert!(text.contains("monot: Not turned on: ") && text.contains("then run this command again.") && !text.contains("nothing was sent"), "{what}: {text}");
+        assert!(text.ends_with("\nYour name can already be in acme/monot-memory. The same command continues from there.\n"), "{what}: {text}");
+        ben.folder()
+    };
+    ben.push_ends("echo 'connection reset' >&2; exit 128");
+    let id = stopped("a push that did not reach the server");
+    // A clear no of a later run says nothing about the push before it.
+    ben.push_ends("echo 'remote: Permission to acme/monot-memory.git denied to ben.' >&2; exit 128");
+    assert_eq!(stopped("no write access after that"), id);
+    ben.gh_user("ben-ito", "public");
+    assert_eq!(stopped("a public memory repo after that"), id);
+    ben.gh("exit 4");
+    ben.push_ends("git \"$@\"; echo 'connection reset' >&2; exit 128");
+    assert_eq!(stopped("a push that reached the server"), id);
+    assert_eq!(town.paths(), [format!("{WEB}/{id}/author.json"), "monot.json".into()]);
+    fs::remove_file(ben.root.join("bin/git")).unwrap();
+    ben.on();
+    assert_eq!((ben.folder(), town.commits()), (id.clone(), 1), "nothing new to push");
+
+    let to = |name: &str, tried: bool| {
+        let (code, text) = ben.run(&["team", &format!("acme/{name}-memory")]);
+        assert_eq!((code, text.contains("nothing was sent")), (1, !tried), "{text}");
+        assert_eq!(text.ends_with(&format!("\nYour name can already be in acme/{name}-memory. The same command continues from there.\n")), tried, "{text}");
+    };
+    // A new name needs a push, also while team memory is on.
+    put(&ben.monot().join("extract.toml"), &(ben.toml() + "team_name = \"Ben I\"\n"));
+    ben.push_ends("echo 'connection reset' >&2; exit 128");
+    to("monot", true);
+
+    // A clear no from one memory repo says nothing about another one.
+    assert_eq!(ben.run(&["team", "off"]).0, 0);
+    for name in ["other", "third"] {
+        git(&town.root, &["init", "-q", "--bare", "-b", "main", town.server().with_file_name(format!("{name}-memory.git")).to_str().unwrap()], b"");
+    }
+    to("other", true);
+    ben.push_ends("echo 'remote: Permission denied to ben.' >&2; exit 128");
+    to("third", false);
+    to("other", true);
+    to("monot", true);
+    assert_eq!(ben.folder(), id);
+}
+
+/// The settings can be a link to a file in a folder that nobody can change.
+#[test]
+fn settings_that_cannot_change_stop_the_turn_on_with_what_to_do() {
+    use std::os::unix::fs::PermissionsExt;
+    let town = Town::new("fixed");
+    let ben = town.ben();
+    let fixed = ben.root.join("fixed");
+    put(&fixed.join("settings.toml"), "pick = true\n");
+    fs::create_dir_all(ben.monot()).unwrap();
+    std::os::unix::fs::symlink(fixed.join("settings.toml"), ben.monot().join("extract.toml")).unwrap();
+    fs::set_permissions(&fixed, fs::Permissions::from_mode(0o555)).unwrap();
+    let (code, text) = ben.run(&["team", "acme/monot-memory"]);
+    fs::set_permissions(&fixed, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(code == 1 && text.contains("Not turned on: Monot cannot write extract.toml: ") && text.contains("\nMake sure that you can change this file, then run this command again.\nYour name can already be in acme/monot-memory. "), "{text}");
+    let (id, tip) = (ben.folder(), town.tip());
+    ben.on();
+    assert_eq!((ben.folder(), town.tip()), (id, tip));
+}
+
+/// A kill, or a busy lock, can leave the clone when the line and the files are gone.
+#[test]
+fn off_cleans_also_when_team_memory_is_not_on() {
+    let town = Town::new("clean");
+    let ben = town.ben();
+    assert_eq!(ben.run(&["team", "off"]), (0, "Team memory was not on for acme/web.\n".into()));
+    assert!(!ben.monot().exists(), "a home without team memory gets no file");
+    put(&ben.monot().join("extract.toml"), "extract = false\n");
+    ben.run(&["team", "off"]);
+    assert_eq!(below(&ben.monot()).len(), 1);
+
+    ben.on();
+    let clones = || below(&ben.team().join("git")).len();
+    put(&ben.monot().join("extract.toml"), "extract = false\n");
+    assert!(clones() > 0);
+    assert_eq!(ben.run(&["team", "off"]), (0, "Team memory was not on for acme/web.\n".into()));
+    assert_eq!(clones(), 0);
+
+    // An entry that Monot cannot read is an entry too.
+    ben.on();
+    put(&ben.monot().join("extract.toml"), &format!("team = \"{WEB} missing, {WEB} {MEMORY}\" # of Ben\n"));
+    assert!(ben.run(&["team", "off"]).1.starts_with("Team memory is off for acme/web.\n"));
+    assert_eq!(ben.toml(), "# of Ben\n");
+    assert!(ben.run(&["team"]).1.starts_with("Team memory is off for acme/web.\n"));
+
+    // Another job holds the lock for longer than the command waits.
+    ben.on();
+    let held = fs::File::options().write(true).open(ben.team().join("lock")).unwrap();
+    held.lock().unwrap();
+    let (code, text) = ben.run(&["team", "off"]);
+    assert!(code == 0 && text.ends_with("\nA job of Monot still uses the copy of the memory repo. To delete the copy, run monot team off again in a minute.\n"), "{text}");
+    assert!(clones() > 0);
+    drop(held);
+    ben.run(&["team", "off"]);
+    assert_eq!(clones(), 0);
+}
+
 #[test]
 fn off_takes_out_the_teams_files_and_on_again_gives_the_same_folder() {
     let town = Town::new("off");
@@ -887,6 +1018,29 @@ fn off_takes_out_the_teams_files_and_on_again_gives_the_same_folder() {
     assert!(!below(&ben.team().join("git")).is_empty());
 }
 
+/// Git names the origin itself when an included file holds it, so each look at the repo is a call.
+#[test]
+fn the_hooks_make_the_same_git_calls_with_and_without_a_team_line() {
+    let town = Town::new("hooks");
+    let ben = town.ben();
+    git(&ben.web, &["remote", "remove", "origin"], b"");
+    put(&ben.web.join(".git/origin.inc"), "[remote \"origin\"]\n\turl = https://github.com/acme/web.git\n");
+    git(&ben.web, &["config", "include.path", "origin.inc"], b"");
+    let hooks = |sid: &str, line: &str| {
+        put(&ben.monot().join("extract.toml"), &format!("extract = false\n{line}"));
+        let cwd = ben.web.join("src");
+        [ben.hook(&["handoff"], &json!({"session_id": sid, "cwd": cwd, "source": "startup"})),
+            ben.hook(&["recall"], &json!({"session_id": sid, "cwd": cwd, "prompt": "what does the export test need"}))]
+    };
+    let without = hooks("a", "");
+    assert!(without[0].0.iter().any(|call| call == "remote get-url origin") && without[0].1.contains("SessionStart"), "{without:?}");
+    assert_eq!(hooks("b", &format!("team = \"github.com/acme/api {MEMORY}\"\n")), without, "the line of another code repo");
+    std::thread::sleep(Duration::from_millis(1000));
+    assert!(ben.events().is_empty() && !ben.team().exists(), "its job ends without a trace");
+    assert_eq!(hooks("c", &format!("team = \"{WEB} {MEMORY}\"\n")), without, "the line of this code repo");
+    wait_for("the job of the session start", || ben.events().len() == 1);
+}
+
 /// Without a team line a session start, a prompt and a job do what they did before.
 #[test]
 fn a_home_without_team_memory_sees_no_change() {
@@ -894,19 +1048,21 @@ fn a_home_without_team_memory_sees_no_change() {
     let ben = town.ben();
     let calls = ben.count_git();
     put(&ben.monot().join("extract.toml"), "extract = false\n");
-    ben.start("S");
+    let hooks = |sid: &str| (ben.start(sid), ben.feed(&["recall"], &json!({"session_id": sid, "cwd": ben.web.join("src"), "prompt": "what does the export test need"})));
+    let without = hooks("S");
+    assert!(without.0.contains("SessionStart") && !(without.0.clone() + &without.1).contains("team"), "{without:?}");
     ben.job();
     wait_for("the GitHub job", || read(&ben.monot().join("github/merged.json")).contains(WEB) || ben.monot().join("github/lock").exists());
     std::thread::sleep(Duration::from_millis(500));
     let git = read(&calls);
-    assert!(!["fetch", "push", "ls-remote", "config --get", "var"].iter().any(|c| git.split_whitespace().any(|w| w == *c)), "{git}");
+    assert!(!git.is_empty() && !git.lines().any(|call| ["fetch ", "push ", "ls-remote ", "config --get ", "var "].iter().any(|c| format!(" {call} ").contains(&format!(" {c}")))), "{git}");
     assert!(!ben.root.join("gh-calls").exists() && !ben.team().exists() && ben.events().is_empty());
     assert_eq!(ben.toml(), "extract = false\n");
     assert_eq!(town.commits(), 0);
 
     // A team line of another code repo starts nothing here.
     put(&ben.monot().join("extract.toml"), &format!("extract = false\nteam = \"github.com/acme/api {MEMORY}, broken, {WEB} https://u:p@github.com/a/b\"\n"));
-    ben.start("S2");
+    assert_eq!(hooks("S2"), without);
     ben.job();
     std::thread::sleep(Duration::from_millis(500));
     assert!(!ben.team().exists() && ben.events().is_empty());

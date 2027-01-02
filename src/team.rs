@@ -161,23 +161,28 @@ fn memory_repo(home: &Path, repo: &str) -> Option<Address> {
     entries(&extract::settings_text(home)).into_iter().find(|(r, _)| r == repo).map(|(_, address)| address)
 }
 
-/// The value of the line with another entry for a code repo, or without one. The other entries stay as they are.
+/// Whether an entry of the line is for a code repo, also one that `entries` leaves out.
+fn is_entry_of(repo: &str, entry: &str) -> bool {
+    entry.split_whitespace().next().is_some_and(|first| first.eq_ignore_ascii_case(repo))
+}
+
+/// The value of the line with one entry for a code repo in the place of the first one, or without any. The other entries
+/// stay as they are.
 fn with_entry(old: &str, repo: &str, address: Option<&Address>) -> String {
+    let mut all: Vec<&str> = old.split(',').map(str::trim).filter(|e| !e.is_empty()).collect();
+    let at = all.iter().position(|e| is_entry_of(repo, e)).unwrap_or(all.len());
+    all.retain(|e| !is_entry_of(repo, e));
     let new = address.map(|a| format!("{repo} {}", a.0));
-    let mut all: Vec<String> = old.split(',').map(|e| e.trim().to_string()).filter(|e| !e.is_empty()).collect();
-    match all.iter().position(|e| e.split_whitespace().next() == Some(repo)) {
-        Some(at) => drop(all.splice(at..=at, new)),
-        None => all.extend(new),
-    }
+    all.splice(at..at, new.as_deref());
     all.join(", ")
 }
 
-/// The settings with the changed line. Each other line stays as it is, and a line with no entry goes.
+/// The settings with the changed line. Each other line stays as it is. A line with no entry goes, and its comment stays.
 fn edited(toml: &str, repo: &str, address: Option<&Address>) -> String {
     let value = with_entry(&extract::setting(toml, "team").unwrap_or_default(), repo, address);
     let mut lines: Vec<String> = toml.split_inclusive('\n').map(String::from).collect();
     match lines.iter().position(|l| l.split_once('=').is_some_and(|(key, _)| key.trim() == "team")) {
-        Some(at) if value.is_empty() => drop(lines.remove(at)),
+        Some(at) if value.is_empty() => lines[at] = Some(comment_of(&lines[at]).trim_start()).filter(|c| !c.is_empty()).map_or(String::new(), |c| format!("{c}\n")),
         Some(at) => lines[at] = format!("team = \"{value}\"{}\n", comment_of(&lines[at])),
         None if value.is_empty() => {}
         None => {
@@ -616,13 +621,15 @@ impl Bare {
     }
 
     /// Puts the files of the own folder on the server and leaves each other file there as it is, also in the own folder.
-    /// A push that another person beat starts again from their commit. Gives false when the server had it all.
-    fn send(&self, mut tip: Option<String>, own: &str, files: &BTreeMap<String, String>, signer: &Signer) -> Result<bool, Fail> {
+    /// A push that another person beat starts again from their commit. `before` runs before each push. Gives false when the
+    /// server had it all.
+    fn send(&self, mut tip: Option<String>, own: &str, files: &BTreeMap<String, String>, signer: &Signer, before: &dyn Fn() -> std::io::Result<()>) -> Result<bool, Fail> {
         let mut refused = 0;
         for tried in 1..=TRIES {
             let Some(commit) = self.commit(tip.as_deref(), own, files, signer)? else {
                 return Ok(false);
             };
+            before()?;
             if self.push(&commit)? {
                 return Ok(true);
             }
@@ -1029,11 +1036,10 @@ fn store(home: &Path, repo: &str, own: &str, got: &Received) -> std::io::Result<
 
 // The job.
 
-/// Starts the job for a session in a code repo that is on. It gets the folder only, never the hook's whole input.
+/// Starts the job for a session when a code repo is on. The job finds out if it is the session's one, because that can need
+/// a Git call. It gets the folder only, never the hook's whole input.
 pub fn start(input: &Value) -> crate::Result<()> {
-    let on = entries(&extract::settings_text(&crate::home()));
-    let here = |cwd: &str| git::Repo::find(cwd).is_some_and(|repo| on.iter().any(|(r, _)| *r == repo.identity));
-    if on.is_empty() || !here(input["cwd"].as_str().unwrap_or("")) {
+    if entries(&extract::settings_text(&crate::home())).is_empty() {
         return Ok(());
     }
     crate::detach(&["team", "--job"], Some(&json!({"cwd": input["cwd"], "coding_agent": input["coding_agent"]})))
@@ -1100,16 +1106,31 @@ fn code_repo(cwd: &Path) -> Result<(git::Repo, String), String> {
 
 /// `monot team <memory repo>`. Each stop comes before the first change of the settings.
 pub fn turn_on(home: &Path, cwd: &Path, typed: &str) -> Result<String, String> {
-    prepare(home, cwd, typed).map_err(|why| format!("Not turned on, and nothing was sent: {why}")).and_then(|on| {
-        let save = || -> crate::Result<()> {
-            crate::create_private_dir(home)?;
-            extract::default_settings(home)?;
-            Ok(set_entry(home, &on.repo.identity, Some(&on.address))?)
-        };
-        save().map_err(|e| format!("Not turned on: Monot cannot write extract.toml: {e}\n{} has only your name.", on.address.name()))?;
-        crate::detach(&["team", "--job"], Some(&json!({"cwd": on.repo.folder}))).map_err(|e| format!("Team memory is on, but its job did not start: {e}"))?;
-        Ok(on.screen())
-    })
+    let nothing = |why: String| format!("Not turned on, and nothing was sent: {why}");
+    let (repo, origin) = code_repo(cwd).map_err(nothing)?;
+    let address = Address::typed(typed, &origin).ok_or_else(|| {
+        nothing("Monot cannot use that address.\nGive a short name such as acme/monot-memory, or an https or ssh address without a password, then run this command again.".into())
+    })?;
+    let identity = repo.identity.clone();
+    let stopped = |why: String| match tried(home, &identity).contains(&address.identity()) {
+        true => format!("Not turned on: {why}\nYour name can already be in {}. The same command continues from there.", address.name()),
+        false => nothing(why),
+    };
+    let on = prepare(home, repo, address.clone()).map_err(stopped)?;
+    let save = || -> crate::Result<()> {
+        crate::create_private_dir(home)?;
+        extract::default_settings(home)?;
+        Ok(set_entry(home, &on.repo.identity, Some(&on.address))?)
+    };
+    save().map_err(|e| stopped(format!("Monot cannot write extract.toml: {e}.\nMake sure that you can change this file, then run this command again.")))?;
+    crate::detach(&["team", "--job"], Some(&json!({"cwd": on.repo.folder}))).map_err(|e| format!("Team memory is on, but its job did not start: {e}"))?;
+    Ok(on.screen())
+}
+
+/// The memory repos that can hold the own name for a code repo: a push to each was tried, and the server did not clearly
+/// say no.
+fn tried(home: &Path, repo: &str) -> BTreeSet<String> {
+    load(home)["repos"][repo]["tried"].as_array().into_iter().flatten().filter_map(|v| Some(v.as_str()?.to_string())).collect()
 }
 
 /// A turn on whose name is on the server.
@@ -1122,11 +1143,7 @@ struct On {
     team: (usize, usize),
 }
 
-fn prepare(home: &Path, cwd: &Path, typed: &str) -> Result<On, String> {
-    let (repo, origin) = code_repo(cwd)?;
-    let address = Address::typed(typed, &origin).ok_or(
-        "Monot cannot use that address.\nGive a short name such as acme/monot-memory, or an https or ssh address without a password, then run this command again.",
-    )?;
+fn prepare(home: &Path, repo: git::Repo, address: Address) -> Result<On, String> {
     let (here, name) = (short(&repo.identity), address.name());
     if address.identity() == repo.identity {
         return Err(format!("{name} is the code repo itself.\nMake a private repo for the memories of your team, then run this command with its name."));
@@ -1145,7 +1162,8 @@ fn prepare(home: &Path, cwd: &Path, typed: &str) -> Result<On, String> {
     let author = own_author(&toml, &signer, username);
     let before = dir(home).exists();
     let (author, team) = register(home, &repo, &address, &signer, author).inspect_err(|_| {
-        if !before {
+        // After a push that can have reached the server, the next run needs the folder id.
+        if !before && tried(home, &repo.identity).is_empty() {
             let _ = fs::remove_dir_all(dir(home));
         }
     })?;
@@ -1173,7 +1191,15 @@ fn introduce(home: &Path, repo: &git::Repo, address: &Address, signer: &Signer, 
     let clone = Bare::new(home, address, &repo.folder);
     let tip = clone.fetch()?;
     let got = receive(&clone, tip.as_deref(), &repo.identity, &own)?;
-    clone.send(tip, &format!("{}/{own}", repo.identity), &BTreeMap::from([("author.json".into(), author.json())]), signer)?;
+    // Written before the push, so that a kill leaves it too. A clear no takes back only what this run wrote.
+    let (known, mut with) = (tried(home, &repo.identity), BTreeSet::from([address.identity()]));
+    with.extend(known.clone());
+    let write = |all: &BTreeSet<String>| note(home, &repo.identity, json!({"tried": all}));
+    let sent = clone.send(tip, &format!("{}/{own}", repo.identity), &BTreeMap::from([("author.json".into(), author.json())]), signer, &|| write(&with));
+    if matches!(sent, Err(Fail::Refused | Fail::Busy)) {
+        write(&known)?;
+    }
+    sent?;
     note(home, &repo.identity, json!({"name": author.name, "username": author.username, "error": ""}))?;
     Ok((author, got.memories(&own)))
 }
@@ -1267,9 +1293,9 @@ fn table(rows: &[(String, usize)]) -> String {
     rows.iter().map(|(who, n)| format!("{who:<name$}   {n:>count$} {}\n", if *n == 1 { "memory" } else { "memories" })).collect()
 }
 
-/// Takes out the entry and then the files of a code repo. The line goes first, so no job writes the files again, and a
-/// second run ends what a kill left.
-fn forget(home: &Path, identity: &str) -> crate::Result<()> {
+/// Takes out the entries and then the files of a code repo. The line goes first, so no job writes the files again, and a
+/// second run ends what a kill left. Gives false when a job still uses the clone.
+fn forget(home: &Path, identity: &str) -> crate::Result<bool> {
     if home.join("extract.toml").exists() {
         set_entry(home, identity, None)?;
     }
@@ -1280,25 +1306,31 @@ fn forget(home: &Path, identity: &str) -> crate::Result<()> {
         let _ = fs::remove_dir(parent);
     }
     drop(memory);
-    if let Some(_lock) = lock(home, LOCK_WAIT)? {
+    let lock = lock(home, LOCK_WAIT)?;
+    if lock.is_some() {
         tidy(home);
     }
-    Ok(stored.map(drop)?)
+    stored?;
+    Ok(lock.is_some())
 }
 
 /// `monot team off`.
 pub fn turn_off(home: &Path, cwd: &Path) -> Result<String, String> {
     let (repo, _) = code_repo(cwd).map_err(|why| format!("no team memory here: {why}"))?;
     let web = short(&repo.identity);
-    if memory_repo(home, &repo.identity).is_none() && !dir(home).join(&repo.identity).exists() {
-        return Ok(format!("Team memory was not on for {web}.\n"));
+    let line = extract::setting(&extract::settings_text(home), "team").unwrap_or_default();
+    let was_on = line.split(',').any(|entry| is_entry_of(&repo.identity, entry)) || dir(home).join(&repo.identity).exists();
+    let not_on = format!("Team memory was not on for {web}.\n");
+    if !was_on && !dir(home).exists() {
+        return Ok(not_on);
     }
-    forget(home, &repo.identity).map_err(|e| format!("Monot could not turn team memory off for {web}: {e}"))?;
+    let cleaned = forget(home, &repo.identity).map_err(|e| format!("Monot could not end the turn off for {web}: {e}"))?;
     let kept = match index::files(&home.join("repos").join(&repo.identity), false).len() {
         0 => String::new(),
         n => format!(" and kept your own {n}"),
     };
-    Ok(format!("Team memory is off for {web}.\nMonot deleted the team's memories from this machine{kept}.\n"))
+    let text = if was_on { format!("Team memory is off for {web}.\nMonot deleted the team's memories from this machine{kept}.\n") } else { not_on };
+    Ok(text + if cleaned { "" } else { "A job of Monot still uses the copy of the memory repo. To delete the copy, run monot team off again in a minute.\n" })
 }
 
 #[cfg(test)]
@@ -1374,6 +1406,8 @@ mod tests {
             ("# team = x\n\npick = true # yes\n", "# team = x\n\npick = true # yes\nteam = \"github.com/acme/web git@h:a/b\"\n", "# team = x\n\npick = true # yes\n"),
             ("a = 1\n team = \"x broken, github.com/acme/web git@h:old/b, y z\"   # note\nb = 2\nteam = \"second\"\n", "a = 1\nteam = \"x broken, github.com/acme/web git@h:a/b, y z\" # note\nb = 2\nteam = \"second\"\n", "a = 1\nteam = \"x broken, y z\" # note\nb = 2\nteam = \"second\"\n"),
             ("team = \"github.com/acme/web git@h:a/b\"\nlast = 1\n", "team = \"github.com/acme/web git@h:a/b\"\nlast = 1\n", "last = 1\n"),
+            ("a = 1\nteam = \"github.com/acme/web git@h:a/b\" # keep this note\nb = 2\n", "a = 1\nteam = \"github.com/acme/web git@h:a/b\" # keep this note\nb = 2\n", "a = 1\n# keep this note\nb = 2\n"),
+            ("team = \"github.com/acme/web missing, x y, GitHub.com/Acme/Web git@h:c/d, github.com/acme/web git@h:a/b\"\n", "team = \"github.com/acme/web git@h:a/b, x y\"\n", "team = \"x y\"\n"),
             ("team = \"\"\n", "team = \"github.com/acme/web git@h:a/b\"\n", ""),
             ("team = github.com/acme/api git@h:a/b # c\n", "team = \"github.com/acme/api git@h:a/b, github.com/acme/web git@h:a/b\" # c\n", "team = \"github.com/acme/api git@h:a/b\" # c\n"),
         ] {
