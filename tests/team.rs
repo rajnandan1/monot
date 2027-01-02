@@ -3074,3 +3074,119 @@ fn a_memory_without_a_time_of_its_own_goes_out_of_sight_too() {
     ben.joins();
     assert_eq!((ben.hidden(), ben.sees()), (vec![ben.address("b")], vec![asha.address("a")]));
 }
+
+/// The word and the text of the `team` line of `monot doctor`, or two empty strings without one.
+fn doctor_team(p: &Person) -> (String, String) {
+    let text = p.run(&["doctor"]).1;
+    let line = text.lines().find(|l| l.split_whitespace().nth(1) == Some("team")).unwrap_or_default();
+    let (word, rest) = line.split_once(' ').unwrap_or_default();
+    (word.to_string(), rest.trim_start().trim_start_matches("team").trim_start().to_string())
+}
+
+/// Puts the time of the last job that ended well this many days back.
+fn last_success_was(p: &Person, days: u64) {
+    let path = p.team().join("state.json");
+    let mut state: Value = serde_json::from_str(&read(&path)).unwrap();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+    state["repos"][WEB]["ok_at"] = json!(now - days * 86_400_000);
+    put(&path, &state.to_string());
+}
+
+#[test]
+fn doctor_says_if_team_memory_is_on_and_starts_no_git_or_gh_for_it() {
+    let town = Town::new("doctor-on");
+    let ben = town.ben();
+    let off = "off for acme/web. To turn it on, run this command with the name of your team's private memory repo: monot team acme/monot-memory";
+    assert_eq!(doctor_team(&ben), ("ok".into(), off.into()));
+
+    ben.gh_user("ben-ito", "private");
+    ben.on();
+    let (git_calls, gh) = (ben.count_git(), read(&ben.root.join("gh-calls")));
+    assert_eq!(doctor_team(&ben), ("ok".into(), "on for acme/web, through acme/monot-memory. Last received just now.".into()));
+    // The one call is the `repo` line's, which asks for the branch.
+    assert_eq!((read(&git_calls).as_str(), read(&ben.root.join("gh-calls"))), ("symbolic-ref -q HEAD\n", gh));
+    fs::remove_file(ben.root.join("bin/git")).unwrap();
+
+    let config = read(&ben.web.join(".git/config"));
+    put(&ben.web.join(".git/config"), "[core]\n\tbare = false\n");
+    let no_origin = "off: this repo has no remote named origin, so its name is different on each machine.";
+    assert_eq!(doctor_team(&ben), ("ok".into(), no_origin.into()));
+    put(&ben.web.join(".git/config"), "[remote \"origin\"]\n\turl = git@github.com:acme/we@b.git\n");
+    assert_eq!(doctor_team(&ben), ("ok".into(), "off: Monot cannot use the address of this repo's origin.".into()));
+    put(&ben.web.join(".git/config"), &config);
+
+    fs::rename(ben.web.join(".git"), ben.root.join("kept")).unwrap();
+    assert_eq!(doctor_team(&ben), (String::new(), String::new()));
+}
+
+/// One try that did not work can be a computer without a network. It is a fault a day after the last job that worked.
+#[test]
+fn doctor_fails_for_an_error_that_lasts_and_not_for_one_try() {
+    let town = Town::new("doctor-error");
+    let ben = town.ben();
+    ben.gh_user("ben-ito", "private");
+    ben.on();
+    let real = std::env::var("PATH").unwrap();
+    program(&ben.root.join("bin/git"), &format!("#!/bin/sh\ncase \"$*\" in *' fetch '*) echo 'ssh: Could not resolve hostname github.com' >&2; exit 128;; esac\nPATH='{real}' exec git \"$@\"\n"));
+    ben.job();
+    let on = "on for acme/web, through acme/monot-memory. Last received just now.";
+    let error = "Could not reach github.com just now. Monot tries again at your next session.";
+    assert_eq!(doctor_team(&ben), ("ok".into(), format!("{on} {error}")));
+    last_success_was(&ben, 2);
+    assert_eq!(doctor_team(&ben), ("fail".into(), format!("{on} {error} To see what to change, run: monot team {MEMORY}")));
+    fs::remove_file(ben.root.join("bin/git")).unwrap();
+    ben.job();
+    assert_eq!(doctor_team(&ben), ("ok".into(), on.into()));
+
+    // Each job receives, and no push ever works.
+    last_success_was(&ben, 2);
+    ben.own("fact", "gotcha", "", &alone(1));
+    program(&town.server().join("hooks/pre-receive"), "#!/bin/sh\nexit 1\n");
+    ben.job();
+    let (word, text) = doctor_team(&ben);
+    assert!(word == "fail" && text.contains("acme/monot-memory did not take a push just now."), "{word} {text}");
+}
+
+#[test]
+fn doctor_fails_for_each_reason_that_stops_sending() {
+    let town = Town::new("doctor-stops");
+    let asha = town.asha();
+    asha.gh_user("asha-rao", "private");
+    asha.joins();
+    asha.gh_user("asha-rao", "public");
+    asha.own("fact", "gotcha", "", &alone(1));
+    asha.job();
+    let (word, text) = doctor_team(&asha);
+    assert!(word == "fail" && text.contains("acme/monot-memory was public, so Monot sent nothing just now.") && text.ends_with(" Make acme/monot-memory private on GitHub."), "{word} {text}");
+    asha.gh_user("asha-rao", "private");
+
+    let path = asha.monot().join("extract.toml");
+    let (toml, send) = (asha.toml(), "Monot sends nothing from this machine, because");
+    put(&path, &format!("{toml}extract = false\n"));
+    asha.job();
+    let (word, text) = doctor_team(&asha);
+    assert!(word == "ok" && text.ends_with(&format!(" {send} extract = false is in extract.toml.")), "{word} {text}");
+    put(&path, &format!("{toml}provider = \"made-up\"\n"));
+    let (word, text) = doctor_team(&asha);
+    assert!(word == "fail" && text.ends_with(&format!(" {send} it cannot use your settings: unknown provider made-up in extract.toml.")), "{word} {text}");
+
+    // A memory without an answer makes the job test the model.
+    put(&path, &format!("{toml}model = \"claude-other\"\n"));
+    asha.own("fact-2", "gotcha", "", &alone(2));
+    asha.job();
+    let (word, text) = doctor_team(&asha);
+    let model = format!(" The model claude-other did not pass Monot's test, so Monot sends nothing that it would have to check. To use a tested model, write this line in {}: model = \"claude-sonnet-5-5\"", path.display());
+    assert!(word == "fail" && text.ends_with(&model), "{word} {text}");
+    put(&path, &toml);
+
+    town.commit(&[("monot.json", "100644", b"{\"format\": 2}")], ASHA_MAIL);
+    asha.job();
+    let (word, text) = doctor_team(&asha);
+    assert!(word == "fail" && text.contains("acme/monot-memory needs a newer Monot. Update Monot: curl "), "{word} {text}");
+
+    let state = asha.team().join("state.json");
+    put(&state, &read(&state).replace("\"folder\":", "\"lost\":"));
+    let (word, text) = doctor_team(&asha);
+    let lost = format!(" This machine lost its folder in acme/monot-memory, so Monot sends nothing from here. To start a new folder, run this command: monot team {MEMORY}");
+    assert!(word == "fail" && text.ends_with(&lost), "{word} {text}");
+}

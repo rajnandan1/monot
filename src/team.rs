@@ -62,6 +62,11 @@ const TRIES: u64 = 20;
 /// So many refused pushes on a tip that did not move are no race with another person.
 const REFUSALS: u32 = 4;
 const MAIN: &str = "refs/heads/main";
+/// A job that does not work can be one try without a network, so it is a fault this long after the last one that did.
+const GRACE_MS: u64 = 86_400_000;
+const NO_ORIGIN: &str = "this repo has no remote named origin, so its name is different on each machine";
+const BAD_ORIGIN: &str = "Monot cannot use the address of this repo's origin";
+const TURN_ON: &str = "To turn it on, run this command with the name of your team's private memory repo:";
 
 /// Nothing of this machine's settings can start a hook, a signing program or a question.
 /// A strange path in the history stops no fetch, because Monot checks each path itself.
@@ -1213,9 +1218,12 @@ pub fn job() -> crate::Result<()> {
     tidy(&home);
     // Only numbers: no address, no name and no text of a memory.
     let mut event = json!({"event": "team", "failed": 0});
-    if let Err(fail) = exchange(&home, &repo, &address, &input, &mut event) {
-        note(&home, &repo.identity, json!({"error": fail.why(&address), "error_at": crate::now_ms() as u64, "update": fail == Fail::Newer}))?;
-        event["failed"] = json!(1);
+    match exchange(&home, &repo, &address, &input, &mut event) {
+        Ok(()) => note(&home, &repo.identity, json!({"ok_at": crate::now_ms() as u64}))?,
+        Err(fail) => {
+            note(&home, &repo.identity, json!({"error": fail.why(&address), "error_at": crate::now_ms() as u64, "update": fail == Fail::Newer, "public": fail == Fail::Public}))?;
+            event["failed"] = json!(1);
+        }
     }
     if event["failed"] == 1 || event["people"].is_number() {
         crate::log(event);
@@ -1273,11 +1281,11 @@ fn get(home: &Path, repo: &git::Repo, address: &Address, clone: &Bare, tip: Opti
 fn code_repo(cwd: &Path) -> Result<(git::Repo, String), String> {
     let repo = git::Repo::find(&cwd.to_string_lossy())
         .ok_or("this folder is not in a Git repo.\nGo to your copy of the code repo, then run this command again.")?;
-    let origin = repo.origin().ok_or(
-        "this repo has no remote named origin, so its name is different on each machine.\nAdd one with this command, then run this command again:\n  git remote add origin <address>",
-    )?;
+    let origin = repo.origin().ok_or_else(|| {
+        format!("{NO_ORIGIN}.\nAdd one with this command, then run this command again:\n  git remote add origin <address>")
+    })?;
     if !is_code_repo(&repo.identity) {
-        return Err("Monot cannot use the address of this repo's origin.\nGive origin an https or ssh address, then run this command again.".into());
+        return Err(format!("{BAD_ORIGIN}.\nGive origin an https or ssh address, then run this command again."));
     }
     Ok((repo, origin))
 }
@@ -1383,7 +1391,7 @@ fn introduce(home: &Path, repo: &git::Repo, address: &Address, signer: &Signer, 
         write(&known)?;
     }
     sent?;
-    note(home, &repo.identity, json!({"name": author.name, "username": author.username, "error": ""}))?;
+    note(home, &repo.identity, json!({"name": author.name, "username": author.username, "error": "", "ok_at": crate::now_ms() as u64}))?;
     // The count is only for the screen, and the name is on the server already.
     let waiting = Sender::of(home, repo, address, &clone, &own, &got).ok().flatten().and_then(|sender| sender.waiting().ok()).map_or(0, |all| all.len());
     Ok((author, got.memories(&own), waiting))
@@ -1469,7 +1477,7 @@ pub fn status(home: &Path, cwd: &Path) -> Result<String, String> {
     let (repo, _) = code_repo(cwd).map_err(|why| format!("no team memory here: {why}"))?;
     let web = short(&repo.identity);
     let Some(address) = memory_repo(home, &repo.identity) else {
-        return Ok(format!("Team memory is off for {web}.\nTo turn it on, run this command with the name of your team's private memory repo:\n  monot team acme/monot-memory\n"));
+        return Ok(format!("Team memory is off for {web}.\n{TURN_ON}\n  monot team acme/monot-memory\n"));
     };
     let state = load(home)["repos"][&repo.identity].clone();
     let (sent, now) = (send::sent_to(&state, &address), crate::now_ms() as u64);
@@ -1484,6 +1492,56 @@ pub fn status(home: &Path, cwd: &Path) -> Result<String, String> {
 fn no_folder(address: &Address) -> String {
     format!("This machine lost its folder in {}, so Monot sends nothing from here.\nTo start a new folder, run this command:\n  monot team {}\n", address.name(), address.0)
 }
+/// The line of `monot doctor` for a repo, and whether it fails. Like `monot team`, it reads this disk and nothing else.
+pub fn report(home: &Path, repo: &git::Repo) -> (bool, String) {
+    // The identity of a repo without an origin is its path. `Repo::origin` can start Git, so this does not ask it.
+    let local = repo.main_checkout().map(|main| format!("local{}", main.display()));
+    if local.as_ref() == Some(&repo.identity) {
+        return (false, format!("off: {NO_ORIGIN}."));
+    }
+    if !is_code_repo(&repo.identity) {
+        return (false, format!("off: {BAD_ORIGIN}."));
+    }
+    let web = short(&repo.identity);
+    let Some(address) = memory_repo(home, &repo.identity) else {
+        return (false, format!("off for {web}. {TURN_ON} monot team acme/monot-memory"));
+    };
+    let state = load(home)["repos"][&repo.identity].clone();
+    let (sent_at, now) = (send::sent_to(&state, &address)["sent_at"].as_u64(), crate::now_ms() as u64);
+    let lost = stored_folder(home).is_none();
+    let why = if lost { no_folder(&address) } else { stopped(home, &state) };
+    // A person who turned extraction off chose to send nothing. Each other reason to send nothing is a fault.
+    let chosen = extract::Settings::load(home).is_ok_and(|s| !s.extract);
+    let (error, fix) = fault(&state, &address, now);
+    let head = format!("on for {web}, through {}.", address.name());
+    let text = one_line(&[head, last(&state, sent_at, now), why.clone(), fix].join("\n"));
+    (lost || error || !why.is_empty() && !chosen, text)
+}
+
+/// Whether the error of the last job is a fault, and what `monot doctor` adds so that a person can end it.
+fn fault(state: &Value, address: &Address, now: u64) -> (bool, String) {
+    let error = state["error"].as_str().unwrap_or("");
+    if error.is_empty() {
+        (false, String::new())
+    } else if state["update"] == true {
+        // `last` names the update already.
+        (true, String::new())
+    } else if state["public"] == true {
+        (true, format!("Make {} private on GitHub.", address.name()))
+    } else if now.saturating_sub(state["ok_at"].as_u64().unwrap_or(0)) <= GRACE_MS {
+        (false, String::new())
+    } else if error == Fail::NoAnswer.why(address) {
+        (true, "Make sure that your coding agent can call its model, which the login line checks.".into())
+    } else {
+        (true, format!("To see what to change, run: monot team {}", address.0))
+    }
+}
+
+/// The lines of a text as the one line that `monot doctor` gives each check.
+fn one_line(text: &str) -> String {
+    text.lines().map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
 
 /// Why this machine sends nothing, and what changes that.
 fn stopped(home: &Path, state: &Value) -> String {
