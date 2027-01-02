@@ -1201,5 +1201,6 @@ fn a_codex_session_that_goes_elsewhere_checks_no_memory_for_the_team() {
         w.run(&["team", "--job"], &input.to_string());
     }
     assert_eq!((w.log("team").len(), w.calls()), (3, 0));
+    assert!(w.log("team").iter().all(|line| line["failed"] == 0), "no fault of the team memory: {}", w.log_text());
     assert!(clean_env::paths_of(&server).is_empty());
 }

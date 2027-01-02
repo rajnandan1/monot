@@ -274,7 +274,7 @@ impl<'a> Sender<'a> {
         let (server, records) = (self.server(tip)?, self.state()["files"].clone());
         // What goes out of a public memory repo may still go out of it.
         let (sends, now) = (self.goes_on() && self.seen.get() != Some(Seen::Public), crate::now_ms() as u64);
-        let (mut files, mut marked) = (json!({}), json!({}));
+        let (mut files, mut marked) = (json!({}), vec![]);
         for (name, verdict) in self.survey_with_gone(&records)? {
             let path = format!("{name}.md");
             match (step(&verdict, &records[&name], server.get(&name).map(String::as_str)), verdict) {
@@ -283,7 +283,7 @@ impl<'a> Sender<'a> {
                     change.files.insert(path, out.file);
                 }
                 (Step::Take, _) => change.gone.push(path),
-                (Step::Mark, Verdict::Send(out)) => marked[&name] = json!({"text": out.item.key(), "out": true}),
+                (Step::Mark, Verdict::Send(out)) => marked.push((name, out.item.key())),
                 _ => {}
             }
         }
@@ -320,15 +320,15 @@ impl<'a> Sender<'a> {
     }
 
     /// Notes the texts that somebody took out or changed on the server. They go again when their text changes.
-    fn mark(&self, marked: &Value) -> Result<(), Fail> {
-        let all = marked.as_object().filter(|all| !all.is_empty());
-        all.map_or(Ok(()), |all| {
-            self.change(|state| {
-                for (name, mark) in all {
-                    let record = object(object(state, "files"), name);
-                    (record["text"], record["out"]) = (mark["text"].clone(), json!(true));
-                }
-            })
+    fn mark(&self, marked: &[(String, String)]) -> Result<(), Fail> {
+        if marked.is_empty() {
+            return Ok(());
+        }
+        self.change(|state| {
+            for (name, text) in marked {
+                let record = object(object(state, "files"), name);
+                (record["text"], record["out"]) = (json!(text), json!(true));
+            }
         })
     }
 
