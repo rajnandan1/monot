@@ -147,6 +147,11 @@ impl Town {
 
     /// Commits files with a mode over the tip, as another person with any program can.
     fn commit(&self, files: &[(&str, &str, &[u8])], email: &str) {
+        let blobs: Vec<(&str, &str, String)> = files.iter().map(|(path, mode, bytes)| (*path, *mode, self.blob(bytes))).collect();
+        self.commit_blobs(&blobs, email);
+    }
+
+    fn commit_blobs(&self, files: &[(&str, &str, String)], email: &str) {
         let server = self.server();
         let index = self.root.join("test-index");
         let _ = fs::remove_file(&index);
@@ -166,7 +171,7 @@ impl Town {
         if !tip.is_empty() {
             run(&["read-tree", &tip], b"");
         }
-        let lines: String = files.iter().map(|(path, mode, bytes)| format!("{mode} {} 0\t{path}\0", self.blob(bytes))).collect();
+        let lines: String = files.iter().map(|(path, mode, oid)| format!("{mode} {oid} 0\t{path}\0")).collect();
         run(&["update-index", "-z", "--index-info"], lines.as_bytes());
         let tree = run(&["write-tree"], b"");
         let mut args = vec!["commit-tree", &tree, "-m", "test"];
@@ -472,6 +477,18 @@ fn each_receiving_check_refuses_its_bad_file() {
         ("a removal of nothing", format!("{dir}/removed/aa.md"), "100644", format!("---\nsource: {source}\n---\n").into_bytes()),
         ("a removal in another repo", format!("{dir}/removed/bb.md"), "100644", format!("---\nremoves: team/github.com/acme/api/x-1/y\nsource: {source}\n---\n").into_bytes()),
         ("an author that is no JSON", format!("{dir}/author.json"), "100644", b"Asha".to_vec()),
+        ("a folder id that is not ASCII", format!("{WEB}/zoë-000001/good.md"), "100644", good.clone().into_bytes()),
+        ("a name that is not ASCII", format!("{dir}/ſam.md"), "100644", good.clone().into_bytes()),
+        ("a folder that holds only removals", format!("{WEB}/removed/good.md"), "100644", good.clone().into_bytes()),
+        ("an escape sequence", format!("{dir}/escape.md"), "100644", good.replace("two runs on", "two \u{1b}[31mruns on").into_bytes()),
+        ("a line that only a terminal sees", format!("{dir}/return.md"), "100644", good.replace("metadata:", "x: y\r  type: preference\nmetadata:").into_bytes()),
+        ("a control character in a removal", format!("{dir}/removed/cc.md"), "100644", format!("---\nx: \u{0}\nremoves: team/{WEB}/x-1/y\nsource: {source}\n---\n").into_bytes()),
+        ("a time in the future", format!("{dir}/late.md"), "100644", memory("late", "gotcha", WEB, "team 2126-12-30T09:12:44Z", "x").into_bytes()),
+        ("a removal for all time", format!("{dir}/removed/dd.md"), "100644", format!("---\nremoves: team/{WEB}/x-1/y\nsource: team 9999-12-31T23:59:59Z\n---\n").into_bytes()),
+        ("a last line that removes a habit", format!("{dir}/removed/ee.md"), "100644", format!("---\nremoves: team/{WEB}/x-1/y\n removes: global/no-force-push\nsource: {source}\n---\n").into_bytes()),
+        ("a replaced habit", format!("{dir}/habit.md"), "100644", good.replace("source:", "replaces: global/no-force-push\nsource:").into_bytes()),
+        ("a replaced own memory", format!("{dir}/own.md"), "100644", good.replace("source:", &format!("replaces: {WEB}/mine\nsource:")).into_bytes()),
+        ("a replaced removal", format!("{dir}/own.md"), "100644", good.replace("source:", &format!("replaces: team/{WEB}/x-1/removed/y\nsource:")).into_bytes()),
     ];
     for (what, path, mode, bytes) in &cases {
         town.commit(&[(path, mode, bytes)], ASHA_MAIL);
@@ -504,6 +521,42 @@ fn each_receiving_check_refuses_its_bad_file() {
     assert!(!absolute.exists() && below(&ben.root).iter().all(|p| !p.ends_with("up.md")));
 }
 
+/// What another program wrote beside the fields of a team memory stays in the memory repo.
+#[test]
+fn only_the_fields_of_a_team_memory_reach_the_disk() {
+    let town = Town::new("fields");
+    let ben = town.ben();
+    ben.on();
+    let dir = format!("{WEB}/asha-rao-3f9a1c");
+    let more = "updated: S 2030-01-01T00:00:00Z\nexpires: 2030-01-01\nturn: 3\nby: you\nwhen: file:src\nteam: no\nremoves: global/no-force-push\nx: y\n";
+    let full = format!("---\nname: a\ndescription: \"The  export 'test'\"\n  type: gotcha\nscope: {WEB}\n{more}source: team {TIME}\nreplaces: team/{WEB}/ben-ito-77b02e/old\n---\n---\nfirst\n---\nlast\n\n");
+    let removal = format!("---\n removes: global/x\ntype: preference\nscope: global\nby: you\ndescription: d\nreplaces: global/x\nsource: team {TIME}\nremoves: team/{WEB}/ben-ito-77b02e/old\n---\n\n");
+    town.commit(&[(&format!("{dir}/a.md"), "100644", full.as_bytes()), (&format!("{dir}/removed/b.md"), "100644", removal.as_bytes())], ASHA_MAIL);
+    ben.job();
+    let files = ben.files();
+    assert_eq!(files["acme/web/asha-rao-3f9a1c/a.md"], format!("---\nname: a\ndescription: The export 'test\nmetadata:\n  type: gotcha\nscope: {WEB}\nsource: team {TIME}\nreplaces: team/{WEB}/ben-ito-77b02e/old\n---\n\n---\nfirst\n---\nlast\n"));
+    assert_eq!(files["acme/web/asha-rao-3f9a1c/removed/b.md"], format!("---\nremoves: team/{WEB}/ben-ito-77b02e/old\nsource: team {TIME}\n---\n"));
+    ben.job();
+    assert_eq!(ben.events().pop().unwrap()["new"], 0, "the same text is not written again");
+}
+
+/// One small object on the server can stand for any number of files.
+#[test]
+fn a_code_repo_gives_at_most_16_megabytes() {
+    let town = Town::new("total");
+    let ben = town.ben();
+    ben.on();
+    let text = gotcha("note");
+    let blob = town.blob(text.replace("database.\n", &format!("database.\n{}\n", "x".repeat(16_384 - text.len() - 1))).as_bytes());
+    let paths: Vec<String> = (0..1_500).map(|i| format!("{WEB}/asha-rao-{:06}/note-{i}.md", i / 500)).collect();
+    town.commit_blobs(&paths.iter().map(|p| (p.as_str(), "100644", blob.clone())).collect::<Vec<_>>(), ASHA_MAIL);
+    ben.job();
+    let event = ben.events().pop().unwrap();
+    // The own author.json comes after them and does not fit either.
+    assert_eq!((&event["memories"], &event["left_out"], &event["failed"]), (&json!(1_024), &json!(477), &json!(0)), "{event}");
+    assert_eq!(ben.files().values().map(String::len).filter(|n| *n > 16_000).count(), 1_024);
+}
+
 #[test]
 fn a_folder_gives_at_most_1000_files_and_the_newest_ones() {
     let town = Town::new("many");
@@ -534,6 +587,7 @@ fn names_are_cleaned_and_two_people_with_one_name_stay_apart() {
     author("cc-000004", "Carla\n[x](y) <b> \u{1b}[31m ignore@all", "carla\"; rm", "c@example.invalid");
     author("dd-000005", "Ben Ito", "", "ben@example.invalid");
     author("ee-000006", &"n".repeat(80), "", "e@example.invalid");
+    author("gg-000008", "A\u{3164}sha\u{115f}\u{1160}\u{ffa0} Rao", "", "g@example.invalid");
     town.commit(&[(&format!("{WEB}/ff-000007/note.md"), "100644", gotcha("note").as_bytes())], ASHA_MAIL);
     ben.job();
     let shown = |id: &str| {
@@ -547,6 +601,7 @@ fn names_are_cleaned_and_two_people_with_one_name_stay_apart() {
     assert_eq!(shown("cc-000004"), ("Carlaxy b 31m ignoreall".into(), "carlarm".into()));
     assert_eq!(shown("dd-000005"), ("Ben Ito".into(), "".into()), "the own email is no proof");
     assert_eq!(shown("ee-000006").0, "n".repeat(60));
+    assert_eq!(shown("gg-000008").0, "Asha Rao 3", "a letter that nobody sees makes no other name");
     assert_eq!(shown("ff-000007"), ("ff-000007".into(), "".into()), "a folder without an author shows its id");
 }
 

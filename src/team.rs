@@ -4,6 +4,7 @@
 //! The memory repo is not trusted. Monot reads it in a bare clone and never checks it out, and only a file that passes
 //! every check below reaches the disk, in `team/<code repo>/<folder id>/`.
 
+use crate::index::Memory;
 use crate::scan::Scanner;
 use crate::update::{self, RunError};
 use crate::{extract, git, index, record};
@@ -34,6 +35,10 @@ const FORMAT: u64 = 1;
 const MAX_BYTES: u64 = 16 * 1024;
 /// The files of one folder, newest first.
 const MAX_FILES: usize = 1000;
+/// The files of one code repo together, by the sizes that the server's tree gives. Equal files cost a server nothing.
+const MAX_TOTAL: u64 = 16 * 1024 * 1024;
+/// How far the clock of another machine can be ahead, in milliseconds. A later time would hide a memory for ever.
+const AHEAD: u64 = 86_400_000;
 /// The files that one Git call reads into memory.
 const BATCH: usize = 500;
 const NAME_CHARS: usize = 60;
@@ -239,10 +244,15 @@ fn own_folder(home: &Path, author: &Author) -> std::io::Result<String> {
         return Ok(id);
     }
     let base = if author.username.is_empty() { &author.name } else { &author.username };
-    let base: String = base.chars().take(57).collect();
-    let id = format!("{}-{:06x}", index::name_of(&base), random()? & 0xff_ffff);
+    let id = format!("{}-{:06x}", ascii_name(base), random()? & 0xff_ffff);
     save(home, |state| state["folder"] = json!(id))?;
     Ok(id)
+}
+
+/// The start of a folder id. A letter that is not ASCII is left out, and a name of only such letters is `teammate`.
+fn ascii_name(name: &str) -> String {
+    let base: String = name.chars().map(|c| if c.is_ascii() { c } else { ' ' }).take(57).collect();
+    index::name_of(if base.contains(|c: char| c.is_alphanumeric()) { &base } else { "teammate" })
 }
 
 fn random() -> std::io::Result<u64> {
@@ -685,28 +695,31 @@ enum Place<'a> {
 }
 
 fn place<'a>(repo: &str, path: &'a str) -> Option<Place<'a>> {
-    let parts: Vec<&str> = path.strip_prefix(repo)?.strip_prefix('/')?.split('/').collect();
+    let (id, file) = path.strip_prefix(repo)?.strip_prefix('/')?.split_once('/')?;
+    // In the folder of a code repo below another one, `removed` is the folder of a person's removals.
+    if !is_name(id) || id == "removed" {
+        return None;
+    }
     let stem = |file: &'a str| file.strip_suffix(".md").filter(|stem| is_name(stem));
-    match parts[..] {
-        [id, "author.json"] if is_name(id) => Some(Place::Author(id)),
-        [id, file] if is_name(id) => Some(Place::Memory(id, stem(file)?)),
-        [id, "removed", file] if is_name(id) => Some(Place::Removal(id, stem(file)?)),
-        _ => None,
+    match file.strip_prefix("removed/") {
+        Some(file) => Some(Place::Removal(id, stem(file)?)),
+        None if file == "author.json" => Some(Place::Author(id)),
+        None => Some(Place::Memory(id, stem(file)?)),
     }
 }
 
 /// A folder id or the stem of a memory: equal to its own `name_of` form, so it holds no dot, slash or control character.
-/// The bytes leave room for an ending in the 255 that a disk takes.
+/// Only ASCII, because a disk can take two other names for one.
 fn is_name(text: &str) -> bool {
-    text.len() <= 240 && index::name_of(text) == text
+    text.is_ascii() && index::name_of(text) == text
 }
 
 fn small_file(item: &Item) -> bool {
     item.mode == "100644" && item.size.is_some_and(|size| size <= MAX_BYTES)
 }
 
-/// The time in milliseconds of `team 2026-12-30T09:12:44Z`, also with milliseconds.
-fn source_time(source: &str) -> Option<u64> {
+/// The time in milliseconds of `team 2026-12-30T09:12:44Z`, also with milliseconds. It is not more than a day after `now`.
+fn source_time(source: &str, now: u64) -> Option<u64> {
     let stamp = source.strip_prefix("team ")?;
     let secs = record::parse_iso(stamp)?;
     let ms = match stamp.get(19..)? {
@@ -714,22 +727,36 @@ fn source_time(source: &str) -> Option<u64> {
         rest => rest.strip_prefix('.')?.strip_suffix('Z').filter(|ms| ms.len() == 3)?.parse().ok()?,
     };
     // A day such as 2026-02-31 reads as another one.
-    (record::iso(secs)[..19] == stamp[..19]).then_some(secs * 1000 + ms)
+    Some(secs * 1000 + ms).filter(|at| record::iso(secs)[..19] == stamp[..19] && *at <= now + AHEAD)
 }
 
-/// The time of a memory that may come in: a decision, gotcha or pointer of this code repo.
-fn memory_time(repo: &str, text: &str) -> Option<u64> {
+/// Whether an address names a memory of a folder of this code repo.
+fn is_memory(repo: &str, address: &str) -> bool {
+    address.strip_prefix("team/").is_some_and(|path| matches!(place(repo, &format!("{path}.md")), Some(Place::Memory(..))))
+}
+
+/// A text without a control character, which a terminal or an assistant reads in its own way. Lines can end as on Windows.
+fn is_plain(text: &str) -> bool {
+    text.replace("\r\n", "\n").chars().all(|c| !c.is_control() || c == '\n' || c == '\t')
+}
+
+/// A memory that may come in: a decision, gotcha or pointer of this code repo. Gives its time and the text for the disk,
+/// which holds only the fields that the checks and the assistant read.
+fn memory_file(repo: &str, text: &str, now: u64) -> Option<(u64, String)> {
     let m = index::parse(text);
     let sent = ["decision", "gotcha", "pointer"].contains(&m.kind.as_str()) && m.scope == repo;
-    source_time(&m.source).filter(|_| sent)
+    let ms = source_time(&m.source, now).filter(|_| sent && (m.replaces.is_empty() || is_memory(repo, &m.replaces)))?;
+    // `parse` takes the quotes off both ends of a value, so none can stand there.
+    let value = |v: &str| index::squash(v).trim_matches([' ', '"', '\'']).to_string();
+    let (name, description) = (value(&m.name), value(&m.description));
+    Some((ms, index::render(&Memory { name, description, kind: m.kind, scope: m.scope, source: m.source, replaces: m.replaces, body: m.body, ..Memory::default() })))
 }
 
-/// The time of a removal file: it names a memory of a folder of this code repo, and has no body.
-fn removal_time(repo: &str, text: &str) -> Option<u64> {
+/// A removal file names a memory of a folder of this code repo, and has no body. Gives its time and the text for the disk.
+fn removal_file(repo: &str, text: &str, now: u64) -> Option<(u64, String)> {
     let m = index::parse(text);
-    let removes = text.lines().find_map(|l| l.strip_prefix("removes:"))?.trim();
-    let named = matches!(place(repo, &format!("{}.md", removes.strip_prefix("team/")?)), Some(Place::Memory(..)));
-    source_time(&m.source).filter(|_| named && m.body.is_empty())
+    let ms = source_time(&m.source, now).filter(|_| m.body.is_empty() && is_memory(repo, &m.removes))?;
+    Some((ms, format!("---\nremoves: {}\nsource: {}\n---\n", m.removes, m.source)))
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -753,9 +780,11 @@ impl Author {
     }
 }
 
-/// A name goes into the context of an assistant, so only letters, digits, spaces and `.-'` stay.
+/// A name goes into the context of an assistant, so only letters, digits, spaces and `.-'` stay. Four letters of Hangul
+/// show as nothing.
 fn clean_name(name: &str) -> String {
-    let kept: String = name.chars().filter(|c| c.is_alphanumeric() || " .-'".contains(*c)).collect();
+    let unseen = ['\u{115f}', '\u{1160}', '\u{3164}', '\u{ffa0}'];
+    let kept: String = name.chars().filter(|c| c.is_alphanumeric() && !unseen.contains(c) || " .-'".contains(*c)).collect();
     let kept = kept.split_whitespace().collect::<Vec<_>>().join(" ");
     kept.chars().take(NAME_CHARS).collect::<String>().trim_end().to_string()
 }
@@ -796,30 +825,47 @@ struct Received {
 }
 
 impl Received {
+    /// The files to read, by their paths, sizes and modes. Counts the memories of the own folder and what is left out.
+    fn sift<'a>(&mut self, repo: &str, own: &str, all: &'a [Item]) -> Vec<&'a Item> {
+        let (mut wanted, mut total) = (vec![], 0);
+        for item in all {
+            let size = item.size.unwrap_or(0);
+            match place(repo, &item.path).filter(|_| small_file(item)) {
+                Some(Place::Memory(id, _)) if id == own => self.sent += 1,
+                Some(_) if total + size <= MAX_TOTAL => {
+                    total += size;
+                    wanted.push(item);
+                }
+                _ => self.left_out += 1,
+            }
+        }
+        wanted
+    }
+
     /// Reads and checks files that are small enough, and counts each one that a check refuses.
     fn take_all(&mut self, clone: &Bare, repo: &str, wanted: &[&Item]) -> Result<(), Fail> {
-        let scanner = Scanner::new();
+        let (scanner, now) = (Scanner::new(), crate::now_ms() as u64);
         for batch in wanted.chunks(BATCH) {
             for (item, bytes) in batch.iter().zip(clone.read(batch)?) {
-                self.left_out += usize::from(self.accept(repo, &item.path, &bytes, &scanner).is_none());
+                self.left_out += usize::from(self.accept(repo, &item.path, &bytes, &scanner, now).is_none());
             }
             self.trim();
         }
         Ok(())
     }
 
-    fn accept(&mut self, repo: &str, path: &str, bytes: &[u8], scanner: &Scanner) -> Option<()> {
-        let text = std::str::from_utf8(bytes).ok().filter(|text| scanner.redact(text).1.is_empty())?;
-        let (id, file) = match place(repo, path)? {
+    fn accept(&mut self, repo: &str, path: &str, bytes: &[u8], scanner: &Scanner, now: u64) -> Option<()> {
+        let text = std::str::from_utf8(bytes).ok().filter(|text| is_plain(text) && scanner.redact(text).1.is_empty())?;
+        let (id, path, (ms, text)) = match place(repo, path)? {
             Place::Author(id) => {
                 let author = Author::parse(text)?;
                 self.folders.entry(id.into()).or_default().author = Some(author);
                 return Some(());
             }
-            Place::Memory(id, stem) => (id, (format!("{stem}.md"), memory_time(repo, text)?, text.to_string())),
-            Place::Removal(id, stem) => (id, (format!("removed/{stem}.md"), removal_time(repo, text)?, text.to_string())),
+            Place::Memory(id, stem) => (id, format!("{stem}.md"), memory_file(repo, text, now)?),
+            Place::Removal(id, stem) => (id, format!("removed/{stem}.md"), removal_file(repo, text, now)?),
         };
-        self.folders.entry(id.into()).or_default().files.push(file);
+        self.folders.entry(id.into()).or_default().files.push((path, ms, text));
         Some(())
     }
 
@@ -877,14 +923,8 @@ fn receive(clone: &Bare, tip: Option<&str>, repo: &str, own: &str) -> Result<Rec
         return Ok(got);
     };
     clone.has_format(tip)?;
-    let (mut wanted, all) = (vec![], clone.list(tip, &format!("{repo}/"))?);
-    for item in &all {
-        match place(repo, &item.path).filter(|_| small_file(item)) {
-            Some(Place::Memory(id, _)) if id == own => got.sent += 1,
-            Some(_) => wanted.push(item),
-            None => got.left_out += 1,
-        }
-    }
+    let all = clone.list(tip, &format!("{repo}/"))?;
+    let wanted = got.sift(repo, own, &all);
     got.take_all(clone, repo, &wanted)?;
     got.name(&clone.emails(tip, repo)?);
     Ok(got)
@@ -1230,6 +1270,7 @@ mod tests {
 
     const WEB: &str = "github.com/acme/web";
     const TIME: &str = "team 2026-12-30T09:12:44Z";
+    const NOW: u64 = 1_798_700_000_000;
 
     fn address(text: &str) -> Address {
         Address::parse(text).unwrap()
@@ -1315,8 +1356,12 @@ mod tests {
         }
         assert_eq!(place(WEB, "github.com/acme/website/b.md"), None);
         assert_eq!(place(WEB, "github.com/acme/api/a/b.md"), None);
-        // 64 letters of 4 bytes pass the form of a name, and no disk takes the file name.
-        assert!(is_name(&"a".repeat(64)) && !is_name(&"a".repeat(65)) && !is_name(&"𠀀".repeat(64)) && is_name(&"𠀀".repeat(60)));
+        assert!(is_name(&"a".repeat(64)) && !is_name(&"a".repeat(65)) && !is_name("zoë") && !is_name("ſam") && !is_name("한"));
+        for (name, id) in [("Asha Rao", "asha-rao"), ("Zoë May", "zo-may"), ("민준", "teammate"), ("", "teammate"), ("-", "teammate")] {
+            assert_eq!(ascii_name(name), id);
+            assert!(is_name(&format!("{}-77b02e", ascii_name(name))));
+        }
+        assert!(is_name(&format!("{}-77b02e", ascii_name(&"n".repeat(60)))));
     }
 
     #[test]
@@ -1330,11 +1375,13 @@ mod tests {
 
     #[test]
     fn a_source_holds_the_word_team_and_a_real_time() {
-        assert_eq!(source_time(TIME), Some(1_798_621_964_000));
-        assert_eq!(source_time("team 2026-12-30T09:12:44.120Z"), Some(1_798_621_964_120));
+        assert_eq!(source_time(TIME, NOW), Some(1_798_621_964_000));
+        assert_eq!(source_time("team 2026-12-30T09:12:44.120Z", NOW), Some(1_798_621_964_120));
+        assert_eq!((source_time(TIME, 1_798_621_964_000 - AHEAD), source_time(TIME, 1_798_621_963_999 - AHEAD)), (Some(1_798_621_964_000), None), "a day ahead is the most");
+        assert_eq!(source_time("team 9999-12-31T23:59:59Z", NOW), None);
         for bad in ["", "team", "team ", "S 2026-12-30T09:12:44Z", "team 2026-12-30", "team 2026-12-30T09:12:44", "team 2026-12-30T09:12:44+01:00", "team 2026-02-31T09:12:44Z", "team 2026-12-30T25:12:44Z", "team 2026-12-30T09:12:44Z x",
             "team 2026-12-30T09:12:44.12Z", "team 2026-12-30T09:12:44.1é", "team 1960-12-30T09:12:44Z", "team 2026-12-30 09:12:44Z"] {
-            assert_eq!(source_time(bad), None, "{bad}");
+            assert_eq!(source_time(bad, NOW), None, "{bad}");
         }
     }
 
@@ -1342,17 +1389,55 @@ mod tests {
     fn a_memory_and_a_removal_belong_to_the_code_repo() {
         let memory = |kind: &str, scope: &str| format!("---\nname: a\ndescription: d\nmetadata:\n  type: {kind}\nscope: {scope}\nsource: {TIME}\n---\n\nbody\n");
         for kind in ["decision", "gotcha", "pointer"] {
-            assert_eq!(memory_time(WEB, &memory(kind, WEB)), Some(1_798_621_964_000), "{kind}");
+            assert_eq!(memory_file(WEB, &memory(kind, WEB), NOW), Some((1_798_621_964_000, memory(kind, WEB))), "{kind}");
         }
         for (kind, scope) in [("preference", WEB), ("state", WEB), ("", WEB), ("gotcha", "global"), ("gotcha", "github.com/acme/api"), ("gotcha", "")] {
-            assert_eq!(memory_time(WEB, &memory(kind, scope)), None, "{kind} {scope}");
+            assert_eq!(memory_file(WEB, &memory(kind, scope), NOW), None, "{kind} {scope}");
         }
-        assert_eq!(memory_time(WEB, "a gotcha without frontmatter"), None);
+        assert_eq!(memory_file(WEB, "a gotcha without frontmatter", NOW), None);
         let removal = |removes: &str, body: &str| format!("---\nremoves: {removes}\nsource: {TIME}\n---\n{body}");
-        assert_eq!(removal_time(WEB, &removal("team/github.com/acme/web/ben-ito-77b02e/old", "")), Some(1_798_621_964_000));
+        let good = removal("team/github.com/acme/web/ben-ito-77b02e/old", "");
+        assert_eq!(removal_file(WEB, &good, NOW), Some((1_798_621_964_000, good)));
         for (removes, body) in [("team/github.com/acme/web/ben-ito-77b02e/old", "text"), ("github.com/acme/web/old", ""), ("team/github.com/acme/api/x/old", ""), ("team/github.com/acme/web/x/../y", ""), ("team/github.com/acme/web/x/removed/y", ""), ("", "")] {
-            assert_eq!(removal_time(WEB, &removal(removes, body)), None, "{removes} {body}");
+            assert_eq!(removal_file(WEB, &removal(removes, body), NOW), None, "{removes} {body}");
         }
+    }
+
+    /// The index reads from the disk what the checks read from the memory repo.
+    #[test]
+    fn the_written_text_reads_as_the_checked_one_and_stays_the_same() {
+        let bodies = ["", "b", "---", "---\nb", "b\n---\nname: x\n---\nc", "\n\n  b  \n\n", "a\r\nb", "removes: global/x"];
+        let values = ["", "d", "'d'", "\"a\" b \"c\"", "\" 'a\"", "' \" ' d '", "a: b", "---", " a \t b ", "\u{2028}a\u{2003}'"];
+        for (body, d) in bodies.iter().flat_map(|b| values.iter().map(move |d| (b, d))) {
+            let text = format!("---\nname: {d}\ndescription: {d}\ntype: gotcha\nscope: {WEB}\nsource: {TIME}\n---\n{body}");
+            let (_, disk) = memory_file(WEB, &text, NOW).unwrap();
+            let (came, read) = (index::parse(&text), index::parse(&disk));
+            assert_eq!((&read.kind, &read.scope, &read.source, &read.body), (&came.kind, &came.scope, &came.source, &came.body), "{text}");
+            assert_eq!(memory_file(WEB, &disk, NOW).unwrap().1, disk, "{text}");
+            assert_eq!((index::squash(&read.description), &read.name), (read.description.clone(), &read.description), "{text}");
+        }
+        for replaces in ["global/x", "github.com/acme/web/x", "team/github.com/acme/api/a-1/x", "team/github.com/acme/web/a-1/removed/x", "team/github.com/acme/web/x", "none"] {
+            assert_eq!(memory_file(WEB, &format!("---\ntype: gotcha\nscope: {WEB}\nsource: {TIME}\nreplaces: {replaces}\n---\n"), NOW), None, "{replaces}");
+        }
+    }
+
+    #[test]
+    fn a_plain_text_has_lines_and_tabs_and_no_other_control_character() {
+        assert!(is_plain("a\tb\r\nc\n") && is_plain("Zoë — 한"));
+        for bad in ["a\rb", "a\r", "\u{1b}[31m", "a\0", "\u{7f}", "\u{85}", "\u{8}"] {
+            assert!(!is_plain(bad), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_files_of_a_code_repo_fit_in_the_total() {
+        let item = |id: &str, n: usize, size| Item { mode: "100644".into(), oid: String::new(), size: Some(size), path: format!("{WEB}/{id}/n-{n}.md") };
+        let mut all: Vec<Item> = (0..1023).map(|n| item("a-1", n, MAX_BYTES)).collect();
+        all.extend([item("ben-2", 1, MAX_BYTES), item("c-3", 1, MAX_BYTES - 1), item("c-3", 2, 2), item("c-3", 3, 1), item("c-3", 4, 1)]);
+        let mut got = Received::default();
+        let wanted = got.sift(WEB, "ben-2", &all);
+        assert_eq!(wanted.iter().map(|i| i.size.unwrap()).sum::<u64>(), MAX_TOTAL, "to the last byte");
+        assert_eq!((wanted.len(), got.sent, got.left_out), (1025, 1, 2), "the own memories are not read");
     }
 
     #[test]
