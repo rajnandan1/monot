@@ -1,4 +1,4 @@
-use crate::{codex, opencode};
+use crate::{codex, opencode, team};
 use crate::index::IDENT;
 use crate::turn::{self, Event, Turn};
 use regex::Regex;
@@ -123,6 +123,21 @@ struct Typed {
     push_used: BTreeMap<String, Used>,
 }
 
+/// What came from teammates: the memories that this machine did not have before, and the used signal of each one that a
+/// recall line, a pick or a grep match put into a session.
+#[derive(Serialize, Default)]
+struct Team {
+    received: u64,
+    used: Used,
+}
+
+impl Team {
+    /// A row of a day with nothing of a teammate has no such field.
+    fn is_empty(&self) -> bool {
+        self.received == 0 && self.used.judged == 0
+    }
+}
+
 /// One local day's row: every field, in the order the rows file stores them.
 #[derive(Serialize, Default)]
 pub(crate) struct Row {
@@ -172,6 +187,8 @@ pub(crate) struct Row {
     grep_used: Used,
     model_tokens: ModelTokens,
     typed: Typed,
+    #[serde(skip_serializing_if = "Team::is_empty")]
+    team: Team,
     /// The same fields once more, over only the Codex sessions; a day without one has no such field.
     #[serde(skip_serializing_if = "Option::is_none")]
     codex: Option<Value>,
@@ -619,6 +636,7 @@ fn count(lines: &[&Value]) -> Row {
                 r.extraction_cost += e["cost"].as_f64().unwrap_or(0.0);
                 r.model_tokens.extraction.add(e);
             }
+            "team" => r.team.received += n(&e["received"]),
             "redacted" => r.redactions += 1,
             "mcp" => bump(&mut r.own_tool_calls, &e["tool"]),
             "update" => {
@@ -674,7 +692,7 @@ fn check_transcripts(
             checks.entry(sid).or_default().push((day, e));
         }
     }
-    let mut names = Names::default();
+    let (home, mut names) = (crate::home(), Names::default());
     let mut model_sessions: BTreeMap<(String, String), HashSet<&str>> = BTreeMap::new();
     let sids: std::collections::BTreeSet<&str> = checks.keys().chain(days_of.keys()).copied().collect();
     for sid in sids {
@@ -695,7 +713,7 @@ fn check_transcripts(
                     let Some((t, verdicts)) = injections_used(&s, e) else { continue };
                     let person = typed_by_person(&s.turns[t]);
                     let model = (!s.turns[t].model.is_empty()).then(|| names.of(&s.turns[t].model));
-                    for (_, v) in verdicts {
+                    for (address, v) in verdicts {
                         let mut by_model = model.as_ref().map(|m| row.models.entry(m.clone()).or_default());
                         if let Some(m) = by_model.as_mut() {
                             m.injections += 1;
@@ -703,7 +721,8 @@ fn check_transcripts(
                         let Some(v) = v else { continue };
                         let by_model = by_model.map(|m| &mut m.used_signal);
                         let typed = person.then_some(&mut row.typed.used_signal);
-                        for used in [Some(&mut row.used_signal), by_model, typed].into_iter().flatten() {
+                        let theirs = is_teammates(&home, address).then_some(&mut row.team.used);
+                        for used in [Some(&mut row.used_signal), by_model, typed, theirs].into_iter().flatten() {
                             used.add(v);
                         }
                     }
@@ -713,7 +732,8 @@ fn check_transcripts(
                     row.typed.picks_delivered += u64::from(person);
                     if let Some(v) = pick_used(&s, e, &picks) {
                         let typed = person.then_some(&mut row.typed.picks_used);
-                        for used in [Some(&mut row.picks_used), typed].into_iter().flatten() {
+                        let theirs = is_teammates(&home, e["memory"].as_str().unwrap_or("")).then_some(&mut row.team.used);
+                        for used in [Some(&mut row.picks_used), typed, theirs].into_iter().flatten() {
                             used.add(v);
                         }
                     }
@@ -762,7 +782,10 @@ fn check_transcripts(
                     let Some(t) = s.prompted(id).filter(|t| t.answered) else { continue };
                     for address in addresses(&e["memories"]) {
                         if let Some(v) = used(t, &strings(&e["unsearched"][address]), address) {
-                            row.grep_used.add(v);
+                            let theirs = is_teammates(&home, address).then_some(&mut row.team.used);
+                            for used in [Some(&mut row.grep_used), theirs].into_iter().flatten() {
+                                used.add(v);
+                            }
                         }
                     }
                 }
@@ -786,6 +809,12 @@ fn check_transcripts(
         row.models.entry(model).or_default().sessions = sessions.len();
     }
     Ok(unread)
+}
+
+/// Whether the address is one of a teammate's memory. A code repo on a host that is named `team` gives own memories
+/// such an address too, so one with an own file does not count.
+fn is_teammates(home: &Path, address: &str) -> bool {
+    home.join("team").is_dir() && team::repo_of(address).is_some() && !home.join("repos").join(format!("{address}.md")).exists()
 }
 
 /// The local day of a time in ms since 1970; None for 0, a turn without a timestamp.
@@ -1338,6 +1367,10 @@ fn summary(rows: &[&Value]) -> Vec<String> {
             false => format!("By model, sessions counted once a day: {}.", by_model.join("; ")),
         },
     ]);
+    let [received, yes, judged] = ["/team/received", "/team/used/yes", "/team/used/judged"].map(|p| sum(p));
+    if received + judged > 0 {
+        lines.push(format!("Team memory: memories of teammates received: {received}, used signal {yes}/{judged}."));
+    }
     lines
 }
 
@@ -1397,7 +1430,8 @@ Usage: monot stats [--memories] [FROM [TO]]
 Prints the daily stats from FROM to TO, local days as YYYY-MM-DD, both included: the
 7 days up to today when left out. After the totals come the cost per used memory, the
 model tokens of Monot's own claude calls, the added tokens, the cached input share, the
-hot cache, the grep matches and the split by model.
+hot cache, the grep matches and the split by model. With team memory, one more line says
+how many memories of teammates came and how often one of them was used.
 --memories adds the memories used most and those judged 5 or more times and never
 used, from uses.jsonl. The used signal judges a delivery when the memory's line has an
 identifier that the prompt lacks.

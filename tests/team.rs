@@ -3190,3 +3190,40 @@ fn doctor_fails_for_each_reason_that_stops_sending() {
     let lost = format!(" This machine lost its folder in acme/monot-memory, so Monot sends nothing from here. To start a new folder, run this command: monot team {MEMORY}");
     assert!(word == "fail" && text.ends_with(&lost), "{word} {text}");
 }
+
+/// From Asha's memory to the one line of `monot stats` on Ben's machine.
+#[test]
+fn a_teammates_memory_that_the_assistant_uses_is_counted_once() {
+    let town = Town::new("counted");
+    let (asha, ben) = (town.asha(), town.ben());
+    asha.gh_user("asha-rao", "private");
+    asha.own("walrus-export", "gotcha", "", "The walrus export needs src/export_walrus.py to run twice on an empty database");
+    asha.joins();
+    for i in 0..40 {
+        ben.own(&format!("note-{i}"), "preference", "", &format!("The linter step {i} runs before the deploy"));
+    }
+    assert!(!ben.run(&["stats"]).1.contains("Team memory"), "nothing to count yet");
+    ben.joins();
+    ben.job();
+
+    let prompt = "why does the walrus export fail on an empty database";
+    let context = ben.feed(&["recall"], &json!({"session_id": "S1", "cwd": ben.web, "prompt": prompt, "prompt_id": "p1"}));
+    assert!(context.contains("From Asha Rao") && context.contains("src/export_walrus.py"), "{context}");
+    let now = iso(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs());
+    let lines = [
+        json!({"type": "user", "timestamp": now, "promptId": "p1", "message": {"role": "user", "content": prompt}}),
+        json!({"type": "assistant", "timestamp": now, "message": {"role": "assistant", "content": [{"type": "text", "text": "I run src/export_walrus.py twice."}]}}),
+    ];
+    put(&ben.root.join(".claude/projects/-w-web/S1.jsonl"), &lines.map(|l| format!("{l}\n")).concat());
+
+    let line = "\nTeam memory: memories of teammates received: 1, used signal 1/1.";
+    let (code, text) = ben.run(&["stats"]);
+    assert!(code == 0 && text.matches(line).count() == 1, "{text}");
+    // A row from before team memory reads as one without anything of the team.
+    put(&ben.monot().join("stats/daily.jsonl"), "{\"day\":\"2026-01-10\",\"written_at\":1799999999999,\"prompts\":3}\n");
+    assert!(ben.run(&["stats", "2026-01-10"]).1.contains(line));
+    let (_, old) = ben.run(&["stats", "2026-01-10", "2026-01-10"]);
+    assert!(!old.contains("Team memory"), "{old}");
+    ben.job();
+    assert!(ben.run(&["stats"]).1.contains(line), "a second get receives nothing new");
+}

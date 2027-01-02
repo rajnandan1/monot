@@ -1097,13 +1097,14 @@ fn written_before(base: &Path, own: &str) -> Vec<PathBuf> {
 }
 
 /// Makes `team/<code repo>/` hold the received files, deletes what Monot wrote before, and gives how many it wrote and
-/// deleted. An own removal that waits to be sent stays, and so does any other file. The caller holds `memory_lock`. A run after a kill ends in the same state.
-fn store(home: &Path, repo: &str, own: &str, got: &Received) -> std::io::Result<(usize, usize)> {
+/// deleted, and how many memories of teammates it did not have before. An own removal that waits to be sent stays, and
+/// so does any other file. The caller holds `memory_lock`. A run after a kill ends in the same state.
+fn store(home: &Path, repo: &str, own: &str, got: &Received) -> std::io::Result<(usize, usize, usize)> {
     let base = dir(home).join(repo);
     if let Some(link) = linked(home, &base) {
         return Err(std::io::Error::other(format!("{} is a link, and Monot changes nothing through a link", link.display())));
     }
-    let (wanted, mut new, mut gone) = (wanted(&base, own, got), 0, 0);
+    let (wanted, mut new, mut gone, mut received) = (wanted(&base, own, got), 0, 0, 0);
     for path in written_before(&base, own).iter().filter(|p| !wanted.contains_key(*p)) {
         fs::remove_file(path)?;
         gone += 1;
@@ -1113,10 +1114,13 @@ fn store(home: &Path, repo: &str, own: &str, got: &Received) -> std::io::Result<
         if let Some(link) = linked(home, path.parent().unwrap_or(&base)) {
             fs::remove_file(link)?;
         }
+        // A memory lies in the folder of its person. An `author.json` is not one, and a removal lies one folder below.
+        let first = !path.exists() && path.extension().is_some_and(|x| x == "md") && path.parent().and_then(Path::parent) == Some(&base);
         new += usize::from(write_if_new(path, text, *time)?);
+        received += usize::from(first);
     }
     prune(&base);
-    Ok((new, gone))
+    Ok((new, gone, received))
 }
 
 // The job.
@@ -1237,12 +1241,12 @@ fn exchange(home: &Path, repo: &git::Repo, address: &Address, input: &Value, eve
     let own = stored_folder(home).unwrap_or_default();
     let clone = Bare::new(home, address, &repo.folder);
     let tip = clone.fetch()?;
-    let Some((got, new, gone)) = get(home, repo, address, &clone, tip.as_deref(), &own)? else {
+    let Some((got, new, gone, received)) = get(home, repo, address, &clone, tip.as_deref(), &own)? else {
         return Ok(());
     };
     let (memories, people) = got.memories(&own);
     note(home, &repo.identity, json!({"received_at": crate::now_ms() as u64, "sent": got.sent, "error": ""}))?;
-    for (key, n) in [("people", people), ("memories", memories), ("new", new), ("gone", gone), ("left_out", got.left_out)] {
+    for (key, n) in [("people", people), ("memories", memories), ("new", new), ("received", received), ("gone", gone), ("left_out", got.left_out)] {
         event[key] = json!(n);
     }
     let Some(sender) = Sender::of(home, repo, address, &clone, &own, &got)? else {
@@ -1263,16 +1267,16 @@ fn exchange(home: &Path, repo: &git::Repo, address: &Address, input: &Value, eve
 }
 
 /// Checks and stores what the others sent. None when the person turned the code repo off since the job started.
-fn get(home: &Path, repo: &git::Repo, address: &Address, clone: &Bare, tip: Option<&str>, own: &str) -> Result<Option<(Received, usize, usize)>, Fail> {
+fn get(home: &Path, repo: &git::Repo, address: &Address, clone: &Bare, tip: Option<&str>, own: &str) -> Result<Option<(Received, usize, usize, usize)>, Fail> {
     let got = receive(clone, tip, &repo.identity, own)?;
     let _lock = extract::memory_lock(home).map_err(|_| Fail::Disk)?;
     if memory_repo(home, &repo.identity).as_ref() != Some(address) {
         return Ok(None);
     }
-    let (new, gone) = store(home, &repo.identity, own, &got)?;
+    let (new, gone, received) = store(home, &repo.identity, own, &got)?;
     // Before the job asks a model, which can take minutes: nobody misses both memories of a pair.
     removal::show(home, &repo.identity, own, &got.removals())?;
-    Ok(Some((got, new, gone)))
+    Ok(Some((got, new, gone, received)))
 }
 
 // The commands that a person types.
@@ -1488,10 +1492,6 @@ pub fn status(home: &Path, cwd: &Path) -> Result<String, String> {
     Ok(if lost { text } else { text + &own_part(&repo.identity, &own_memories(home, &repo.identity), &sent["files"], now) })
 }
 
-/// What a machine says when the state lost the folder id, and with it what this machine sent.
-fn no_folder(address: &Address) -> String {
-    format!("This machine lost its folder in {}, so Monot sends nothing from here.\nTo start a new folder, run this command:\n  monot team {}\n", address.name(), address.0)
-}
 /// The line of `monot doctor` for a repo, and whether it fails. Like `monot team`, it reads this disk and nothing else.
 pub fn report(home: &Path, repo: &git::Repo) -> (bool, String) {
     // The identity of a repo without an origin is its path. `Repo::origin` can start Git, so this does not ask it.
@@ -1542,6 +1542,10 @@ fn one_line(text: &str) -> String {
     text.lines().map(str::trim).filter(|line| !line.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
+/// What a machine says when the state lost the folder id, and with it what this machine sent.
+fn no_folder(address: &Address) -> String {
+    format!("This machine lost its folder in {}, so Monot sends nothing from here.\nTo start a new folder, run this command:\n  monot team {}\n", address.name(), address.0)
+}
 
 /// Why this machine sends nothing, and what changes that.
 fn stopped(home: &Path, state: &Value) -> String {
