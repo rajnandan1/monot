@@ -320,8 +320,9 @@ fn save(path: &Path, e: &Entry) -> crate::Result<()> {
     Ok(crate::write_atomic(path, &serde_json::to_string(e)?)?)
 }
 
-/// `default_settings` holds this lock while it marks the queue as read, so a change to an entry waits for that.
-fn settings_lock(home: &Path) -> std::io::Result<fs::File> {
+/// `default_settings` holds this lock while it marks the queue as read, so a change to an entry waits for that. A change
+/// to `extract.toml` holds it too.
+pub(crate) fn settings_lock(home: &Path) -> std::io::Result<fs::File> {
     let lock = fs::File::create(home.join("extract.toml.lock"))?;
     lock.lock()?;
     Ok(lock)

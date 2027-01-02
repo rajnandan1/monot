@@ -449,18 +449,27 @@ impl From<RunError> for String {
     }
 }
 
-/// The command's exit status and stdout, or why it did not finish within `limit`. Threads write `stdin` and drain stdout,
-/// so a full pipe cannot stall the deadline, and a grandchild that keeps a pipe open cannot stall the caller.
+/// The command's exit status and stdout, or why it did not finish within `limit`. Output that is not UTF-8 reads as empty.
 pub(crate) fn run_for(
     cmd: &mut Command,
     stdin: Option<&[u8]>,
     limit: Duration,
 ) -> Result<(ExitStatus, String), RunError> {
+    let (status, out) = run_bytes(cmd.stderr(Stdio::null()), stdin, limit)?;
+    Ok((status, String::from_utf8(out).unwrap_or_default()))
+}
+
+/// `run_for` with stdout as bytes, and with the caller's choice for stderr. Threads write `stdin` and drain stdout, so a
+/// full pipe cannot stall the deadline, and a grandchild that keeps a pipe open cannot stall the caller.
+pub(crate) fn run_bytes(
+    cmd: &mut Command,
+    stdin: Option<&[u8]>,
+    limit: Duration,
+) -> Result<(ExitStatus, Vec<u8>), RunError> {
     let started = Instant::now();
     let mut child = cmd
         .stdin(stdin.map_or_else(Stdio::null, |_| Stdio::piped()))
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
         .spawn()
         .map_err(|e| RunError::Start(cmd.get_program().into(), e))?;
     if let (Some(mut pipe), Some(bytes)) = (child.stdin.take(), stdin) {
@@ -474,16 +483,16 @@ pub(crate) fn run_for(
     })?;
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let mut text = String::new();
-        let _ = stdout.read_to_string(&mut text);
-        let _ = tx.send(text);
+        let mut bytes = vec![];
+        let _ = stdout.read_to_end(&mut bytes);
+        let _ = tx.send(bytes);
     });
     while started.elapsed() < limit {
         if let Ok(Some(status)) = child.try_wait() {
-            let text = rx
+            let bytes = rx
                 .recv_timeout(limit.saturating_sub(started.elapsed()))
                 .unwrap_or_default();
-            return Ok((status, text));
+            return Ok((status, bytes));
         }
         std::thread::sleep(Duration::from_millis(20));
     }
