@@ -202,7 +202,12 @@ fn step(verdict: &Verdict, record: &Value, server: Option<&str>) -> Step {
         Verdict::Alike(key) => record["text"] != *key,
         Verdict::Ask(_) | Verdict::Wait => false,
     };
-    if away && record["oid"].is_string() && server.is_some() { Step::Take } else { Step::Leave }
+    match server {
+        _ if !record["oid"].is_string() => Step::Leave,
+        Some(_) if away => Step::Take,
+        None if record["out"] != true => Step::Mark,
+        _ => Step::Leave,
+    }
 }
 
 fn step_of_send(out: &Outgoing, record: &Value, server: Option<&str>) -> Step {
@@ -383,7 +388,8 @@ impl<'a> Sender<'a> {
                     change.files.insert(path, out.file);
                 }
                 (Step::Take, _) => change.gone.push(path),
-                (Step::Mark, Verdict::Send(out)) => marked.push((name, out.item.key())),
+                (Step::Mark, Verdict::Send(out)) => marked.push((name, json!(out.item.key()))),
+                (Step::Mark, _) => marked.push((name.clone(), records[&name]["text"].clone())),
                 _ => {}
             }
         }
@@ -413,14 +419,14 @@ impl<'a> Sender<'a> {
     }
 
     /// Notes the texts that somebody took out or changed on the server. They go again when their text changes.
-    fn mark(&self, marked: &[(String, String)]) -> Result<(), Fail> {
+    fn mark(&self, marked: &[(String, Value)]) -> Result<(), Fail> {
         if marked.is_empty() {
             return Ok(());
         }
         self.change(|state| {
             for (name, text) in marked {
                 let record = object(object(state, "files"), name);
-                (record["text"], record["out"]) = (json!(text), json!(true));
+                (record["text"], record["out"]) = (text.clone(), json!(true));
             }
         })
     }
@@ -514,6 +520,7 @@ mod tests {
         let record = |text: &str, oid: &str, file: &str| json!({"text": text, "oid": oid, "file": update::sha256(file.as_bytes())});
         let (none, same) = (Value::Null, record(&text, "o1", "file new"));
         let (older, other_time, marked) = (record("old", "o1", "file old"), record(&text, "o1", "file then"), json!({"text": text, "out": true}));
+        let taken = json!({"text": text, "oid": "o1", "out": true});
         let send = Verdict::Send(new.clone());
         for (verdict, record, server, step_) in [
             (&send, &none, None, Step::Put),
@@ -527,7 +534,10 @@ mod tests {
             (&send, &marked, None, Step::Leave),
             (&send, &marked, Some("o9"), Step::Leave),
             (&Verdict::Home, &same, Some("o1"), Step::Take),
-            (&Verdict::Home, &same, None, Step::Leave),
+            (&Verdict::Home, &same, None, Step::Mark),
+            (&Verdict::Home, &taken, None, Step::Leave),
+            (&Verdict::Alike(text.clone()), &same, None, Step::Mark),
+            (&Verdict::Wait, &older, None, Step::Mark),
             (&Verdict::Home, &none, Some("o9"), Step::Leave),
             (&Verdict::Home, &marked, Some("o9"), Step::Leave),
             (&Verdict::Alike(text.clone()), &same, Some("o1"), Step::Leave),
