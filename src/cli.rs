@@ -1,4 +1,4 @@
-use crate::mcp::{Kind, copy_name, file_of, replaced_copies};
+use crate::mcp::{Kind, copy_name, own_file_of, replaced_copies};
 use crate::{codex, git, index, opencode};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -95,8 +95,7 @@ pub fn restore(
     user_home: &Path,
     secs: u64,
 ) -> Result<String, String> {
-    let (path, kind) = file_of(address, home, user_home)
-        .ok_or_else(|| format!("{address} is not a memory address"))?;
+    let (path, kind) = own_file_of(address, home, user_home, "")?;
     match kind {
         Kind::Builtin => {
             return Err(format!(
@@ -108,7 +107,7 @@ pub fn restore(
                 "{address} is a handoff record: it has no replaced copies"
             ));
         }
-        Kind::Fact => {}
+        Kind::Fact | Kind::Team => {}
     }
     // Only a restore writes, and it holds the lock from its read of the copies to its write.
     let _lock = to.map(|_| crate::extract::memory_lock(home)).transpose().map_err(|e| format!("not restored: {e}"))?;
@@ -133,7 +132,7 @@ pub fn restore(
                 "no replaced copy of {address} is {to}; run monot restore {} to list them", shell_address(address)
             )
         })?;
-    let text = fs::read(chosen).map_err(|e| e.to_string())?;
+    let text = with_mark(fs::read(chosen).map_err(|e| e.to_string())?, copies.iter().chain([&path]));
     let mut saved = String::new();
     if path.is_file() {
         let backup = free_copy(&path, &stem, secs);
@@ -146,6 +145,16 @@ pub fn restore(
         "Restored {address} from {}.{saved}\n",
         chosen.display()
     ))
+}
+
+/// A text from before the user made the memory private stays out of the team memory too.
+fn with_mark<'a>(text: Vec<u8>, mut files: impl Iterator<Item = &'a PathBuf>) -> Vec<u8> {
+    let private = files.any(|file| !index::parse(&fs::read_to_string(file).unwrap_or_default()).team.is_empty());
+    match String::from_utf8(text) {
+        Ok(text) if private => index::kept_private(&text).into_bytes(),
+        Ok(text) => text.into_bytes(),
+        Err(e) => e.into_bytes(),
+    }
 }
 
 pub(crate) fn free_copy(path: &Path, stem: &str, secs: u64) -> PathBuf {

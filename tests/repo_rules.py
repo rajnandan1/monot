@@ -26,7 +26,7 @@ BINARY = (".ico", ".lock", ".mp4", ".png", ".svg", ".webp", ".zst")
 
 # Commands and MCP tools are only ever added: old plugins and old homes call them. Add a new one here.
 HOOK_COMMANDS = {"mcp", "handoff", "habits", "recall", "capture", "extract", "pick", "deliver", "update", "github"}
-USER_COMMANDS = {"version", "import", "restore", "suggestions", "dashboard", "doctor", "stats", "why"}
+USER_COMMANDS = {"version", "import", "restore", "suggestions", "dashboard", "doctor", "stats", "why", "team"}
 MCP_TOOLS = {"recall", "remember", "forget", "flag", "stats", "history"}
 
 # Prefixes of made-up ticket IDs, and words that only look like one. Add a prefix only when it is made up.
@@ -66,6 +66,10 @@ NUMBERS = [
     ("src/update.rs", "DAY", "install", "once every %d hours", 3600),
     ("src/github.rs", "FRESH_MS", "configuration", "expires after %d hour", 3600 * 1000),
     ("src/github.rs", "WAIT_MS", "configuration", "waits %d minutes", 60 * 1000),
+    ("src/index.rs", "MIN_ROWS", "team-memory", "fewer than %d memories", 1),
+    ("src/team.rs", "SHOWN", "team-memory", "up to %d memories that you sent", 1),
+    ("src/team.rs", "RECENT_MS", "team-memory", "in the last %d days", DAY * 1000),
+    ("src/index.rs", "FLAG_MS", "team-memory", "for %d days or until its author changes it", DAY * 1000),
 ]
 
 

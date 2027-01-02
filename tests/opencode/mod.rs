@@ -2,7 +2,7 @@
 #![allow(dead_code)]
 
 #[path = "../clean_env/mod.rs"]
-mod clean_env;
+pub mod clean_env;
 
 pub use clean_env::CleanEnv;
 use serde_json::{Value, json};

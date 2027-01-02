@@ -1144,6 +1144,20 @@ fn the_feed_and_most_used_name_a_memory_the_same_way() {
 }
 
 #[test]
+fn a_teammates_memory_has_its_name_and_its_text() {
+    let mut d = state();
+    let address = format!("team/{}", app("asha-rao-3f9a1c/two-runs"));
+    add(&mut d, "14:00:00", APP, recall(A, 20, &[&address]));
+    assert!(screen(&mut d, 120, 36).contains("│   1  two-runs"));
+    d.tab = Tab::Live;
+    assert!(screen(&mut d, 120, 36).contains("memory  recall two-runs "));
+    let r = Reader::new("team");
+    r.put("extract.toml", &format!("team = \"{APP} git@h:a/b\"\n"));
+    r.put(&format!("{address}.md"), "---\nname: two-runs\ndescription: The export needs two runs\n---\n\nBody.\n");
+    assert_eq!(says(&address, &r.path("")).as_deref(), Some("The export needs two runs"));
+}
+
+#[test]
 fn a_version_is_whole_or_absent() {
     let mut d = on(Tab::Live);
     d.version = "10.100.1000".into();

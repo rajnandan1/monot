@@ -112,7 +112,7 @@ fn lock() -> std::sync::MutexGuard<'static, ()> {
 }
 
 #[test]
-fn a_healthy_install_prints_six_ok_lines_and_exits_0() {
+fn a_healthy_install_prints_seven_ok_lines_and_exits_0() {
     let _guard = lock();
     let install = Install::new("healthy");
     install.with_monot();
@@ -120,7 +120,7 @@ fn a_healthy_install_prints_six_ok_lines_and_exits_0() {
     let out = install.doctor(&["bin", "claude-bin"], &[]);
     let lines = lines(&out);
     assert_eq!(out.status.code(), Some(0), "{lines:?}");
-    assert_eq!(lines.len(), 6, "{lines:?}");
+    assert_eq!(lines.len(), 7, "{lines:?}");
     assert!(lines.iter().all(|l| l.starts_with("ok ")), "{lines:?}");
     assert!(line(&lines, "binary").contains(env!("CARGO_PKG_VERSION")));
     assert!(
@@ -128,6 +128,7 @@ fn a_healthy_install_prints_six_ok_lines_and_exits_0() {
         "{lines:?}"
     );
     assert!(line(&lines, "repo").contains("github.com/someone/app: branch main is trunk"));
+    assert_eq!(line(&lines, "team"), "ok   team     off for someone/app. To turn it on, run this command with the name of your team's private memory repo: monot team acme/monot-memory");
     assert!(
         !install.root.join("home/.monot").exists(),
         "doctor wrote into the Monot home"
@@ -231,7 +232,7 @@ fn no_claude_on_path_does_not_crash() {
     let out = install.doctor(&["bin"], &[]);
     let lines = lines(&out);
     assert_eq!(out.status.code(), Some(1), "{lines:?}");
-    assert_eq!(lines.len(), 6, "{lines:?}");
+    assert_eq!(lines.len(), 7, "{lines:?}");
     assert_eq!(
         line(&lines, "plugin"),
         "skip plugin   claude is not on PATH, so doctor cannot check the plugin in Claude Code"

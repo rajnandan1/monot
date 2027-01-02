@@ -50,10 +50,10 @@
 </header>
 
 <div class="wrap docs-grid">
-  <nav class="side" aria-label="Docs"><div class="side-group"><p>Start</p><a href="index.html">Introduction</a><a href="install.html" aria-current="page">Install</a><a href="dashboard.html">Dashboard</a></div><div class="side-group"><p>How it works</p><a href="handoff-records.html">Handoff records</a><a href="recall.html">Recalled memories</a><a href="mcp-tools.html">MCP tools</a><a href="extraction-and-picks.html">Extraction and picks</a></div><div class="side-group"><p>Guides</p><a href="claude-code-memory-comparison.html">Auto memory vs Monot</a><a href="branch-memory.html">Branches &amp; fresh sessions</a><a href="privacy-and-tokens.html">Privacy &amp; tokens</a><a href="faq.html">FAQ</a></div><div class="side-group"><p>Configure</p><a href="configuration.html">Configuration</a></div><div class="side-group"><p>More</p><a href="reference.html">Reference</a></div></nav>
+  <nav class="side" aria-label="Docs"><div class="side-group"><p>Start</p><a href="index.html">Introduction</a><a href="install.html" aria-current="page">Install</a><a href="dashboard.html">Dashboard</a></div><div class="side-group"><p>How it works</p><a href="handoff-records.html">Handoff records</a><a href="recall.html">Recalled memories</a><a href="mcp-tools.html">MCP tools</a><a href="extraction-and-picks.html">Extraction and picks</a><a href="team-memory.html">Team memory</a></div><div class="side-group"><p>Guides</p><a href="claude-code-memory-comparison.html">Auto memory vs Monot</a><a href="branch-memory.html">Branches &amp; fresh sessions</a><a href="privacy-and-tokens.html">Privacy &amp; tokens</a><a href="faq.html">FAQ</a></div><div class="side-group"><p>Configure</p><a href="configuration.html">Configuration</a></div><div class="side-group"><p>More</p><a href="reference.html">Reference</a></div></nav>
 
   <main class="doc" id="main">
-    <details class="side-mobile"><summary>Docs menu: Install</summary><nav class="side" aria-label="Docs menu"><div class="side-group"><p>Start</p><a href="index.html">Introduction</a><a href="install.html" aria-current="page">Install</a><a href="dashboard.html">Dashboard</a></div><div class="side-group"><p>How it works</p><a href="handoff-records.html">Handoff records</a><a href="recall.html">Recalled memories</a><a href="mcp-tools.html">MCP tools</a><a href="extraction-and-picks.html">Extraction and picks</a></div><div class="side-group"><p>Guides</p><a href="claude-code-memory-comparison.html">Auto memory vs Monot</a><a href="branch-memory.html">Branches &amp; fresh sessions</a><a href="privacy-and-tokens.html">Privacy &amp; tokens</a><a href="faq.html">FAQ</a></div><div class="side-group"><p>Configure</p><a href="configuration.html">Configuration</a></div><div class="side-group"><p>More</p><a href="reference.html">Reference</a></div></nav></details>
+    <details class="side-mobile"><summary>Docs menu: Install</summary><nav class="side" aria-label="Docs menu"><div class="side-group"><p>Start</p><a href="index.html">Introduction</a><a href="install.html" aria-current="page">Install</a><a href="dashboard.html">Dashboard</a></div><div class="side-group"><p>How it works</p><a href="handoff-records.html">Handoff records</a><a href="recall.html">Recalled memories</a><a href="mcp-tools.html">MCP tools</a><a href="extraction-and-picks.html">Extraction and picks</a><a href="team-memory.html">Team memory</a></div><div class="side-group"><p>Guides</p><a href="claude-code-memory-comparison.html">Auto memory vs Monot</a><a href="branch-memory.html">Branches &amp; fresh sessions</a><a href="privacy-and-tokens.html">Privacy &amp; tokens</a><a href="faq.html">FAQ</a></div><div class="side-group"><p>Configure</p><a href="configuration.html">Configuration</a></div><div class="side-group"><p>More</p><a href="reference.html">Reference</a></div></nav></details>
 
     <article>
       <h1 id="install">Install</h1>
@@ -137,7 +137,8 @@ ok   plugin   monot@monot &lt;version&gt; is installed and enabled in Claude Cod
 ok   settings model claude-sonnet-5-5, extraction on, picks on
 ok   login    claude is logged in with claude.ai
 ok   repo     github.com/acme/exporter: branch abc-12-empty-rows has a handoff record; 14 memories
-ok   github   off for github.com/acme/exporter. To turn it on, add it to the github line of /Users/you/.monot/extract.toml: github = "github.com/acme/exporter"</code></pre></div>
+ok   github   off for github.com/acme/exporter. To turn it on, add it to the github line of /Users/you/.monot/extract.toml: github = "github.com/acme/exporter"
+ok   team     off for acme/exporter. To turn it on, run this command with the name of your team's private memory repo: monot team acme/monot-memory</code></pre></div>
       </div>
       <div id="panel-codex-doctor" role="tabpanel" aria-labelledby="tab-codex-doctor">
         <div class="code" data-copy-root><div class="code-bar"><span>sh</span><button class="copy" type="button" aria-label="copy doctor command"><span>Copy</span></button></div><pre><code>monot doctor
@@ -149,7 +150,8 @@ ok   settings model gpt-6-luna, extraction on, picks on
 ok   login    codex is logged in with ChatGPT
 ok   sessions history searches the sessions of Codex
 ok   repo     github.com/acme/exporter: branch abc-12-empty-rows has a handoff record; 14 memories
-ok   github   off for github.com/acme/exporter. To turn it on, add it to the github line of /Users/you/.monot/extract.toml: github = "github.com/acme/exporter"</code></pre></div>
+ok   github   off for github.com/acme/exporter. To turn it on, add it to the github line of /Users/you/.monot/extract.toml: github = "github.com/acme/exporter"
+ok   team     off for acme/exporter. To turn it on, run this command with the name of your team's private memory repo: monot team acme/monot-memory</code></pre></div>
       </div>
       <div id="panel-oc-doctor" role="tabpanel" aria-labelledby="tab-oc-doctor">
         <div class="code" data-copy-root><div class="code-bar"><span>sh</span><button class="copy" type="button" aria-label="copy doctor command"><span>Copy</span></button></div><pre><code>monot doctor
@@ -159,7 +161,8 @@ ok   plugin   rajnandan1/monot is in the plugins of OpenCode
 ok   settings model each OpenCode session's own, extraction on, picks on
 ok   sessions history searches the sessions of OpenCode
 ok   repo     github.com/acme/exporter: branch abc-12-empty-rows has a handoff record; 14 memories
-ok   github   off for github.com/acme/exporter. To turn it on, add it to the github line of /Users/you/.monot/extract.toml: github = "github.com/acme/exporter"</code></pre></div>
+ok   github   off for github.com/acme/exporter. To turn it on, add it to the github line of /Users/you/.monot/extract.toml: github = "github.com/acme/exporter"
+ok   team     off for acme/exporter. To turn it on, run this command with the name of your team's private memory repo: monot team acme/monot-memory</code></pre></div>
       </div>
 
       <h2 id="what-happens-after">What happens after installation</h2>

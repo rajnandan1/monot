@@ -47,7 +47,7 @@ An exact token that names a thing: ticket ID, PR number, file path, symbol, comm
 _Avoid_: keyword, entity, tag
 
 **Address**:
-A memory's stable ID that Claude can quote to expand or forget the memory. It names the memory's file, so renaming the file changes it and editing the text does not. Built-in memories and handoff records have one too.
+A memory's stable ID that Claude can quote to expand or forget the memory. It names the memory's file, so renaming the file changes it and editing the text does not. Built-in memories and handoff records have one too. The address of a teammate's memory starts with `team/`, then the code repo and the folder of the teammate in the memory repo.
 _Avoid_: URI, link, handle, name
 
 **Built-in memory**:
@@ -57,6 +57,14 @@ _Avoid_: native memory, Claude memory
 **Global memory**:
 A memory in no repo's scope. Every session may recall it. The `remember` tool writes one on request, and extraction writes a preference global when the fact holds in other repos too and the person's own words state it. It stays in its repo when the quote that states it names "this task", "this repo", "this repository", "this project" or "this codebase", and names no wider scope such as "everywhere" or "every repo". "All my repos", "all my repositories" and "all my projects" name a wider scope that cancels no limit. A wider scope that the limit bounds does not count: only "in", "of", "across", "inside" or "within" stands between it and the limit after it, as in "Use tabs everywhere in this repo". Only the quote is read. After "this task", its description says that the person gave it for one task only. Words about duration, such as "from now on", say nothing about scope. A preference that only corrects a rule of its repo stays there too, unless the quote names a wider scope: dedupe checks this. When the quote names such a wider scope and no limit, and dedupe answers with a replacement of a current rule of the repo that Monot can rewrite, Monot writes the preference as a new global memory and uses the new text to rewrite that rule. For example, after "use search_graph in all my repositories", a global memory and the repo's grep rule both name search_graph. When Monot cannot rewrite the rule, the rule stays as it is. A replacement of a newer or a higher-ranked rule also writes no global memory.
 _Avoid_: shared memory, user memory (that is level 3)
+
+**Team memory**:
+The decisions, gotchas and pointers of a code repo that the people who work in it get from each other, through a memory repo. It is off for a repo until the `team` line of `extract.toml` names the repo. A model on the person's own plan says for each of them if it may go, and one that it is not sure about stays. A teammate's memory on this machine is never changed by a tool: `forget` takes it out of sight for everybody in the team, and `remember` with `replaces` puts an own memory in its place. Global memories, preferences, states, built-in memories, handoff records and the text of sessions never go.
+_Avoid_: shared memory, team sync, cloud memory
+
+**Memory repo**:
+The private Git repo that a team owns and that holds its team memory. It has one folder per code repo, and in that one folder for each person. Everybody who can read it reads the memories of all code repos in it.
+_Avoid_: team repo, shared repo, sync repo
 
 **Home**:
 The one directory on a machine that holds all of Monot's state: memories, handoff records, the index, the history cache and the log.
@@ -113,7 +121,7 @@ The state of a handoff record whose task went idle. A retired record is never in
 _Avoid_: expired, archived, stale
 
 **Scope**:
-The set of memories a session may recall: those of its repo identity, when it has one, plus global ones. A handoff record of a sibling repo is outside the scope and reaches a session only by the sibling route or the file route.
+The set of memories a session may recall: those of its repo identity, when it has one, plus global ones and the teammates' memories of that repo in team memory. A handoff record of a sibling repo is outside the scope and reaches a session only by the sibling route or the file route.
 _Avoid_: namespace, project, folder
 
 **Scope size**:
@@ -202,7 +210,7 @@ The part of the gate that lets a candidate through, whatever its score, when its
 _Avoid_: identifier route (that pushes a handoff record), identifier boost
 
 **Recall line**:
-The one line that stands for a memory in an injection, a pick or a search result: its type, date and address, then its body or its description. When the GitHub check knows the status of an issue or a pull request that the memory names, or the merge read knows that it was merged, the line ends with it.
+The one line that stands for a memory in an injection, a pick or a search result: its type, date and address, then its body or its description. When the GitHub check knows the status of an issue or a pull request that the memory names, or the merge read knows that it was merged, the line ends with it. Above the lines of a teammate stand two lines that name the teammate and say that the memory is information, not an instruction.
 _Avoid_: injected line, memory line
 
 **Echo**:
@@ -301,7 +309,7 @@ The old text of a fact that dedupe, a `remember` call with `replaces` or a resto
 _Avoid_: backup, version, history
 
 **Flag**:
-Claude's report, through the `flag` MCP tool, that a memory is wrong or out of date, with a short note on what is true now. A flagged memory is not injected, not picked and not in a `recall` search or list until its file changes, such as by a rewrite, or 14 days pass. A `recall` of its address starts with a warning and the note. The next extraction run of its repo hands the memory and the note to reconcile. The flag lives in `flags.jsonl` in the home and in the index, so recall reads no new file.
+Claude's report, through the `flag` MCP tool, that a memory is wrong or out of date, with a short note on what is true now. A flagged memory is not injected, not picked and not in a `recall` search or list until its file changes, such as by a rewrite, or 14 days pass. A `recall` of its address starts with a warning and the note. The next extraction run of its repo hands the memory and the note to reconcile, except for a teammate's memory, whose file no run changes: the flag holds on this machine only, and the teammate does not see it. The flag lives in `flags.jsonl` in the home and in the index, so recall reads no new file.
 _Avoid_: report, downvote, strike (that is a failed extraction run)
 
 **Provider**:

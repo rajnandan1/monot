@@ -1,7 +1,7 @@
 //! `monot why`: for the latest prompts of one repo, each memory the search found and whether the session got it, from
 //! the log alone.
 
-use crate::{dashboard, git, index};
+use crate::{dashboard, git, index, team};
 use serde_json::Value;
 use std::cmp::Reverse;
 use std::fs;
@@ -18,10 +18,11 @@ no row.
 ";
 
 /// The reasons that drop a memory before the search keeps its candidates, in the order of their rows.
-const DROPPED: [(&str, &str); 5] = [
+const DROPPED: [(&str, &str); 6] = [
     ("ledger", "this context window already has it"),
     ("own", "this session wrote it"),
     ("flagged", "flagged as wrong"),
+    ("hidden", "a newer memory, one that says the same or a removal hides it"),
     ("expired", "expired"),
     ("rot", "the path or the code symbol it points to is gone"),
 ];
@@ -59,6 +60,7 @@ pub fn cli(n: &str) -> Result<String, String> {
                 .any(|e| l["event"] == *e)
         })
         .collect();
+    let winner = |address: &str| team::winner_of(&crate::home(), &identity, address);
     let db = rusqlite::Connection::open_in_memory().map_err(|e| e.to_string())?;
     let blocks = prompts.into_iter().take(n).map(|p| {
         let at = p["started_at"].as_i64().unwrap_or(0) / 1000;
@@ -67,13 +69,19 @@ pub fn cli(n: &str) -> Result<String, String> {
                 r.get(0)
             })
             .map_err(|e| e.to_string())?;
-        Ok(block(&time, p, &picks, &identity))
+        Ok(block(&time, p, &picks, &identity, &winner))
     });
     Ok(blocks.collect::<Result<Vec<_>, String>>()?.join("\n"))
 }
 
-/// One prompt: its first line, why it has no memory if it has none, and a row for each memory.
-fn block(time: &str, prompt: &Value, picks: &[&Value], identity: &str) -> String {
+/// The end of the line of a memory that another one hides on this machine alone.
+fn named(key: &str, address: &str, winner: &dyn Fn(&str) -> Option<String>) -> String {
+    winner(address).filter(|_| key == "hidden").map_or_else(String::new, |by| format!(": {by}"))
+}
+
+/// One prompt: its first line, why it has no memory if it has none, and a row for each memory. `winner` gives the address of
+/// the memory that now hides another one on this machine alone.
+fn block(time: &str, prompt: &Value, picks: &[&Value], identity: &str, winner: &dyn Fn(&str) -> Option<String>) -> String {
     let injected = strings(&prompt["injected"]);
     let candidates = prompt["candidates"]
         .as_array()
@@ -125,7 +133,7 @@ fn block(time: &str, prompt: &Value, picks: &[&Value], identity: &str) -> String
         rows.extend(
             dropped(key)
                 .into_iter()
-                .map(|address| ("dropped", address, text.into())),
+                .map(|address| ("dropped", address, format!("{text}{}", named(key, address, winner)))),
         );
     }
     for line in picks {

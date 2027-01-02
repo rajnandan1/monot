@@ -1,16 +1,16 @@
-use crate::{codex, extract, git, github, history, index, opencode, record, scan, stats, turn};
+use crate::{codex, extract, git, github, history, index, opencode, record, scan, stats, team, turn};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, MetaObject, ReadResourceRequestParams, ReadResourceResponse,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, JsonObject, MetaObject, ReadResourceRequestParams, ReadResourceResponse,
     ReadResourceResult, ResourceContents, ServerCapabilities, ServerConfig,
 };
 use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{ErrorData, ServerHandler, ServiceExt, schemars, tool, tool_handler, tool_router, transport::stdio};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
@@ -21,8 +21,8 @@ const WEAK_WORDS: usize = 8;
 const WEAK: &str = "Weak match: no memory below holds half of the words of this search. Check that one answers it, or say that memory does not hold the answer.";
 const DESCRIPTION_CHARS: usize = 150;
 /// Two memories look alike when this share of all their words is in both, for the whole text or the description alone.
-const ALIKE: f64 = 0.25;
-const MAX_ALIKE: usize = 3;
+pub(crate) const ALIKE: f64 = 0.25;
+pub(crate) const MAX_ALIKE: usize = 3;
 /// English words that say nothing about what a memory is about.
 const COMMON: &str = "about after all also an and any are as at be because been before being but by can could did do does \
     done each for from had has have how if in into is it its just may me might more most must my no not of on only or \
@@ -71,6 +71,32 @@ struct RememberParams {
     name: Option<String>,
     /// For a second call after "not stored yet", or to correct a memory. An address: `text` and `description` become the whole content of that memory of the same `scope`, and `monot restore` can bring the old one back. `none`: store a separate memory.
     replaces: Option<String>,
+    /// `tools` shows it only to a person who uses team memory, so it costs nobody else a token.
+    #[schemars(skip)]
+    private: Option<bool>,
+}
+
+/// What `private` of `remember` says to the model.
+const PRIVATE: &str = "True when the user wants this fact kept from the team: it then stays on this machine.";
+
+/// What `forget` says more to the model of a person who uses team memory.
+const FOR_EVERYBODY: &str = " A team memory has an address that starts with `team/`. Call it for one only when the person asks for that, because it removes the memory for everyone.";
+
+/// What `replaces` of a call names.
+enum Target {
+    /// Nothing, so memories that look alike stop the save.
+    Missing,
+    /// `none`: a separate memory.
+    Separate,
+    Own(String, PathBuf),
+    Team(Teammate),
+}
+
+/// A memory of a teammate: its address, its author and its own time in seconds.
+struct Teammate {
+    address: String,
+    author: String,
+    at: u64,
 }
 
 /// A fact of one scope that has not expired.
@@ -137,6 +163,7 @@ pub(crate) enum Kind {
     Fact,
     Builtin,
     Handoff,
+    Team,
 }
 
 impl Server {
@@ -181,10 +208,228 @@ impl Server {
             .collect()
     }
 
+    /// Does a file of the team memory hide this own memory? An index that does not open hides nothing.
+    fn hidden(&self, address: &str) -> bool {
+        self.home.join("team").is_dir()
+            && index::open_for(&self.home, &self.user_home, self.repo().as_ref())
+                .and_then(|(ix, scopes)| ix.all(&scopes))
+                .is_ok_and(|all| all.iter().any(|c| c.hidden && c.address == address))
+    }
+
+    /// The address and the file of an own memory that `forget` can delete.
+    fn own_fact(&self, address: &str) -> Result<(String, PathBuf), String> {
+        let (path, kind) = own_file_of(address, &self.home, &self.user_home, "")?;
+        match kind {
+            Kind::Builtin => {
+                return Err(format!(
+                    "{address} is a Claude Code memory file, not Monot's: edit or delete {} yourself",
+                    path.display()
+                ));
+            }
+            Kind::Handoff => {
+                return Err(format!(
+                    "{address} is a handoff record: it retires by itself after 7 idle days, or delete {} yourself",
+                    path.display()
+                ));
+            }
+            Kind::Fact | Kind::Team => {}
+        }
+        if !path.is_file() {
+            return Err(format!("no memory at {address}"));
+        }
+        // The replaced copies are found by the file's own name, which another spelling need not have.
+        let address = self.indexed(address, &path).unwrap_or_else(|_| address.into());
+        let (path, _) = file_of(&address, &self.home, &self.user_home)
+            .ok_or_else(|| format!("{address} is not a memory address"))?;
+        Ok((address, path))
+    }
+
+    /// `remember` after its checks. The caller holds `memory_lock`.
+    fn save(&self, p: &RememberParams, description: String, dir: &Path, scope: &str, target: Target) -> Result<String, String> {
+        let stored = self.stored(dir, scope);
+        let now = crate::now_ms();
+        if let Some(same) = self.repeat(&stored, p, &description, &target) {
+            refuse_second(same, &target)?;
+            return self.stored_before(same, dir, &target, p.private == Some(true), now);
+        }
+        match target {
+            Target::Own(address, path) => self.replace_own(p, description, scope, (address, path), now),
+            Target::Team(theirs) => self.store_new(p, description, dir, scope, Some(theirs), now),
+            Target::Separate => self.store_new(p, description, dir, scope, None, now),
+            Target::Missing => {
+                self.refuse_alike(&stored, &description, p.text.trim())?;
+                self.store_new(p, description, dir, scope, None, now)
+            }
+        }
+    }
+
+    fn refuse_secret(&self, description: &str, text: &str) -> Result<(), String> {
+        let (_, rules) = scan::Scanner::new().redact(&format!("{description}\n{text}"));
+        let Some(rule) = rules.first() else {
+            return Ok(());
+        };
+        self.log("remember", json!({"dropped": rule}));
+        Err(format!(
+            "not stored: the description or text holds a secret (secret scan rule {rule}); rotate it"
+        ))
+    }
+
+    /// Writes the call's text over an own memory.
+    fn replace_own(&self, p: &RememberParams, description: String, scope: &str, (address, path): (String, PathBuf), now: u128) -> Result<String, String> {
+        // The new text is the assistant's, so it ranks at most as not known.
+        let by = Some(index::Rank::Unknown);
+        let new = extract::Decision { description, body: p.text.trim().to_string(), private: p.private == Some(true), ..Default::default() };
+        let secs = (now / 1000) as u64;
+        extract::replace(&path, scope, &p.kind, &new, None, by, &self.stamp(now), secs, secs).map_err(|e| format!("not stored: {e}"))?;
+        self.log("remember", json!({"outcome": "replaced", "address": address}));
+        Ok(format!("Replaced {address} ({}); `monot restore` can bring the old text back", path.display()))
+    }
+
+    /// Where and when a memory of this call comes from.
+    fn stamp(&self, now: u128) -> String {
+        format!("{} {}", self.session, record::iso_ms(now))
+    }
+
+    /// The folder and the name of a scope.
+    fn folder_of(&self, scope: &str) -> Result<(PathBuf, String), String> {
+        match scope {
+            "global" => Ok((self.home.join("global"), "global".to_string())),
+            "repo" => {
+                let repo = self.repo().ok_or("no git repository here; use scope global")?;
+                Ok((self.home.join("repos").join(&repo.identity), repo.identity))
+            }
+            _ => Err("scope must be repo or global".into()),
+        }
+    }
+
+    fn target(&self, p: &RememberParams, dir: &Path, scope: &str) -> Result<Target, String> {
+        let Some(address) = given(&p.replaces) else {
+            return Ok(Target::Missing);
+        };
+        if address == "none" {
+            return Ok(Target::Separate);
+        }
+        let Some((path, Kind::Team)) = file_of(&address, &self.home, &self.user_home) else {
+            return self.replaceable(&address, dir, scope).map(|(address, path)| Target::Own(address, path));
+        };
+        let theirs = self.teammate(&address, &path)?;
+        match team::repo_of(&theirs.address) == Some(scope) {
+            true => Ok(Target::Team(theirs)),
+            false => Err(format!("{} is not a memory of this call's scope, {scope}", theirs.address)),
+        }
+    }
+
+    /// The memory of a teammate in a file, under the address that searches know it by.
+    fn teammate(&self, given: &str, path: &Path) -> Result<Teammate, String> {
+        let Ok(text) = fs::read_to_string(path) else {
+            return Err(format!("no memory at {given}"));
+        };
+        let m = index::parse(&text);
+        Ok(Teammate {
+            address: self.indexed(given, path).unwrap_or_else(|_| given.into()),
+            author: index::Author::of(path.parent().unwrap_or(path)).full(),
+            at: index::own_time(&m.source, &m.updated, 0) as u64 / 1000,
+        })
+    }
+
+    /// The stored memory that says just what the call says.
+    fn repeat<'a>(&self, stored: &'a [Stored], p: &RememberParams, description: &str, target: &Target) -> Option<&'a Stored> {
+        // `parse` drops the quotes around a stored description, so the new one drops them too.
+        let unquoted = description.trim_matches(['"', '\'']);
+        let same = |s: &Stored| !s.flagged && s.memory.kind == p.kind && s.memory.description == unquoted && s.memory.body == p.text.trim();
+        // A state is never a repeat: saving it again is how its expiry is renewed.
+        stored.iter().filter(|_| p.kind != "state").find(|s| {
+            !matches!(target, Target::Own(address, _) if *address != s.address)
+                && same(s)
+                // Last, because it reads the index. Saving a hidden memory again brings it back.
+                && !self.hidden(&s.address)
+        })
+    }
+
+    /// The answer to a repeat, whose file changes only when the call says more about it than its text.
+    fn stored_before(&self, same: &Stored, dir: &Path, target: &Target, private: bool, now: u128) -> Result<String, String> {
+        let Stored { address, memory, .. } = same;
+        let theirs = if let Target::Team(theirs) = target { Some(theirs) } else { None };
+        if let Some(theirs) = theirs {
+            take_place(dir, address, theirs, &self.stamp(now)).map_err(|e| format!("not stored: {e}"))?;
+        }
+        if private {
+            mark_private(dir, address).map_err(|e| format!("not stored: {e}"))?;
+        }
+        self.log("remember", json!({"outcome": "repeat", "of": address}));
+        let goes = !private && memory.team.is_empty() && index::SENT_KINDS.contains(&memory.kind.as_str());
+        Ok(format!("Already stored as {address}{}", theirs.map_or_else(String::new, |theirs| theirs.gives_way(goes))))
+    }
+
+    /// Stops a save without `replaces` when stored memories look alike.
+    fn refuse_alike(&self, stored: &[Stored], description: &str, text: &str) -> Result<(), String> {
+        let mut alike: Vec<(f64, &Stored)> = stored
+            .iter()
+            .map(|s| (likeness((description, text), (&s.memory.description, &s.memory.body)), s))
+            .filter(|(share, _)| *share >= ALIKE)
+            .collect();
+        if alike.is_empty() {
+            return Ok(());
+        }
+        alike.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.address.cmp(&b.1.address)));
+        alike.truncate(MAX_ALIKE);
+        self.log("remember", json!({"outcome": "look-alikes", "look_alikes": alike.len()}));
+        Err(not_stored_yet(&alike))
+    }
+
+    /// Writes a new memory, which takes the place of a teammate's when `theirs` is given.
+    fn store_new(&self, p: &RememberParams, description: String, dir: &Path, scope: &str, theirs: Option<Teammate>, now: u128) -> Result<String, String> {
+        let text = p.text.trim();
+        let stem = index::free_stem(dir, &index::name_of(p.name.as_deref().filter(|n| !n.trim().is_empty()).unwrap_or(text)));
+        let private = p.private == Some(true);
+        let file = index::render(&index::Memory {
+            name: stem.clone(),
+            description,
+            expires: if p.kind == "state" { index::expires_from(crate::now_secs()) } else { String::new() },
+            kind: p.kind.clone(),
+            scope: scope.into(),
+            source: self.stamp(now),
+            updated: theirs.as_ref().and_then(Teammate::ahead).unwrap_or_default(),
+            body: text.to_string(),
+            replaces: theirs.as_ref().map_or_else(String::new, |theirs| theirs.address.clone()),
+            team: if private { "no".into() } else { String::new() },
+            ..Default::default()
+        });
+        let path = dir.join(format!("{stem}.md"));
+        crate::write_atomic(&path, &file).map_err(|e| e.to_string())?;
+        let address = format!("{scope}/{stem}");
+        self.log("remember", json!({"outcome": "stored", "address": address}));
+        let goes = !private && index::SENT_KINDS.contains(&p.kind.as_str());
+        Ok(format!("Stored as {address} ({}){}", path.display(), theirs.map_or_else(String::new, |theirs| theirs.gives_way(goes))))
+    }
+
+    /// Takes a teammate's memory away for the whole team.
+    fn forget_for_team(&self, theirs: Teammate) -> Result<String, String> {
+        let Teammate { address, author, at } = &theirs;
+        let lock = extract::memory_lock(&self.home).map_err(|e| format!("not deleted: {e}"))?;
+        let memory_repo = team::remove(&self.home, address, *at)?;
+        drop(lock);
+        self.log("forget", json!({"address": address}));
+        self.start_team(address);
+        Ok(format!(
+            "Forgot {address}, a memory of {author}, for everybody in the team: it is out of sight here now, and on each other machine when that one next gets the team's files. \
+             Its text stays in the Git history of {memory_repo}, so replace a secret that stands in it."
+        ))
+    }
+
+    /// Starts the job when the memory is of the session's repo. Without it, the next session in that repo does the same.
+    fn start_team(&self, address: &str) {
+        let of_repo = |repo: &git::Repo| address.strip_prefix("team/").unwrap_or(address).starts_with(&format!("{}/", repo.identity));
+        if let Some(repo) = self.repo().filter(of_repo)
+            && let Err(e) = team::start_from_tool(&repo.folder)
+        {
+            crate::log(json!({"event": "error", "cmd": "team", "error": e.to_string()}));
+        }
+    }
+
     /// The memory that `replaces` names, as its address and file: a fact of the call's scope.
     fn replaceable(&self, given: &str, dir: &Path, scope: &str) -> Result<(String, PathBuf), String> {
-        let (path, kind) = file_of(given, &self.home, &self.user_home)
-            .ok_or_else(|| format!("{given} is not a memory address; give one, or `none`"))?;
+        let (path, kind) = own_file_of(given, &self.home, &self.user_home, "; give one, or `none`")?;
         match kind {
             Kind::Builtin => {
                 return Err(format!(
@@ -198,7 +443,7 @@ impl Server {
                     path.display()
                 ));
             }
-            Kind::Fact => {}
+            Kind::Fact | Kind::Team => {}
         }
         if !path.is_file() {
             return Err(format!("no memory at {given}"));
@@ -255,7 +500,11 @@ impl Server {
             let status = github::Checks::open(&self.home, self.repo().as_ref()).status(address, &index::reference_text(&text), changed, own, usize::MAX);
             let status = if status.is_empty() { status } else { status + "\n\n" };
             self.log("recall", json!({"address": address}));
-            let mut reply = format!("{warning}{status}{}\n\n{text}", path.display());
+            let author = match kind {
+                Kind::Team => index::Author::of(path.parent().unwrap_or(&path)).header() + "\n\n",
+                _ => String::new(),
+            };
+            let mut reply = format!("{warning}{status}{author}{}\n\n{text}", path.display());
             if matches!(kind, Kind::Fact) && let Some((file, _)) = file_of(address, &self.home, &self.user_home) {
                 let block = crate::cli::replaced_block(&file, address);
                 if !block.is_empty() {
@@ -285,8 +534,8 @@ impl Server {
             // `usize::MAX` reaches SQLite as the i64 -1, which is no limit.
             .search(&terms, &scopes, usize::MAX)
             .map_err(|e| e.to_string())?;
-        // Flagged memories go before the limit, so the next match takes the place.
-        found.retain(|c| index::flag_note(c, now).is_none());
+        // Flagged and hidden memories go before the limit, so the next match takes the place.
+        found.retain(|c| index::left_out(c, now).is_none());
         found.truncate(k);
         Ok(self.recall_lines(query, &terms, &found, json!({})).join("\n"))
     }
@@ -296,114 +545,14 @@ impl Server {
         annotations(read_only_hint = false, destructive_hint = false, open_world_hint = false)
     )]
     fn remember(&self, Parameters(p): Parameters<RememberParams>) -> Result<String, String> {
-        if !index::KINDS.contains(&p.kind.as_str()) {
-            return Err(format!("type must be one of {}", index::KINDS.join(", ")));
-        }
+        let description = checked(&p)?;
         let text = p.text.trim();
-        if text.is_empty() {
-            return Err("text is empty".into());
-        }
-        let description = index::squash(&p.description);
-        let n = description.chars().count();
-        if n == 0 {
-            return Err("description is empty".into());
-        }
-        if n > DESCRIPTION_CHARS {
-            return Err(format!("description is {n} characters; the limit is {DESCRIPTION_CHARS}"));
-        }
-        let (dir, scope) = match p.scope.as_str() {
-            "global" => (self.home.join("global"), "global".to_string()),
-            "repo" => {
-                let repo = self.repo().ok_or("no git repository here; use scope global")?;
-                (self.home.join("repos").join(&repo.identity), repo.identity)
-            }
-            _ => return Err("scope must be repo or global".into()),
-        };
-        let (_, rules) = scan::Scanner::new().redact(&format!("{description}\n{text}"));
-        if let Some(rule) = rules.first() {
-            self.log("remember", json!({"dropped": rule}));
-            return Err(format!(
-                "not stored: the description or text holds a secret (secret scan rule {rule}); rotate it"
-            ));
-        }
-        let replaces = given(&p.replaces);
-        let target = match replaces.as_deref() {
-            None | Some("none") => None,
-            Some(address) => Some(self.replaceable(address, &dir, &scope)?),
-        };
+        let (dir, scope) = self.folder_of(&p.scope)?;
+        self.refuse_secret(&description, text)?;
+        let target = self.target(&p, &dir, &scope)?;
         // Held to the write, so no other process takes the same name or rewrites a memory in between.
         let _lock = extract::memory_lock(&self.home).map_err(|e| format!("not stored: {e}"))?;
-        let stored = self.stored(&dir, &scope);
-        // `parse` drops the quotes around a stored description, so the new one drops them too.
-        let unquoted = description.trim_matches(['"', '\'']);
-        // A state is never a repeat: saving it again is how its expiry is renewed.
-        let repeat = stored.iter().find(|s| {
-            target.as_ref().is_none_or(|(address, _)| *address == s.address)
-                && p.kind != "state"
-                && !s.flagged
-                && s.memory.kind == p.kind
-                && s.memory.description == unquoted
-                && s.memory.body == text
-        });
-        if let Some(Stored { address, .. }) = repeat {
-            self.log("remember", json!({"outcome": "repeat", "of": address}));
-            return Ok(format!("Already stored as {address}"));
-        }
-        let now = crate::now_ms();
-        let stamp = format!("{} {}", self.session, record::iso_ms(now));
-        if let Some((address, path)) = target {
-            // The new text is the assistant's, so it ranks at most as not known.
-            let by = Some(index::Rank::Unknown);
-            let new = extract::Decision { description, body: text.to_string(), ..Default::default() };
-            let secs = (now / 1000) as u64;
-            extract::replace(&path, &scope, &p.kind, &new, None, by, &stamp, secs, secs).map_err(|e| format!("not stored: {e}"))?;
-            self.log("remember", json!({"outcome": "replaced", "address": address}));
-            return Ok(format!("Replaced {address} ({}); `monot restore` can bring the old text back", path.display()));
-        }
-        if replaces.is_none() {
-            let mut alike: Vec<(f64, &Stored)> = stored
-                .iter()
-                .map(|s| (likeness((&description, text), (&s.memory.description, &s.memory.body)), s))
-                .filter(|(share, _)| *share >= ALIKE)
-                .collect();
-            if !alike.is_empty() {
-                alike.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.address.cmp(&b.1.address)));
-                alike.truncate(MAX_ALIKE);
-                self.log("remember", json!({"outcome": "look-alikes", "look_alikes": alike.len()}));
-                return Err(not_stored_yet(&alike));
-            }
-        }
-        let stem = index::free_stem(
-            &dir,
-            &index::name_of(
-                p.name
-                    .as_deref()
-                    .filter(|n| !n.trim().is_empty())
-                    .unwrap_or(text),
-            ),
-        );
-        let file = index::render(&index::Memory {
-            by: index::Rank::Unknown,
-            when: vec![],
-            name: stem.clone(),
-            description,
-            expires: if p.kind == "state" {
-                index::expires_from((now / 1000) as u64)
-            } else {
-                String::new()
-            },
-            kind: p.kind,
-            scope: scope.clone(),
-            source: stamp,
-            turn: String::new(),
-            updated: String::new(),
-            body: text.to_string(),
-        });
-        let path = dir.join(format!("{stem}.md"));
-        crate::write_atomic(&path, &file).map_err(|e| e.to_string())?;
-        let address = format!("{scope}/{stem}");
-        self.log("remember", json!({"outcome": "stored", "address": address}));
-        Ok(format!("Stored as {address} ({})", path.display()))
+        self.save(&p, description, &dir, &scope, target)
     }
 
     #[tool(
@@ -412,40 +561,31 @@ impl Server {
     )]
     fn forget(&self, Parameters(p): Parameters<ForgetParams>) -> Result<String, String> {
         let address = p.id.trim();
-        let (path, kind) = file_of(address, &self.home, &self.user_home)
-            .ok_or_else(|| format!("{address} is not a memory address"))?;
-        match kind {
-            Kind::Builtin => {
-                return Err(format!(
-                    "{address} is a Claude Code memory file, not Monot's: edit or delete {} yourself",
-                    path.display()
-                ));
-            }
-            Kind::Handoff => {
-                return Err(format!(
-                    "{address} is a handoff record: it retires by itself after 7 idle days, or delete {} yourself",
-                    path.display()
-                ));
-            }
-            Kind::Fact => {}
+        if let Some((path, Kind::Team)) = file_of(address, &self.home, &self.user_home) {
+            return self.forget_for_team(self.teammate(address, &path)?);
         }
-        if !path.is_file() {
-            return Err(format!("no memory at {address}"));
-        }
-        // The replaced copies are found by the file's own name, which another spelling need not have.
-        let address = &self.indexed(address, &path).unwrap_or_else(|_| address.into());
-        let (path, _) = file_of(address, &self.home, &self.user_home)
-            .ok_or_else(|| format!("{address} is not a memory address"))?;
-        let _lock = extract::memory_lock(&self.home).map_err(|e| format!("not deleted: {e}"))?;
+        let (address, path) = self.own_fact(address)?;
+        let lock = extract::memory_lock(&self.home).map_err(|e| format!("not deleted: {e}"))?;
+        let with_team = team::InTeam::of(&self.home, &address, &path);
         let copies = delete_fact(&path).map_err(|e| e.to_string())?;
+        if with_team.is_some()
+            && let Some((repo, _)) = address.rsplit_once('/')
+        {
+            team::show_without(&self.home, repo, &BTreeMap::new());
+        }
+        drop(lock);
         self.log("forget", json!({"address": address, "replaced": copies}));
-        Ok(match copies {
+        let done = match copies {
             0 => format!("Forgot {address} ({})", path.display()),
             n => format!(
                 "Forgot {address} ({}) and {n} replaced copies",
                 path.display()
             ),
-        })
+        };
+        Ok(done + &with_team.map_or_else(String::new, |with_team| {
+            self.start_team(&address);
+            after_own(&with_team, &self.home)
+        }))
     }
 
     #[tool(
@@ -479,7 +619,7 @@ impl Server {
         }
         // The flag holds the address that searches compare with. A lookup that fails keeps the one given.
         let address = &self.indexed(address, &path).unwrap_or_else(|_| address.into());
-        let at = crate::now_ms() as i64;
+        let at = flag_time(&kind, &path);
         let line = json!({"address": address, "note": note, "session": self.session, "at": at});
         crate::create_private_dir(&self.home)
             .and_then(|()| fs::OpenOptions::new().create(true).append(true).open(self.home.join("flags.jsonl")))
@@ -489,15 +629,7 @@ impl Server {
             .and_then(|ix| ix.flag(address, at, &note))
             .map_err(|e| e.to_string())?;
         self.log("flag", json!({"address": address}));
-        Ok(match kind {
-            Kind::Fact if !address.starts_with("global/") => format!(
-                "Flagged {address}: Monot stops injecting and picking it, and recall searches leave it out, until extraction rewrites it from the note, or for 14 days."
-            ),
-            _ => format!(
-                "Flagged {address}: Monot stops injecting and picking it, and recall searches leave it out, for 14 days or until its file changes. Extraction never rewrites it, so fix {} yourself if the note should last.",
-                path.display()
-            ),
-        })
+        Ok(flagged(address, &kind, &path))
     }
 
     #[tool(
@@ -591,7 +723,7 @@ impl Server {
             .in_days(terms.as_deref(), &scopes, &first, &last)
             .map_err(|e| e.to_string())?
             .into_iter()
-            .filter(|c| index::flag_note(c, now).is_none())
+            .filter(|c| index::left_out(c, now).is_none())
             .partition(|c| kind.as_ref().is_none_or(|k| *k == c.kind));
         let more = found.len().saturating_sub(k);
         found.truncate(k);
@@ -692,17 +824,33 @@ impl Server {
             out.push(WEAK.into());
         }
         self.log("recall", detail);
-        out.extend(found.iter().map(|c| index::line(c, 0)));
+        if !found.is_empty() {
+            out.push(index::by_author(&found.iter().map(|c| (c, index::line(c, 0))).collect::<Vec<_>>()));
+        }
         out
     }
 
     /// `stats` also carries the status line of Codex, because a tool of its own would cost tokens in each session.
+    /// `remember` has `private`, and `forget` its sentence about the team, only for a person who uses team memory, for the
+    /// same reason.
     fn tools() -> ToolRouter<Self> {
         let mut tools = Self::tool_router();
         if let Some(stats) = tools.map.get_mut("stats").filter(|_| crate::codex()) {
             let line = json!({"entrypoints": [{"type": "statusline", "resourceUri": FOOTER}]});
             stats.attr.title = Some("Monot".into());
             stats.attr.meta = Some(MetaObject([("openai/ui".to_string(), line)].into_iter().collect()));
+        }
+        if !team::is_used(&crate::home()) {
+            return tools;
+        }
+        if let Some(forget) = tools.map.get_mut("forget") {
+            let text = forget.attr.description.take().unwrap_or_default();
+            forget.attr.description = Some(format!("{text}{FOR_EVERYBODY}").into());
+        }
+        if let Some(remember) = tools.map.get_mut("remember") {
+            let mut schema = JsonObject::clone(&remember.attr.input_schema);
+            schema["properties"]["private"] = json!({"description": PRIVATE, "type": ["boolean", "null"]});
+            remember.attr.input_schema = schema.into();
         }
         tools
     }
@@ -824,12 +972,118 @@ fn words(text: &str) -> BTreeSet<String> {
 /// How much two memories look alike, each given as its description and body: the words in both divided by the words of
 /// either, for the whole text or for the description alone, whichever is higher.
 fn likeness(a: (&str, &str), b: (&str, &str)) -> f64 {
-    let share = |a: BTreeSet<String>, b: BTreeSet<String>| {
-        let both = a.intersection(&b).count();
+    overlap(&word_sets(a), &word_sets(b))
+}
+
+/// The words of a memory: of the whole text, and of its description alone.
+pub(crate) fn word_sets((description, body): (&str, &str)) -> [BTreeSet<String>; 2] {
+    [words(&format!("{description} {body}")), words(description)]
+}
+
+/// `likeness` of two memories by their words.
+pub(crate) fn overlap(a: &[BTreeSet<String>; 2], b: &[BTreeSet<String>; 2]) -> f64 {
+    let share = |a: &BTreeSet<String>, b: &BTreeSet<String>| {
+        let both = a.intersection(b).count();
         both as f64 / (a.len() + b.len() - both).max(1) as f64
     };
-    let whole = |(description, body): (&str, &str)| words(&format!("{description} {body}"));
-    share(whole(a), whole(b)).max(share(words(a.0), words(b.0)))
+    share(&a[0], &b[0]).max(share(&a[1], &b[1]))
+}
+
+impl Teammate {
+    /// The line `updated` of an own memory that takes this one's place while this one's clock is ahead. Its `source` keeps the
+    /// time of the session, which leads `history` to the turn.
+    fn ahead(&self) -> Option<String> {
+        (self.at > crate::now_secs()).then(|| format!("team {}", record::iso(self.at)))
+    }
+
+    /// What `remember` says about the memory whose place the own one takes.
+    fn gives_way(&self, goes: bool) -> String {
+        let Teammate { address, author, .. } = self;
+        match goes {
+            true => format!(". It takes the place of {address}, a memory of {author}: that one is out of sight on this machine now, and for the team after Monot sends this one"),
+            false => format!(". It takes the place of {address}, a memory of {author}, only on this machine"),
+        }
+    }
+}
+
+/// The time of a flag. The file of a teammate has the time of its author's clock, which can be ahead, and a flag that is older
+/// than its file does not hold.
+fn flag_time(kind: &Kind, path: &Path) -> i64 {
+    let now = crate::now_ms() as i64;
+    let changed = if matches!(kind, Kind::Team) { changed_ms(path).unwrap_or(now) } else { now };
+    now.max(changed)
+}
+
+/// A memory has one line for the teammate's memory whose place it takes, so a repeat with another one changes nothing.
+fn refuse_second(Stored { address, memory, .. }: &Stored, target: &Target) -> Result<(), String> {
+    match target {
+        Target::Team(theirs) if !memory.replaces.is_empty() && memory.replaces != theirs.address => Err(format!(
+            "not stored again: {address} says this already and takes the place of {}. A memory takes the place of one other memory. To remove {} for everybody in the team, call `forget` with that address",
+            memory.replaces, theirs.address
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// Lets a stored memory take the place of a teammate's.
+fn take_place(dir: &Path, address: &str, theirs: &Teammate, stamp: &str) -> std::io::Result<()> {
+    let path = dir.join(format!("{}.md", address.rsplit('/').next().unwrap_or(address)));
+    let old = index::parse(&fs::read_to_string(&path)?);
+    let updated = theirs.ahead().unwrap_or_else(|| stamp.into());
+    crate::write_atomic(&path, &index::render(&index::Memory { replaces: theirs.address.clone(), updated, ..old }))
+}
+
+/// What `flag` says, by who can change the memory.
+fn flagged(address: &str, kind: &Kind, path: &Path) -> String {
+    match kind {
+        Kind::Fact if !address.starts_with("global/") => format!(
+            "Flagged {address}: Monot stops injecting and picking it, and recall searches leave it out, until extraction rewrites it from the note, or for 14 days."
+        ),
+        Kind::Team => format!(
+            "Flagged {address}: Monot stops injecting and picking it on this machine, and recall searches leave it out, for 14 days or until its author changes it. The teammate does not see the flag. To correct it for the team, call `remember` with what is true now and give this address as `replaces`."
+        ),
+        _ => format!(
+            "Flagged {address}: Monot stops injecting and picking it, and recall searches leave it out, for 14 days or until its file changes. Extraction never rewrites it, so fix {} yourself if the note should last.",
+            path.display()
+        ),
+    }
+}
+
+/// What `forget` says about the team after it deleted an own memory.
+fn after_own(with_team: &team::InTeam, home: &Path) -> String {
+    let mut text = String::new();
+    if let Some(memory_repo) = &with_team.sent_to {
+        text += &format!(". Monot also takes it out of the memory repo {memory_repo}, and its text stays in the Git history there");
+    }
+    for address in &with_team.same {
+        let author = index::Author::of(home.join(address).parent().unwrap_or(home)).full();
+        text += &format!(". {author} has a memory that says the same, {address}, which is in sight again");
+    }
+    text
+}
+
+/// The description of a call of `remember` after the checks of its type, text and description.
+fn checked(p: &RememberParams) -> Result<String, String> {
+    if !index::KINDS.contains(&p.kind.as_str()) {
+        return Err(format!("type must be one of {}", index::KINDS.join(", ")));
+    }
+    if p.text.trim().is_empty() {
+        return Err("text is empty".into());
+    }
+    let description = index::squash(&p.description);
+    match description.chars().count() {
+        0 => Err("description is empty".into()),
+        n if n > DESCRIPTION_CHARS => Err(format!("description is {n} characters; the limit is {DESCRIPTION_CHARS}")),
+        _ => Ok(description),
+    }
+}
+
+/// Gives a stored memory the line that keeps it out of the team memory.
+fn mark_private(dir: &Path, address: &str) -> std::io::Result<()> {
+    let path = dir.join(format!("{}.md", address.rsplit('/').next().unwrap_or(address)));
+    let text = fs::read_to_string(&path)?;
+    let marked = index::kept_private(&text);
+    if marked == text { Ok(()) } else { crate::write_atomic(&path, &marked) }
 }
 
 /// The answer of `remember` when it wrote nothing because of the look-alikes, best first.
@@ -894,6 +1148,7 @@ pub(crate) fn file_of(address: &str, home: &Path, user_home: &Path) -> Option<(P
                 .join(format!("{stem}.md")),
             Kind::Builtin,
         )),
+        ["team", _, _, ..] if index::is_team(address, home) => Some((home.join(format!("{address}.md")), Kind::Team)),
         ["global", stem] => Some((home.join("global").join(format!("{stem}.md")), Kind::Fact)),
         [first, _, ..] if *first != "builtin" && *first != "global" => {
             let kind = if parts.contains(&"handoffs") {
@@ -904,6 +1159,15 @@ pub(crate) fn file_of(address: &str, home: &Path, user_home: &Path) -> Option<(P
             Some((home.join("repos").join(format!("{address}.md")), kind))
         }
         _ => None,
+    }
+}
+
+/// `file_of` for a write, which takes no teammate's memory. `hint` ends the answer to a text that is no address.
+pub(crate) fn own_file_of(address: &str, home: &Path, user_home: &Path, hint: &str) -> Result<(PathBuf, Kind), String> {
+    match file_of(address, home, user_home) {
+        None => Err(format!("{address} is not a memory address{hint}")),
+        Some((_, Kind::Team)) => Err(format!("{address} is a teammate's memory: Monot never changes its file")),
+        Some(found) => Ok(found),
     }
 }
 
@@ -1116,6 +1380,8 @@ mod tests {
                 true
             ))
         );
+        assert_eq!(at("team/a/b/x"), Some((PathBuf::from("/h/repos/team/a/b/x.md"), true, false)), "no such folder in the team memory");
+        assert!(file_of("team/../global/x", home, user).is_none() && file_of("team", home, user).is_none());
         assert_eq!(
             at("github.com/a/b/handoffs/retired/feat--x").map(|t| t.2),
             Some(true)

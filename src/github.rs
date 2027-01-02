@@ -418,7 +418,8 @@ pub fn job() -> crate::Result<()> {
     let (ix, scopes) = index::open_for(&home, &crate::user_home(), Some(&repo))?;
     let mut checks = Checks::open(&home, Some(&repo));
     let mut due = BTreeSet::new();
-    for c in ix.all(&scopes)? {
+    // A teammate's text starts no lookup.
+    for c in ix.all(&scopes)?.into_iter().filter(|c| c.author.is_none()) {
         for key in checks.references(&c.address, &c.text()) {
             if checks.due(&key, c.mtime / 1_000_000) {
                 due.insert((checks.state.checks.get(&key).map_or(0, |c| c.tried), key));

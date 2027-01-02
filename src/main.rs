@@ -16,6 +16,7 @@ mod record;
 mod rules;
 mod scan;
 mod stats;
+mod team;
 mod turn;
 mod update;
 mod why;
@@ -68,7 +69,7 @@ pub(crate) fn codex() -> bool {
 
 /// The lines that take `--opencode` at the end. The OpenCode plugin runs every one but the import that the user types.
 /// Its jobs make their model calls through the plugin, so the plugin runs them too.
-const OPENCODE_LINES: [&[&str]; 11] = [
+const OPENCODE_LINES: [&[&str]; 12] = [
     &["recall"],
     &["handoff"],
     &["deliver"],
@@ -79,6 +80,7 @@ const OPENCODE_LINES: [&[&str]; 11] = [
     &["extract", "--job"],
     &["pick", "--job"],
     &["import", "--job"],
+    &["team", "--job"],
     &["import"],
 ];
 
@@ -188,6 +190,7 @@ fn run(args: &[String], started: u128) {
         ["github", "--job"] => github::job(),
         ["import", "--job"] => extract::import::job(),
         ["stats", "--job"] => stats::job(),
+        ["team", "--job"] => team::job(),
         _ => return,
     };
     if let Err(e) = result {
@@ -244,6 +247,12 @@ fn user_command(args: &[&str]) -> Option<std::result::Result<String, String>> {
         ["doctor", ..] => Err(doctor::HELP.into()),
         ["stats", "--help" | "-h"] => Ok(stats::HELP.into()),
         ["stats", rest @ ..] if rest != ["--job"] => stats::cli(rest),
+        ["team", "--job"] => return None,
+        ["team", "--help" | "-h"] => Ok(team::HELP.into()),
+        ["team"] => team::status(&home(), &cwd()),
+        ["team", "off"] => team::turn_off(&home(), &cwd()),
+        ["team", address] => team::turn_on(&home(), &cwd(), address),
+        ["team", ..] => Err(team::HELP.into()),
         ["why"] => why::cli("5"),
         ["why", "--help" | "-h"] => Ok(why::HELP.into()),
         ["why", n] => why::cli(n),
@@ -481,6 +490,7 @@ fn handoff() -> Result<Value> {
         detach(&["update", "--job"], None),
         detach(&["stats", "--job"], None),
         read_input().map_or(Ok(()), |input| github::start(&input)),
+        read_input().map_or(Ok(()), |input| team::start(&input)),
     ];
     let mut out = json!({});
     let notices = match shown {
@@ -738,7 +748,7 @@ fn hot(repo: Option<&git::Repo>, sid: &str, s: &mut Value) -> Result<Option<Stri
     let now = now_ms() as i64;
     let lines = index::fit(
         ranked.iter().filter(|c| {
-            !seen(s, &c.address) && index::flag_note(c, now).is_none() && drop_reason(c, sid, repo).is_none()
+            !seen(s, &c.address) && index::left_out(c, now).is_none() && drop_reason(c, sid, repo).is_none()
         }),
         index::HOT_FRAME.chars().count(),
         index::HOT_CHARS,
@@ -977,14 +987,13 @@ fn recall(started: u128) -> Result<()> {
             json!({"event": "skipped", "session": sid, "reason": reason, "prompt_hash": fnv(prompt)}),
         ),
         Ok(query) => match level2(query, repo.as_ref(), &sid, &s, extract::demote_on(&toml), None) {
-            Ok((lines, detail)) => {
-                if !lines.is_empty() {
-                    let block: Vec<&str> = lines.iter().map(|(_, l)| l.as_str()).collect();
-                    let lines = format!("{}\n{}", said(index::FRAME), block.join("\n"));
+            Ok((addresses, lines, detail)) => {
+                if !addresses.is_empty() {
+                    let lines = format!("{}\n{lines}", said(index::FRAME));
                     gate_chars = lines.chars().count();
                     context.push(lines);
                 }
-                for (address, _) in lines {
+                for address in addresses {
                     see(&mut s, &address);
                     injected.push(address);
                 }
@@ -1033,6 +1042,7 @@ fn recall(started: u128) -> Result<()> {
 /// The lines are chosen first; then each, best first, takes its whole memory if that fits in the room they leave in the 400-token budget.
 /// With `demote`, the gate passes a never-used memory only through the identifier rule.
 /// With `only`, just the memories that it accepts are left.
+/// Returns the addresses of the lines, best first, the lines by author, and the fields of the log line.
 fn level2(
     query: &str,
     repo: Option<&git::Repo>,
@@ -1040,7 +1050,7 @@ fn level2(
     s: &Value,
     demote: bool,
     only: Option<&dyn Fn(&index::Candidate) -> bool>,
-) -> Result<(Vec<(String, String)>, Value)> {
+) -> Result<(Vec<String>, String, Value)> {
     let terms = index::terms(query);
     let (ix, scopes) = index::open_for(&home(), &user_home(), repo)?;
     let mut gone: HashMap<&str, Vec<String>> = HashMap::new();
@@ -1048,10 +1058,8 @@ fn level2(
     for c in ix.search(&terms, &scopes, 10)? {
         let reason = if seen(s, &c.address) {
             Some("ledger")
-        } else if index::flag_note(&c, now_ms() as i64).is_some() {
-            Some("flagged")
         } else {
-            drop_reason(&c, sid, repo)
+            index::left_out(&c, now_ms() as i64).or_else(|| drop_reason(&c, sid, repo))
         };
         match reason {
             Some(r) => gone.entry(r).or_default().push(c.address),
@@ -1099,10 +1107,6 @@ fn level2(
         .iter()
         .map(|(c, line)| (c.address.clone(), json!(index::identifiers(c, line))))
         .collect();
-    let lines: Vec<(String, String)> = lines
-        .into_iter()
-        .map(|(c, line)| (c.address.clone(), line))
-        .collect();
     let candidates: Vec<Value> = kept
         .iter()
         .zip(&scores)
@@ -1110,7 +1114,8 @@ fn level2(
                                  "bm25": (c.bm25 * 100.0).round() / 100.0, "text_hash": c.text_hash}))
         .collect();
     Ok((
-        lines,
+        lines.iter().map(|(c, _)| c.address.clone()).collect(),
+        index::by_author(&lines),
         json!({"terms": terms.len(), "index_size": size, "candidates": candidates, "dropped": dropped, "via": vias,
                "dropped_addresses": gone,
                "echoes": echoes.iter().map(|(c, _)| &c.address).collect::<Vec<_>>(), "identifiers": identifiers}),

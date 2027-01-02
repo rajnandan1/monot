@@ -235,6 +235,11 @@ impl Repo {
             .output()
     }
 
+    /// The address of the `origin` remote, as the config holds it.
+    pub fn origin(&self) -> Option<String> {
+        origin(&self.common)
+    }
+
     /// The clone has an `upstream` remote, or its config file does not show every remote.
     pub fn may_be_fork(&self) -> bool {
         let config = fs::read_to_string(self.common.join("config")).unwrap_or_default().to_lowercase();

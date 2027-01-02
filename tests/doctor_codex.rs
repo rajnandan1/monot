@@ -210,7 +210,7 @@ fn line<'a>(lines: &'a [String], name: &str) -> &'a str {
 }
 
 #[test]
-fn only_codex_with_nothing_on_path_prints_eight_ok_lines() {
+fn only_codex_with_nothing_on_path_prints_nine_ok_lines() {
     let _guard = lock();
     let mut w = World::codex("only");
     w.path.clear();
@@ -245,6 +245,7 @@ fn only_codex_with_nothing_on_path_prints_eight_ok_lines() {
                 "ok   github   off for {APP}. To turn it on, add it to the github line of {}: github = \"{APP}\"",
                 w.at("home/.monot/extract.toml")
             ),
+            "ok   team     off for someone/app. To turn it on, run this command with the name of your team's private memory repo: monot team acme/monot-memory".to_string(),
         ]
     );
     assert_eq!(code, 0);
@@ -577,7 +578,7 @@ fn with_both_coding_agents_claude_code_comes_first_and_path_must_find_monot() {
     assert_eq!(
         names,
         [
-            "binary", "plugin", "plugin", "hooks", "settings", "login", "login", "sessions", "repo", "github"
+            "binary", "plugin", "plugin", "hooks", "settings", "login", "login", "sessions", "repo", "github", "team"
         ]
     );
     assert!(lines[1].ends_with("in Claude Code"), "{lines:?}");
@@ -616,7 +617,7 @@ fn with_both_coding_agents_claude_code_comes_first_and_path_must_find_monot() {
 }
 
 #[test]
-fn a_claude_code_user_without_monot_in_codex_gets_six_lines_and_no_codex_is_started() {
+fn a_claude_code_user_without_monot_in_codex_gets_seven_lines_and_no_codex_is_started() {
     let _guard = lock();
     let mut w = World::new("claude-only");
     w.install_in_claude_code();
@@ -624,9 +625,9 @@ fn a_claude_code_user_without_monot_in_codex_gets_six_lines_and_no_codex_is_star
     w.codex_on_path("codex-bin");
     w.link_monot("bin");
     w.path.push("bin");
-    let six = |w: &World| {
+    let seven = |w: &World| {
         let (lines, code) = w.run();
-        assert_eq!(lines.len(), 6, "{lines:?}");
+        assert_eq!(lines.len(), 7, "{lines:?}");
         assert!(
             !lines
                 .iter()
@@ -639,10 +640,10 @@ fn a_claude_code_user_without_monot_in_codex_gets_six_lines_and_no_codex_is_star
             "doctor started codex"
         );
     };
-    six(&w);
+    seven(&w);
     assert!(!w.root.join("home/.codex").exists(), "doctor made ~/.codex");
     fs::create_dir_all(w.root.join("home/.codex")).unwrap();
-    six(&w);
+    seven(&w);
 }
 
 #[test]
@@ -654,7 +655,7 @@ fn monot_in_neither_with_claude_on_path_is_told_to_install_it_in_claude_code() {
     w.path.push("bin");
     fs::create_dir_all(w.root.join("home/.codex")).unwrap();
     let (lines, code) = w.run();
-    assert_eq!(lines.len(), 6, "{lines:?}");
+    assert_eq!(lines.len(), 7, "{lines:?}");
     assert_eq!(
         line(&lines, "plugin"),
         "fail plugin   monot@monot is not installed. Run: claude plugin marketplace add rajnandan1/monot && claude plugin install monot@monot"
@@ -674,7 +675,7 @@ fn monot_in_neither_without_claude_gets_one_plugin_line_that_names_no_install_co
             .iter()
             .filter_map(|l| l.split_whitespace().nth(1))
             .collect();
-        assert_eq!(names, ["binary", "plugin", "settings", "repo", "github"], "{lines:?}");
+        assert_eq!(names, ["binary", "plugin", "settings", "repo", "github", "team"], "{lines:?}");
         assert!(lines[0].starts_with("ok "), "{lines:?}");
         assert_eq!(lines[1], none);
         assert_eq!(code, 1);
