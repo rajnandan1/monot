@@ -462,7 +462,7 @@ mod tests {
     #[test]
     fn nothing_goes_when_the_home_folder_is_not_known() {
         assert!(gate(vec![String::new()]).is_personal("any text", &Memory::default()));
-        assert!(gate(vec!["/home/asha".into()]).is_personal("see /HOME/asha/web", &Memory::default()));
-        assert!(!gate(vec!["/home/asha".into()]).is_personal("see /home/", &Memory::default()));
+        assert!(gate(vec!["/home/dev".into()]).is_personal("see /HOME/dev/web", &Memory::default()));
+        assert!(!gate(vec!["/home/dev".into()]).is_personal("see /home/", &Memory::default()));
     }
 }

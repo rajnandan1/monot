@@ -1592,6 +1592,9 @@ fn a_file_that_somebody_took_out_or_changed_goes_again_only_with_a_new_text() {
     let folder = format!("{WEB}/{}", asha.folder());
     town.remove(&format!("{folder}/fact-1.md"));
     town.commit(&[(&format!("{folder}/fact-2.md"), "100644", b"cleaned"), (&format!("{folder}/by-hand.md"), "100644", b"left")], "x@example.invalid");
+    // They also took the old text out of the history.
+    let commit = git(&town.server(), &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit-tree", "main^{tree}", "-m", "clean"], b"");
+    git(&town.server(), &["update-ref", "refs/heads/main", &commit], b"");
     let tip = town.tip();
     for _ in 0..3 {
         asha.job();
