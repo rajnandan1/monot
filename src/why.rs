@@ -74,6 +74,11 @@ pub fn cli(n: &str) -> Result<String, String> {
     Ok(blocks.collect::<Result<Vec<_>, String>>()?.join("\n"))
 }
 
+/// The end of the line of a memory that another one hides on this machine alone.
+fn named(key: &str, address: &str, winner: &dyn Fn(&str) -> Option<String>) -> String {
+    winner(address).filter(|_| key == "hidden").map_or_else(String::new, |by| format!(": {by}"))
+}
+
 /// One prompt: its first line, why it has no memory if it has none, and a row for each memory. `winner` gives the address of
 /// the memory that now hides another one on this machine alone.
 fn block(time: &str, prompt: &Value, picks: &[&Value], identity: &str, winner: &dyn Fn(&str) -> Option<String>) -> String {
@@ -125,11 +130,10 @@ fn block(time: &str, prompt: &Value, picks: &[&Value], identity: &str, winner: &
         rows.push(("left out", address, why));
     }
     for (key, text) in DROPPED {
-        let by = |address| winner(address).filter(|_| key == "hidden").map_or_else(String::new, |by| format!(": {by}"));
         rows.extend(
             dropped(key)
                 .into_iter()
-                .map(|address| ("dropped", address, format!("{text}{}", by(address)))),
+                .map(|address| ("dropped", address, format!("{text}{}", named(key, address, winner)))),
         );
     }
     for line in picks {

@@ -1046,10 +1046,15 @@ fn is_since(files: &HashMap<String, i64>, address: &str, at: i64) -> bool {
     files.get(address).is_some_and(|time| time.div_euclid(1000) >= at.div_euclid(1000))
 }
 
+/// The folders with the removals of the members. What is in `hidden/` counts for this machine alone.
+fn removal_dirs(scopes: &[Scope]) -> Vec<String> {
+    scopes.iter().filter(|s| s.holds == Holds::Removals && !s.dir.ends_with("hidden")).map(|s| s.dir.to_string_lossy().into()).collect()
+}
+
 /// The files of the scopes that hide a team address.
 fn hiding(db: &Connection, scopes: &[Scope]) -> rusqlite::Result<Vec<Hiding>> {
     let now = crate::now_ms() as i64;
-    let removals: Vec<String> = scopes.iter().filter(|s| s.holds == Holds::Removals && !s.dir.ends_with("hidden")).map(|s| s.dir.to_string_lossy().into()).collect();
+    let removals = removal_dirs(scopes);
     db.prepare("SELECT h.source, h.target, h.at, h.dir, h.mtime, g.at FROM hides h LEFT JOIN flags g ON g.address = h.source
                 WHERE h.dir IN (SELECT value FROM json_each(?1)) AND h.target LIKE 'team/%'")?
         .query_map([dirs(scopes)], |r| {

@@ -170,16 +170,20 @@ impl Gate<'_> {
         };
         let m = index::parse(&own.text);
         // Another process can have changed the file after the index read it, and an empty one did not open.
-        let waits = own.text.is_empty() || c.removed || crate::fnv(&own.text) != c.text_hash;
-        if !own.text.is_empty() && self.stays(&own.stem, &m, c) {
-            return Verdict::Home;
-        }
-        if waits {
+        if own.text.is_empty() {
             return Verdict::Wait;
         }
-        let Some(out) = self.outgoing(&own.stem, &m, c.mtime / 1_000_000) else {
+        if self.stays(&own.stem, &m, c) {
             return Verdict::Home;
-        };
+        }
+        if c.removed || crate::fnv(&own.text) != c.text_hash {
+            return Verdict::Wait;
+        }
+        self.outgoing(&own.stem, &m, c.mtime / 1_000_000).map_or(Verdict::Home, |out| self.answered(out, c, state))
+    }
+
+    /// What the stored answer and the own private memories leave of a memory that may go.
+    fn answered(&self, out: Outgoing, c: &Candidate, state: &Value) -> Verdict {
         let key = out.item.key();
         match check::answer(state, &key) {
             Some(false) => Verdict::Home,
@@ -341,20 +345,30 @@ enum Step {
 
 /// `record` is what this machine noted when it sent the file, and `server` the blob that the server has now.
 fn step(verdict: &Verdict, record: &Value, server: Option<&str>) -> Step {
-    let away = match verdict {
-        Verdict::Send(out) => return step_of_send(out, record, server),
+    match (verdict, server) {
+        (Verdict::Send(out), _) => step_of_send(out, record, server),
+        _ if !record["oid"].is_string() => Step::Leave,
+        (_, Some(oid)) if leaves(verdict, record, oid) => Step::Take,
+        (_, None) if record["out"] != true => Step::Mark,
+        _ => Step::Leave,
+    }
+}
+
+/// Whether what the server has of a memory goes out of there.
+fn leaves(verdict: &Verdict, record: &Value, server: &str) -> bool {
+    match verdict {
         Verdict::Home => true,
         Verdict::Alike(key) => record["text"] != *key,
         // An answer says nothing about a file that somebody else changed.
-        Verdict::Held(fate, key) => record["oid"].as_str() == server && (*fate == Fate::Out || record["text"] != *key),
-        Verdict::Ask(_) | Verdict::Wait => false,
-    };
-    match server {
-        _ if !record["oid"].is_string() => Step::Leave,
-        Some(_) if away => Step::Take,
-        None if record["out"] != true => Step::Mark,
-        _ => Step::Leave,
+        Verdict::Held(fate, key) => record["oid"] == server && (*fate == Fate::Out || record["text"] != *key),
+        Verdict::Send(_) | Verdict::Ask(_) | Verdict::Wait => false,
     }
+}
+
+/// A new text goes over the older one of this machine, but not over a file that this machine does not know. The name of a
+/// removal comes from its text, so a file with the name and another text is nobody's.
+fn takes_over(out: &Outgoing, record: &Value) -> bool {
+    record["text"].is_string() || out.item.name.starts_with(REMOVED)
 }
 
 fn step_of_send(out: &Outgoing, record: &Value, server: Option<&str>) -> Step {
@@ -362,10 +376,8 @@ fn step_of_send(out: &Outgoing, record: &Value, server: Option<&str>) -> Step {
     if same && record["out"] == true {
         return Step::Leave;
     }
-    // A new text goes over the older one of this machine, but not over a file that this machine does not know. The name of a
-    // removal comes from its text, so a file with the name and another text is nobody's.
-    let untouched = if same { record["oid"].as_str() == server } else { record["text"].is_string() || server.is_none() || out.item.name.starts_with(REMOVED) };
-    match untouched {
+    let free = if same { record["oid"].as_str() == server } else { server.is_none() || takes_over(out, record) };
+    match free {
         false => Step::Mark,
         true if same && record["file"] == update::sha256(out.file.as_bytes()) => Step::Leave,
         true => Step::Put,
@@ -845,6 +857,29 @@ mod tests {
         assert!(state["pushing"].is_null() && state["sent_at"].is_u64());
     }
 
+    /// From the push on that takes a text out because of an answer, its record says so, also when the text is there again.
+    #[test]
+    fn a_text_that_an_answer_took_out_keeps_its_mark() {
+        let (text, next) = (out("It stops at 150 rows."), out("It stops at 200 rows."));
+        let key = text.item.key();
+        let of = |verdict: Verdict, record: &Value, server: &[&str], is_first: bool| {
+            let server = server.iter().map(|oid| ("fact".to_string(), oid.to_string())).collect();
+            draft(BTreeMap::from([("fact".to_string(), verdict)]), &json!({"fact": record}), &server, is_first, &|_| true)
+        };
+        let record = json!({"text": key, "oid": "o1"});
+        let took = of(Verdict::Held(Fate::Out, key.clone()), &record, &["o1"], true);
+        assert_eq!((took.change.gone, took.taken), (vec!["fact.md".to_string()], json!({"fact": key})));
+        let later = of(Verdict::Held(Fate::Out, key.clone()), &record, &["o1"], false);
+        assert!(later.change.is_empty() && later.taken == json!({}), "the list of the teammates is from another commit");
+        // An older text leaves too, and that says nothing about the new one.
+        let older = of(Verdict::Held(Fate::Stays, next.item.key()), &record, &["o1"], true);
+        assert_eq!((older.change.gone.len(), older.taken), (1, json!({})));
+        let left = json!({"taken": key});
+        assert_eq!(of(Verdict::Send(text.clone()), &left, &[], true).files["fact"]["taken"], json!(key));
+        assert!(of(Verdict::Send(next), &left, &[], true).files["fact"]["taken"].is_null());
+        assert!(of(Verdict::Send(text), &Value::Null, &[], true).files["fact"]["taken"].is_null());
+    }
+
     #[test]
     fn a_push_in_doubt_marks_what_the_server_does_not_have() {
         let server = BTreeMap::from([("a".to_string(), "o3".to_string()), ("c".into(), "o9".into()), ("e".into(), "o5".into())]);
@@ -1007,7 +1042,11 @@ mod tests {
         for (hidden, removed) in [(true, false), (true, true)] {
             assert_eq!(of(&Candidate { hidden, removed, ..row(text) }, &sends), Verdict::Wait, "what the server has of it stays");
         }
-        let empty = Own { stem: "fact".into(), text: String::new(), row: Some(&row(text)) };
+        // A memory without a line for its time has the one of its file, which the index knows in nanoseconds.
+        let text = text.replace("source: S 2026-12-30T09:12:44Z\n", "");
+        let own = Own { stem: "fact".into(), text: text.clone(), row: Some(&Candidate { mtime: 1_798_700_000_123_456_789, ..row(&text) }) };
+        assert!(matches!(gate(vec![]).alone(&own, &Value::Null), Verdict::Ask(out) if out.at == 1_798_700_000));
+        let empty = Own { stem: "fact".into(), text: String::new(), row: Some(&row(&text)) };
         assert_eq!(gate(vec![]).alone(&empty, &sends), Verdict::Wait, "a file that does not open");
     }
 

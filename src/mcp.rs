@@ -619,9 +619,7 @@ impl Server {
         }
         // The flag holds the address that searches compare with. A lookup that fails keeps the one given.
         let address = &self.indexed(address, &path).unwrap_or_else(|_| address.into());
-        let now = crate::now_ms() as i64;
-        // The file of a teammate has the time of its author's clock, which can be ahead.
-        let at = if matches!(kind, Kind::Team) { now.max(changed_ms(&path).unwrap_or(now)) } else { now };
+        let at = flag_time(&kind, &path);
         let line = json!({"address": address, "note": note, "session": self.session, "at": at});
         crate::create_private_dir(&self.home)
             .and_then(|()| fs::OpenOptions::new().create(true).append(true).open(self.home.join("flags.jsonl")))
@@ -1006,6 +1004,14 @@ impl Teammate {
             false => format!(". It takes the place of {address}, a memory of {author}, only on this machine"),
         }
     }
+}
+
+/// The time of a flag. The file of a teammate has the time of its author's clock, which can be ahead, and a flag that is older
+/// than its file does not hold.
+fn flag_time(kind: &Kind, path: &Path) -> i64 {
+    let now = crate::now_ms() as i64;
+    let changed = if matches!(kind, Kind::Team) { changed_ms(path).unwrap_or(now) } else { now };
+    now.max(changed)
 }
 
 /// A memory has one line for the teammate's memory whose place it takes, so a repeat with another one changes nothing.

@@ -308,6 +308,8 @@ mod tests {
     fn a_memory_goes_only_when_no_pair_holds_it_back() {
         let (own, old, older, new) = (placed("team/m", 5), placed("team/a", 4), placed("team/b", 3), placed("team/c", 6));
         let all = |relations: &[(&Placed, Option<Relation>)]| -> Vec<Near> { relations.iter().map(|(other, relation)| near(&own, other, *relation)).collect() };
+        let hides: Vec<bool> = all(&[(&old, Some(Same)), (&old, Some(Outdated)), (&old, Some(Other)), (&old, None), (&new, Some(Outdated))]).iter().map(Near::hides).collect();
+        assert_eq!(hides, [true, true, false, false, false]);
         assert_eq!(fate(&[], Sent::No), (Fate::Goes, None));
         assert_eq!(fate(&all(&[(&older, Some(Other)), (&old, Some(Outdated)), (&older, Some(Outdated))]), Sent::No), (Fate::Replaces, Some("team/a")), "the most alike one");
         assert_eq!(fate(&all(&[(&old, Some(Outdated)), (&new, Some(Outdated))]), Sent::No), (Fate::Stays, None));
