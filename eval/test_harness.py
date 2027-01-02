@@ -937,6 +937,8 @@ class HarnessTest(unittest.TestCase):
         self.assertEqual(harness.reply_before(s, "t4"), "Options: retry or skip.")
         s["turns"].append(turn("t4", "check the build", "Still running."))
         self.assertEqual(harness.reply_before(s, "t5"), "Still running.")
+        s["turns"].append(turn("t5", "The log shows a <task-notification> tag twice", "Only one of them ran."))
+        self.assertEqual(harness.reply_before(s, "t6"), "Only one of them ran.")
 
     def test_daily_rows_of_the_made_up_home(self):
         copy = os.path.join(temp_dir(self), "daily")

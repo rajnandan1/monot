@@ -61,7 +61,9 @@ def prompt_text(line):
     if "<command-name>" in content:
         parts = [re.search(r"<%s>(.*?)</%s>" % (tag, tag), content, re.S) for tag in ("command-name", "command-args")]
         return " ".join(m.group(1).strip() for m in parts if m).strip()
-    if "<task-notification>" not in content and content.lstrip().startswith(NOT_PROMPTS):
+    start = content.lstrip()
+    # A task notification starts with a tag. A text that only names that tag is no notification.
+    if start.startswith(NOT_PROMPTS) and not (start.startswith("<") and "<task-notification>" in content):
         return None
     return content
 

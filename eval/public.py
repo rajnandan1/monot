@@ -138,7 +138,7 @@ def codex_transcript(s, account):
     add(raw[0]["timestamp"], "session_meta", meta)
     for n, o in enumerate(raw):
         at, t = o["timestamp"], starts.get(n)
-        if t and "<task-notification>" not in t["ask"]:
+        if t and not harness.is_notification(t["ask"]):
             turn_id = "t%d" % len(turns)
             turns.append(dict(t, line=len(lines)))
             add(at, "event_msg", dict(type="task_started", turn_id=turn_id,

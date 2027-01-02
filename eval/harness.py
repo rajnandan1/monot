@@ -1203,7 +1203,7 @@ def load_labels(path):
 
 def reply_before(s, at):
     """Claude's last text before the prompt at `at`, task notification turns aside, as the pick reads the session."""
-    texts = [x for t in (s["turns"] if s else []) if "<task-notification>" not in t["ask"] and t["at"] < at
+    texts = [x for t in (s["turns"] if s else []) if not is_notification(t["ask"]) and t["at"] < at
              for g in t["groups"] for x in g["text"]]
     return texts[-1] if texts else ""
 
