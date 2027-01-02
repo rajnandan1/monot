@@ -8662,6 +8662,66 @@ fn import(w: &World, sid: &str) -> String {
     out["systemMessage"].as_str().unwrap().to_string()
 }
 
+/// A made-up memory of this repo whose made-up private key lies across byte 4,096 of its body. Returns the key line that
+/// ends before that byte.
+fn memory_with_a_key_across_the_index_cut(w: &World) -> String {
+    let lines: Vec<String> = (0..4).map(|i| format!("{i}Zq8Xw3Kp9Lm2Nv7Bc4Rt6Yh1Jd5Fg0Sa3Ew8Qp2Mz7Vx4Nc9Ht5Ru1Ok6Bi3Ld0Af8")).collect();
+    let notes = "The walrus export job retries three times. ".repeat(93);
+    let kind = "PRIVATE KEY";
+    let body = format!("{notes}\n-----BEGIN {kind}-----\n{}\n-----END {kind}-----", lines.join("\n"));
+    let cut = &body[..4096];
+    assert!(cut.contains(&lines[0]) && !cut.contains("-----END"), "the cut splits the key");
+    let repo = w.home.join(".monot/repos/github.com/someone/app");
+    w.memory(&repo, "export-key", "gotcha", "source: E0 2026-01-01T00:00:00.000Z\n", "The walrus export job retries three times", &body);
+    lines[0].clone()
+}
+
+/// The facts reply and the dedupe reply of a run that adds nothing to `export-key`. An import's fact names its list
+/// entries.
+fn skip_onto_the_key_memory(import: bool) -> Vec<(u16, Value)> {
+    let mut fact = json!({"type": "gotcha", "name": "walrus-export-retries",
+        "description": "The walrus export job retries three times", "body": "The walrus export job retries three times."});
+    if import {
+        (fact["lines"], fact["scope"], fact["said"]) = (json!([1]), json!("repo"), json!(""));
+    }
+    vec![
+        answer(json!({"facts": [fact]})),
+        answer(json!({"decisions": [{"fact": 0, "action": "skip", "address": "github.com/someone/app/export-key", "description": "", "body": ""}]})),
+    ]
+}
+
+#[test]
+fn dedupe_gets_no_part_of_a_private_key_that_the_index_cut_splits() {
+    let w = World::new("dedupe-cut-key");
+    w.branch("feat/x");
+    let key = memory_with_a_key_across_the_index_cut(&w);
+    let p = Provider::start(skip_onto_the_key_memory(false));
+    extraction_on(&w, &p);
+    w.turn("S1", &[user("How often does the walrus export job retry?"), said("Three times.", None)], "");
+    w.hook(&["extract"], "S1", json!({"hook_event_name": "SessionEnd"}));
+    wait_for(&w.home.join(".monot/log/monot.jsonl"), "\"event\":\"extract\",\"from\":0");
+    let dedupe = p.requests()[1].1["messages"][1]["content"].as_str().unwrap().to_string();
+    assert!(dedupe.contains("/export-key [gotcha] "), "the memory is a candidate: {dedupe}");
+    assert!(!dedupe.contains(&key), "{dedupe}");
+}
+
+#[test]
+fn an_import_gets_no_part_of_a_private_key_that_the_index_cut_splits() {
+    let w = World::new("import-cut-key");
+    w.branch("main");
+    let key = memory_with_a_key_across_the_index_cut(&w);
+    old_session(&w, "OLD1", &w.folder, "cli", &[
+        ("2026-01-10T09:00:00Z", user("The walrus export job retries three times.")),
+        ("2026-01-10T09:05:00Z", said("Noted.", None)),
+    ]);
+    let p = Provider::start(skip_onto_the_key_memory(true));
+    extraction_on(&w, &p);
+    import(&w, "NOW");
+    let dedupe = p.requests()[1].1["messages"][1]["content"].as_str().unwrap().to_string();
+    assert!(dedupe.contains("/export-key [gotcha] "), "the memory is a candidate: {dedupe}");
+    assert!(!dedupe.contains(&key), "{dedupe}");
+}
+
 #[test]
 fn an_import_dates_each_entry_by_the_local_day() {
     let w = World::new("import-local-day");
