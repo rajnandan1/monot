@@ -108,6 +108,11 @@ pub fn restore(
                 "{address} is a handoff record: it has no replaced copies"
             ));
         }
+        Kind::Team => {
+            return Err(format!(
+                "{address} is a teammate's memory: Monot never rewrites it, so it has no replaced copies"
+            ));
+        }
         Kind::Fact => {}
     }
     // Only a restore writes, and it holds the lock from its read of the copies to its write.
