@@ -5348,6 +5348,141 @@ fn a_dropped_reconcile_writes_nothing_and_a_secret_in_its_rewrite_logs_the_rule(
     assert!(!log.contains(&token), "the log holds no text");
 }
 
+/// The dedupe call can fold a fact into the rewrite of another one and skip it, and then only that rewrite states it.
+#[test]
+fn a_fact_skipped_onto_a_memory_is_written_when_the_rewrite_of_that_memory_is_refused() {
+    let token = format!("ghp_{}", "Zq8Xw3Kp9Lm2Nv7Bc4Rt6Yh1Jd5Fg0Sa3Ew8");
+    let (notes, far, tip) = (format!("{APP}/kiwi-notes"), format!("{APP}/invoice-color"), "global/kiwi-tip".to_string());
+    let text = "The kiwi importer sends batches and needs the admin login.";
+    let to = |fact: usize, action: &str, address: &str, body: &str| {
+        json!({"fact": fact, "action": action, "address": address, "description": "The kiwi importer sends batches", "body": body})
+    };
+    let new = || verdict(0, "new", "");
+    let with_token = format!("{text} Its token is {token}.");
+    // Each case: the rewrites that the call asks for, the memory that it skips the login onto, and why none happens.
+    let cases = [
+        ("not a candidate", vec![to(0, "replace", &far, text)], &far),
+        ("not a candidate", vec![new(), to(0, "reconcile", &format!("{APP}/no-such-memory"), text)], &format!("{APP}/no-such-memory")),
+        ("not own", vec![new(), to(0, "reconcile", &tip, text)], &tip),
+        ("replaced twice", vec![to(0, "replace", &notes, text), to(2, "replace", &notes, text)], &notes),
+        ("replaced twice", vec![to(0, "replace", &notes, text), to(2, "reconcile", &notes, text)], &notes),
+        ("empty", vec![to(0, "replace", &notes, "")], &notes),
+        ("empty", vec![new(), to(0, "reconcile", &notes, "")], &notes),
+        ("changed", vec![to(0, "replace", &notes, text)], &notes),
+        ("changed", vec![new(), to(0, "reconcile", &notes, text)], &notes),
+        ("secret", vec![to(0, "replace", &notes, &with_token)], &notes),
+        ("secret", vec![new(), to(0, "reconcile", &notes, &with_token)], &notes),
+        // The memory holds the fact already, or the rewrite states it.
+        ("", vec![new()], &notes),
+        ("", vec![to(0, "replace", &notes, text)], &notes),
+        ("", vec![new(), to(0, "reconcile", &notes, text)], &notes),
+    ];
+    let mut wrong = vec![];
+    for (k, (why, mut decisions, onto)) in cases.into_iter().enumerate() {
+        let (w, repo) = rules_world(&format!("refused-rewrite-{k}"));
+        w.memory(&repo, "kiwi-notes", "gotcha", OLD, "The kiwi importer reads CSV files", "The kiwi importer reads CSV files.");
+        w.memory(&repo, "invoice-color", "gotcha", OLD, "Invoices have blue headers", "Invoices have blue headers.");
+        w.memory(&w.home.join(".monot/global"), "kiwi-tip", "gotcha", OLD, "The kiwi importer is slow", "The kiwi importer is slow.");
+        decisions.push(verdict(1, "skip", onto));
+        let facts = json!([
+            fact("gotcha", "kiwi-batches", "The kiwi importer sends rows in batches", "The kiwi importer sends rows in batches."),
+            fact("gotcha", "kiwi-login", "The kiwi importer needs the admin login", "The kiwi importer needs the admin login."),
+            fact("gotcha", "kiwi-clock", "The kiwi importer runs at noon", "The kiwi importer runs at noon."),
+            fact("gotcha", "kiwi-token", "The kiwi importer has a token", &format!("The kiwi importer has the token {token}.")),
+        ]);
+        let file = repo.join("kiwi-notes.md");
+        let p = Provider::start_with(vec![answer(json!({"facts": facts})), answer(json!({"decisions": decisions}))], move |i| {
+            if why == "changed" && i == 1 {
+                let changed = fs::read_to_string(&file).unwrap() + "Another session wrote this line.\n";
+                fs::write(&file, changed).unwrap();
+            }
+        });
+        extraction_on(&w, &p);
+        one_session(&w, "S1", "Fix the kiwi importer");
+
+        let lines = log_of(&w, "dedupe");
+        let skipped_onto = |l: &&Value| l["name"] != "kiwi-login" && (l["why"] == why || why == "secret" && l["action"] == "dropped");
+        assert!(why.is_empty() || lines.iter().any(|l| skipped_onto(&l)), "{k} {why}: {lines:?}");
+        if repo.join("kiwi-login.md").exists() == why.is_empty() {
+            wrong.push(format!("{k} {why}"));
+        }
+        assert!(memory_files(&repo).iter().all(|f| !fs::read_to_string(repo.join(f)).unwrap().contains(&token)), "{k} {why}");
+    }
+    assert!(wrong.is_empty(), "the login is in no file, or in two: {wrong:?}");
+}
+
+#[test]
+fn a_fact_skipped_onto_a_refused_older_rewrite_is_written_unless_it_is_older_itself() {
+    for (turn, written) in [(0, false), (1, true)] {
+        let (w, repo) = corrected_world(&format!("refused-older-{turn}"), "The walrus export writes UTF-8", 60);
+        let stored = read(&repo, "walrus-encoding");
+        let second = fact("gotcha", "walrus-gzip", "The walrus export needs gzip", "The walrus export needs gzip.");
+        let p = Provider::start(vec![
+            answer(json!({"facts": [walrus_fact("gotcha", "walrus-utf16", "UTF-16"), with_turn(second, json!(turn))]})),
+            answer(json!({"decisions": [utf16(0, "replace"), verdict(1, "skip", &format!("{APP}/walrus-encoding"))]})),
+        ]);
+        extraction_on(&w, &p);
+        w.turn("A", &[ago(121, user("Check the walrus export")), ago(120, said("Noted.", None)),
+                      ago(5, user("Check it again")), ago(4, said("Noted.", None))], "");
+        extracted_to_end(&w, "A");
+        let lines = log_of(&w, "dedupe");
+        assert!(lines.iter().any(|l| l["name"] == "walrus-utf16" && l["why"] == "older"), "{lines:?}");
+        assert_eq!(read(&repo, "walrus-encoding"), stored);
+        assert_eq!(repo.join("walrus-gzip.md").exists(), written, "{lines:?}");
+    }
+}
+
+#[test]
+fn a_global_rule_skipped_onto_a_refused_older_rewrite_is_written_unless_it_is_older_itself() {
+    for (turn, written) in [(0, false), (1, true)] {
+        let (w, _) = rules_world(&format!("refused-older-global-{turn}"));
+        let global = w.home.join(".monot/global");
+        w.memory(&global, "walrus-names", "preference", &format!("{OLD}updated: B {}\n", mins_ago(60)), "Name each walrus in lower case", "Name each walrus in lower case.");
+        let (upper, short) = ("name each walrus in upper case", "keep each walrus name short");
+        let p = Provider::start(vec![
+            answer(json!({"facts": [with_turn(marked_global("walrus-upper", upper), json!(0)), with_turn(marked_global("walrus-short", short), json!(turn))]})),
+            answer(json!({"decisions": [
+                {"fact": 0, "action": "replace", "address": "global/walrus-names", "description": "Name each walrus in upper case", "body": "Name each walrus in upper case, and keep it short."},
+                verdict(1, "skip", "global/walrus-names")]})),
+        ]);
+        extraction_on(&w, &p);
+        let prompt = format!("Please {upper} and {short}.");
+        w.turn("A", &[ago(121, user(&prompt)), ago(120, said("Noted.", None)), ago(5, user(&prompt)), ago(4, said("Noted.", None))], "");
+        extracted_to_end(&w, "A");
+        let lines = log_of(&w, "dedupe");
+        assert!(lines.iter().any(|l| l["name"] == "walrus-upper" && l["why"] == "older"), "{lines:?}");
+        assert_eq!(global.join("walrus-short.md").exists(), written, "{lines:?}");
+    }
+}
+
+/// A memory that `remember` wrote in this run keeps its words. A skip onto a rule of that kind stays one.
+#[test]
+fn a_fact_skipped_onto_a_remembered_memory_whose_rewrite_is_refused_is_written_unless_that_is_a_rule() {
+    for (kind, written) in [("decision", true), ("preference", false)] {
+        let (w, repo) = rules_world(&format!("refused-remembered-{kind}"));
+        let args = json!({"text": "Keep the kiwi importer on CSV files.", "description": "Keep the kiwi importer on CSV files", "type": kind, "scope": "repo", "name": "kiwi-csv", "replaces": "none"});
+        let mut m = Mcp::start(&w);
+        let (text, err) = m.tool("remember", args.clone());
+        assert!(!err, "{text}");
+        m.close();
+        // Turn times hold whole seconds here, so the turn ends in a later one than the write.
+        std::thread::sleep(Duration::from_millis(1100));
+        let address = format!("{APP}/kiwi-csv");
+        let p = Provider::start(vec![
+            answer(json!({"facts": [with_turn(fact("gotcha", "kiwi-batches", "The kiwi importer sends rows in batches", "The kiwi importer sends rows in batches."), json!(0)),
+                                    with_turn(fact("gotcha", "kiwi-login", "The kiwi importer needs the admin login", "The kiwi importer needs the admin login."), json!(0))]})),
+            answer(json!({"decisions": [rewrite_of(0, "replace", "kiwi-csv"), verdict(1, "skip", &address)]})),
+        ]);
+        extraction_on(&w, &p);
+        let call = json!({"type": "tool_use", "id": "r1", "name": "mcp__plugin_monot_monot__remember", "input": args});
+        w.turn("M", &[ago(1, user("Keep the kiwi importer on CSV files")), ago(0, said("Saved.", Some(call)))], "");
+        extracted_to_end(&w, "M");
+        let lines = log_of(&w, "dedupe");
+        assert!(lines.iter().any(|l| l["name"] == "kiwi-batches" && l["why"] == "remembered"), "{kind}: {lines:?}");
+        assert_eq!(repo.join("kiwi-login.md").exists(), written, "{kind}: {lines:?}");
+    }
+}
+
 #[test]
 fn dedupe_sees_the_runs_time_and_each_candidates_to_the_second_and_writes_the_runs_time() {
     let w = World::new("reconcile-times");
@@ -7958,24 +8093,28 @@ fn a_repo_fact_skipped_onto_a_global_memory_keeps_that_memory_from_being_rewritt
             {"type": "preference", "name": "review-order", "description": "Review pull requests file by file, tests first",
              "body": "The user reviews pull requests file by file, tests first.", "scope": "global", "said": "review pull requests file by file, tests first"},
             {"type": "preference", "name": "review-summary", "description": "Review pull requests and end with a summary line",
-             "body": "Pull request reviews end with a summary line.", "scope": "global", "said": "reviews end with a summary line"}],
+             "body": "Pull request reviews end with a summary line.", "scope": "global", "said": "reviews end with a summary line"},
+            {"type": "preference", "name": "review-names", "description": "Name the author of each pull request in a review",
+             "body": "A review names the author of the pull request.", "scope": "global", "said": "name the author in every review"}],
         })),
         answer(json!({"decisions": [
             {"fact": 0, "action": "replace", "address": "global/review-style",
              "description": "Review pull requests file by file, tests first, and end with a summary line",
              "body": "The user reviews pull requests file by file, tests first, and ends with a summary line."},
-            {"fact": 1, "action": "skip", "address": "global/review-style", "description": "", "body": ""}]})),
+            {"fact": 1, "action": "skip", "address": "global/review-style", "description": "", "body": ""},
+            {"fact": 2, "action": "skip", "address": "global/review-style", "description": "", "body": ""}]})),
     ]);
     extraction_on(&w, &p);
     w.turn("S1", &[
-        user("I review pull requests file by file, tests first.\n<pasted_content id=\"e5f6\">\nBrief: reviews end with a summary line.\n</pasted_content id=\"e5f6\">"),
+        user("I review pull requests file by file, tests first, and I name the author in every review.\n<pasted_content id=\"e5f6\">\nBrief: reviews end with a summary line.\n</pasted_content id=\"e5f6\">"),
         said("Reviewed.", None)], "");
     let run = extracted_to_end(&w, "S1");
-    assert_eq!((run["new"].as_u64(), run["replaced"].as_u64(), run["not_own_words"].as_u64()), (Some(2), Some(0), Some(1)), "{run}");
+    assert_eq!((run["new"].as_u64(), run["replaced"].as_u64(), run["not_own_words"].as_u64()), (Some(3), Some(0), Some(1)), "{run}");
     assert_eq!(fs::read_to_string(global.join("review-style.md")).unwrap(), style, "a rewrite that may hold a repo fact never reaches global/");
     let new = dedupe_lines(&w, "new");
     let got: Vec<(&Value, &Value)> = new.iter().map(|l| (&l["address"], &l["why"])).collect();
-    assert_eq!(got, [(&json!("global/review-order"), &json!("mixed scope")), (&json!(format!("{APP}/review-summary")), &json!("mixed scope"))]);
+    assert_eq!(got, [(&json!("global/review-order"), &json!("mixed scope")), (&json!(format!("{APP}/review-summary")), &json!("refused rewrite")),
+                     (&json!("global/review-names"), &json!("refused rewrite"))]);
     let input = p.requests()[1].1["messages"][1]["content"].as_str().unwrap().to_string();
     assert!(input.contains("\n\nFact 0 [preference, global] review-order\n") && input.contains("\n\nFact 1 [preference] review-summary\n"), "{input}");
 }
@@ -8771,6 +8910,25 @@ fn a_pasted_rule_never_changes_a_typed_rule_or_a_rule_of_unknown_origin() {
     let refused = log_of(&w, "dedupe").into_iter().filter(|l| l["why"] == "outranked").count();
     assert_eq!(refused, 10);
     assert_eq!((run["new"].as_u64(), run["skipped"].as_u64(), run["replaced"].as_u64(), run["reconciled"].as_u64()), (Some(4), Some(4), Some(0), Some(0)), "{run}");
+}
+
+#[test]
+fn a_fact_skipped_onto_a_rule_that_refused_a_weaker_rewrite_is_written_unless_the_rule_outranks_it() {
+    let (w, repo) = rules_world("refused-outranked");
+    stored_rule(&w, &repo, "typed", "you");
+    let stored = read(&repo, "typed");
+    let facts = [a_rule("pasted-first", ""), a_rule("pasted-second", ""), a_choice("pasted-choice", ""), a_rule("typed-second", "keep the old names")];
+    let onto = |fact: usize| verdict(fact, "skip", &format!("{APP}/typed"));
+    let p = Provider::start(vec![
+        answer(json!({"facts": facts})),
+        answer(json!({"decisions": [rewrite_of(0, "replace", "typed"), onto(1), onto(2), onto(3)]})),
+    ]);
+    extraction_on(&w, &p);
+    one_session(&w, "S1", "Please keep the old names.");
+    let lines = log_of(&w, "dedupe");
+    assert!(lines.iter().any(|l| l["name"] == "pasted-first" && l["why"] == "outranked"), "{lines:?}");
+    assert_eq!(memory_files(&repo), ["pasted-choice.md", "typed-second.md", "typed.md"], "{lines:?}");
+    assert_eq!(read(&repo, "typed"), stored);
 }
 
 #[test]

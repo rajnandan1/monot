@@ -1340,7 +1340,7 @@ fn store(run: Run) -> Result<Value, Fail> {
                     Some((_, ms)) => changed_after(c, ms - same_day),
                     // Only of a rewrite that could happen: a refused one still writes its fact as new.
                     None => {
-                        let own_or_global = c.address.starts_with(&own) || f.global && d.action == "replace" && c.address.starts_with("global/");
+                        let own_or_global = c.address.starts_with(&own) || f.global && d.action != "reconcile" && c.address.starts_with("global/");
                         let detail = d.action == "replace" && f.seen.is_some() && !flag_times.contains_key(&c.address);
                         own_or_global && newer_than(c, f) && !detail
                     }
@@ -1398,10 +1398,9 @@ fn store(run: Run) -> Result<Value, Fail> {
         let held = corrected.iter().find(|(_, states)| *states && !stands).map(|(d, _)| d.clone());
         local.push((i, rule, held));
     }
-    // A correction cancels its rewrite of a global memory, so a fact skipped onto that memory is written on its own.
+    // A correction cancels its rewrite of a global memory, so that memory does not get a fact that was skipped onto it.
     let global = |d: &&Decision| d.action == "replace" && d.address.starts_with("global/");
     let canceled: Vec<String> = decided.iter().filter(global).filter(|d| local.iter().any(|(i, ..)| *i == d.fact)).map(|d| d.address.clone()).collect();
-    decided.retain(|d| d.action != "skip" || !canceled.contains(&d.address));
     for (i, rule, held) in local {
         facts[i] = Fact { global: false, limited: true, corrects: Some(rule), ..facts[i].clone() };
         if let Some(held) = held {
@@ -1548,6 +1547,9 @@ fn store(run: Run) -> Result<Value, Fail> {
         .collect();
     // Waiting lines state one subject in many ways. One rule past a memory is enough, and `replaced/` keeps the rest.
     let mut ruled_past = HashSet::new();
+    let asked = |address: &str| decided.iter().filter(|r| matches!(r.action.as_str(), "replace" | "reconcile") && r.address == address).count();
+    // The facts skipped onto a memory that the call also rewrites: that rewrite can be the only text that states them.
+    let mut folded_in = vec![];
     let written = facts.iter().zip(&found).enumerate().filter(|(i, (f, _))| f.remembered.is_none() && !gone.contains(i));
     for (i, (f, cands)) in written {
         let shown: Vec<Value> = cands
@@ -1575,11 +1577,6 @@ fn store(run: Run) -> Result<Value, Fail> {
             d.fact == i && matches!(d.action.as_str(), "replace" | "reconcile") && f.kind == "preference" && outranks(f, &d.address)
         });
         let action = match decided.iter().find(|d| d.fact == i && d.action != "reconcile") {
-            Some(d) if d.action == "skip" && !f.global && folded.contains(d.address.as_str()) => {
-                line["why"] = json!("mixed scope");
-                line["address"] = json!(new_fact(f, &mut line)?);
-                "new"
-            }
             // The habit list holds no built-in note and no other type. A global preference is written only past a note.
             Some(d) if d.action == "skip" && no_rule(d) && !ruled_past.contains(&d.address) && (new_rule(f) || f.global && f.remembered.is_none() && d.address.starts_with("builtin/")) => {
                 if waiting.is_some() {
@@ -1602,6 +1599,10 @@ fn store(run: Run) -> Result<Value, Fail> {
                     line["why"] = json!("one rule past it");
                 } else if !listed(i, &d.address) {
                     line["why"] = json!("not a candidate");
+                }
+                if lower.is_none() && (asked(&d.address) > 0 || canceled.contains(&d.address)) {
+                    folded_in.push((f, d, line));
+                    continue;
                 }
                 "skip"
             }
@@ -1702,6 +1703,26 @@ fn store(run: Run) -> Result<Value, Fail> {
             }
             crate::log(line);
         }
+    }
+    for (f, d, mut line) in folded_in {
+        // A memory takes one rewrite in a run.
+        let refused = canceled.contains(&d.address) || asked(&d.address) > usize::from(changed.contains(d.address.as_str()));
+        let shown = || found.iter().flatten().chain(&given).chain(&rules).chain(flagged.iter().map(|(c, _)| c));
+        // The rules that refuse a rewrite by this fact itself also refuse to write it beside the memory. A repo fact is no
+        // older version of a global memory.
+        let stays = kept.contains(d.address.as_str()) && stored(&d.address).is_some_and(|m| m.kind == "preference")
+            || f.kind == "preference" && outranks(f, &d.address)
+            || (f.global || d.address.starts_with(&own)) && shown().any(|c| c.address == d.address && older(Some(f), d, c));
+        let action = if refused && !stays {
+            line["why"] = json!("refused rewrite");
+            line["address"] = json!(new_fact(f, &mut line)?);
+            "new"
+        } else {
+            "skip"
+        };
+        line["action"] = json!(action);
+        crate::log(line);
+        *actions.entry(action).or_default() += 1;
     }
     for (key, value) in [
         ("new", json!(actions.get("new").unwrap_or(&0))),
