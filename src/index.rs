@@ -215,11 +215,17 @@ fn own_folder(home: &Path) -> String {
     state["folder"].as_str().unwrap_or("").into()
 }
 
-/// Does the address name a file of the team memory? Another host can have the SSH alias `team`, and then the repos
-/// folder holds its memories.
+/// Would the address's file lie directly in the folder of one person in the team memory? Another host can have the SSH
+/// alias `team`, so the start of an address does not tell. A removal file is no memory.
 pub(crate) fn is_team(address: &str, home: &Path) -> bool {
-    let first: PathBuf = Path::new(address).components().take(2).collect();
-    first.starts_with("team") && !home.join("repos").join(first).is_dir()
+    let file = home.join(format!("{address}.md"));
+    let Some(folder) = file.parent().filter(|_| address.starts_with("team/")) else {
+        return false;
+    };
+    // Some disks take every case of a name. The folder of a repo holds only folders.
+    !folder.file_name().is_some_and(|name| name.eq_ignore_ascii_case("removed"))
+        && folder.symlink_metadata().is_ok_and(|m| m.is_dir())
+        && (folder.join("author.json").is_file() || file.is_file())
 }
 
 /// The index, synced to the scopes of the repo a session works in, and those scopes.
@@ -2041,6 +2047,30 @@ mod tests {
         assert_eq!(team, ["team/r/web/asha-rao-3f9a1c", "team/r/web/asha-rao-3f9a1c/removed", "team/r/web/ben-ito-77b02e/removed"]);
         assert_eq!(scopes(&t.0, &t.0, Some("r/other"), None).len(), 2);
         assert_eq!(t.hidden(), (2, vec![]), "a removal file is no row");
+        fs::remove_dir_all(t.0).unwrap();
+    }
+
+    #[test]
+    fn team_address_lies_directly_in_the_folder_of_a_person() {
+        let t = Team::new("team-address");
+        t.put("team/r/web/asha-rao-3f9a1c/author.json", "{}");
+        t.memory("team/r/web/cy-doe-9d8e7f/no-author", "2026-12-20", "");
+        t.memory("team/r/web/asha-rao-3f9a1c/removed/x", "2026-12-20", "");
+        std::os::unix::fs::symlink(t.0.join("team/r/web/asha-rao-3f9a1c"), t.0.join("team/r/web/a-link")).unwrap();
+        for (address, team) in [
+            ("team/r/web/asha-rao-3f9a1c/hers", true),
+            ("team/r/web/asha-rao-3f9a1c/gone", true),
+            ("team/r/web/cy-doe-9d8e7f/no-author", true),
+            ("team/r/web/asha-rao-3f9a1c/removed/x", false),
+            ("team/r/web/asha-rao-3f9a1c/Removed/x", false),
+            ("team/r/web/asha-rao-3f9a1c/more/x", false),
+            ("team/r/web/a-link/hers", false),
+            ("team/r/web/nobody-000000/x", false),
+            ("team/r/web/x", false),
+            ("repos/r/web/mine", false),
+        ] {
+            assert_eq!(is_team(address, &t.0), team, "{address}");
+        }
         fs::remove_dir_all(t.0).unwrap();
     }
 

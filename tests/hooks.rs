@@ -12507,3 +12507,59 @@ fn team_as_the_host_of_an_own_repo_keeps_its_memories_writable() {
     assert!(!err && !own.join("walrus-runs.md").exists(), "{text}");
     m.close();
 }
+
+/// The replies to a team address whose folder is not there are those to any address without a memory.
+#[test]
+fn team_address_without_its_folder_is_an_own_one_without_a_memory() {
+    let (w, _) = team_world("team-absent");
+    fs::remove_dir_all(w.home.join(".monot/team")).unwrap();
+    let mut m = Mcp::start(&w);
+    for address in ["team/acme/web/old".to_string(), team_address(ASHA, "export-two-runs")] {
+        let absent = format!("no memory at {address}");
+        let save = json!({"type": "gotcha", "scope": "repo", "description": "Walrus runs", "text": "It needs three runs.", "replaces": address});
+        for (tool, args) in [("forget", json!({"id": address})), ("remember", save), ("flag", json!({"address": address, "note": "It is wrong."}))] {
+            assert_eq!(m.tool(tool, args), (absent.clone(), true), "{tool}");
+        }
+        assert_eq!(m.tool("recall", json!({"query": address})), ("No memory matches.".into(), false));
+        assert_eq!(w.run(&["restore", &address], ""), (format!("{address} has no replaced copies.\n"), 0));
+    }
+    m.close();
+}
+
+/// Own memories of a host with the SSH alias `team` change nothing for the addresses of teammates.
+#[test]
+fn team_address_stays_a_teammates_beside_an_own_repo_of_a_host_named_team() {
+    let (w, _) = team_world("team-beside");
+    w.memory(&w.home.join(".monot/repos/team/github.com/other"), "walrus-runs", "gotcha", OLD, TWO_RUNS, TWO_RUNS);
+    accepted(&w, ASHA, "export-two-runs", "gotcha", "2026-12-30", "", TWO_RUNS);
+    let address = team_address(ASHA, "export-two-runs");
+    let mut m = Mcp::start(&w);
+    let (text, _) = m.tool("recall", json!({"query": address}));
+    assert!(text.starts_with("From Asha Rao (asha-rao), "), "{text}");
+    let (text, err) = m.tool("forget", json!({"id": address}));
+    assert!(err && text.starts_with(&format!("{address} is a teammate's memory: ")), "{text}");
+    let (text, err) = m.tool("flag", json!({"address": address, "note": "It needs one run now."}));
+    assert!(!err && text.starts_with(&format!("Flagged {address}: ")), "{text}");
+    assert_eq!(recalls(&w, "S", "export-two-runs"), 0);
+    let (text, err) = m.tool("forget", json!({"id": "team/github.com/other/walrus-runs"}));
+    assert!(!err, "the own one is still an own one: {text}");
+    m.close();
+}
+
+#[test]
+fn team_removal_is_no_memory_to_read_flag_or_forget() {
+    let (w, _) = team_world("team-removal");
+    accepted(&w, ASHA, "export-one-run", "gotcha", "2026-12-20", "", TWO_RUNS);
+    let file = removal(&w, ASHA, &team_address(ASHA, "export-one-run"), "2026-12-30");
+    let text = fs::read_to_string(&file).unwrap();
+    let mut m = Mcp::start(&w);
+    // Some disks take every case of a folder's name.
+    for folder in ["removed", "Removed"] {
+        let address = team_address(ASHA, &format!("{folder}/5c1d9e02"));
+        assert_eq!(m.tool("recall", json!({"query": address})), ("No memory matches.".into(), false));
+        assert_eq!(m.tool("flag", json!({"address": address, "note": "It is wrong."})), (format!("no memory at {address}"), true));
+        assert_eq!(m.tool("forget", json!({"id": address})), (format!("no memory at {address}"), true));
+    }
+    m.close();
+    assert_eq!(fs::read_to_string(&file).unwrap(), text);
+}

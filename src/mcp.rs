@@ -1131,8 +1131,7 @@ mod tests {
                 true
             ))
         );
-        let hers = "team/github.com/a/b/asha-rao-3f9a1c/x";
-        assert!(matches!(file_of(hers, home, user), Some((p, Kind::Team)) if p == Path::new("/h").join(format!("{hers}.md"))));
+        assert_eq!(at("team/a/b/x"), Some((PathBuf::from("/h/repos/team/a/b/x.md"), true, false)), "no such folder in the team memory");
         assert!(file_of("team/../global/x", home, user).is_none() && file_of("team", home, user).is_none());
         assert_eq!(
             at("github.com/a/b/handoffs/retired/feat--x").map(|t| t.2),
