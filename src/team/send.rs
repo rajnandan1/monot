@@ -90,7 +90,7 @@ impl Gate<'_> {
 
     /// The file for the team, in the form that the checks of the others take. None when a check of its text fails.
     fn outgoing(&self, stem: &str, m: &Memory, changed: i64) -> Option<Outgoing> {
-        let changed = (index::own_time(&m.source, &m.updated, changed) as u64).min(self.now) / 1000;
+        let changed = index::own_time(&m.source, &m.updated, changed).max(0) as u64 / 1000;
         let text = index::render(&Memory {
             name: index::sent_stem(stem),
             description: m.description.clone(),
@@ -594,6 +594,23 @@ mod tests {
             assert!(!gate.is_personal(text, &Memory::default()), "{text}");
         }
         fs::remove_dir_all(home).unwrap();
+    }
+
+    /// The checks of the others take a time up to a day ahead.
+    #[test]
+    fn a_memory_goes_with_its_own_time_also_a_day_ahead() {
+        let now = gate(vec![]).now;
+        let file = |at: u64| {
+            let m = Memory { kind: "gotcha".into(), scope: "github.com/acme/web".into(), description: "The seal export stops".into(), source: format!("S {}", record::iso(at / 1000)), ..Memory::default() };
+            gate(vec![]).outgoing("fact", &m, 0).map(|out| index::parse(&out.file).source)
+        };
+        let day = 86_400_000;
+        for at in [now - day, now + day] {
+            assert_eq!(file(at), Some(format!("team {}", record::iso(at / 1000))));
+        }
+        assert_eq!(file(now + day + 1000), None);
+        let old = Memory { kind: "gotcha".into(), scope: "github.com/acme/web".into(), ..Memory::default() };
+        assert!(gate(vec![]).outgoing("fact", &old, -5_000).is_some(), "a file from before 1970");
     }
 
     /// The id of a session in a text leads to it. A short word before the time is a common word, such as `you`.
