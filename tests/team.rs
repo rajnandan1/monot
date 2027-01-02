@@ -2000,6 +2000,55 @@ fn a_push_that_another_person_beat_reads_the_memories_again() {
     assert_eq!((town.sent(&asha), town.commits()), (vec!["other".to_string()], 3), "the deleted one does not go with the second try");
 }
 
+/// The answer of a push is lost, and somebody takes a file out before the next job.
+fn lost_answer(town: &Town, asha: &Person) {
+    asha.joins();
+    asha.own("out", "gotcha", "", &alone(1));
+    asha.own("stays", "gotcha", "", &alone(2));
+    asha.push_ends("git \"$@\" >/dev/null 2>&1; echo 'ssh: connect to host github.com: Operation timed out' >&2; exit 128");
+    asha.job();
+    fs::remove_file(asha.root.join("bin/git")).unwrap();
+    assert_eq!(town.sent(asha), ["out", "stays"]);
+    town.remove(&format!("{WEB}/{}/out.md", asha.folder()));
+}
+
+/// An error of Git on this machine says nothing about the push, so its note stays for the next job.
+#[test]
+fn an_error_of_git_keeps_the_note_of_a_push() {
+    let town = Town::new("git-error");
+    let asha = town.asha();
+    lost_answer(&town, &asha);
+    let (tip, real) = (town.tip(), std::env::var("PATH").unwrap());
+    program(&asha.root.join("bin/git"), &format!("#!/bin/sh\nPATH='{real}'\ncase \"$*\" in *merge-base*|*rev-list*) exit 128;; esac\nexec git \"$@\"\n"));
+    let line = asha.job_line();
+    assert_eq!((town.tip(), &line["failed"]), (tip.clone(), &json!(1)), "{line}");
+    assert!(asha.state()["repos"][WEB]["sent_to"]["github.com/acme/monot-memory"]["pushing"]["commit"].is_string());
+    fs::remove_file(asha.root.join("bin/git")).unwrap();
+    for _ in 0..2 {
+        assert_eq!((&asha.job_line()["failed"], town.tip()), (&json!(0), tip.clone()), "the push is found, and the file stays out");
+    }
+}
+
+/// With another history nobody can say if the push arrived, so what is not there counts as taken out.
+#[test]
+fn a_new_history_brings_no_file_of_a_lost_push_back() {
+    let town = Town::new("new-history");
+    let asha = town.asha();
+    lost_answer(&town, &asha);
+    let commit = git(&town.server(), &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit-tree", "main^{tree}", "-m", "clean"], b"");
+    git(&town.server(), &["update-ref", "refs/heads/main", &commit], b"");
+    for _ in 0..2 {
+        assert_eq!((&asha.job_line()["failed"], town.tip()), (&json!(0), commit.clone()));
+    }
+    assert!(asha.status().contains("\n1 of your memories stays only on this machine.\n"), "{}", asha.status());
+    // The file that stayed is still the one of this machine, and a new text of the other one goes.
+    fs::remove_file(asha.monot().join("repos").join(WEB).join("stays.md")).unwrap();
+    asha.own("out", "gotcha", "", &alone(3));
+    asha.job();
+    assert_eq!(town.sent(&asha), ["out"]);
+    assert!(town.show(&format!("{WEB}/{}/out.md", asha.folder())).contains(&alone(3)));
+}
+
 /// A kill at each git call of a job that sends: the next job ends it, and no text is asked or sent twice.
 #[test]
 fn a_kill_while_sending_sends_nothing_twice() {

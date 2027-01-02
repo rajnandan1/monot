@@ -700,9 +700,9 @@ impl Bare {
         if done || rejected(&out) { Ok(done) } else { Err(Fail::of(&said)) }
     }
 
-    /// Whether a commit is in the history of the tip.
-    fn holds(&self, tip: &str, commit: &str) -> bool {
-        self.step(&["merge-base", "--is-ancestor", commit, tip], b"").is_ok()
+    /// Each commit of the history of the tip, on a line of its own. A commit that the clone does not have is no error.
+    fn history(&self, tip: &str) -> Result<String, Fail> {
+        self.line(&["rev-list", tip], b"")
     }
 
     /// A commit with the change over the tip, or None when the tip has it.

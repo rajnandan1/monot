@@ -365,7 +365,7 @@ impl<'a> Sender<'a> {
             return self.plan(tip);
         }
         self.planned.set((change.files.len(), change.gone.len()));
-        *self.draft.borrow_mut() = json!({"files": files, "gone": change.gone});
+        *self.draft.borrow_mut() = json!({"base": tip, "files": files, "gone": change.gone});
         Ok(change)
     }
 
@@ -436,14 +436,20 @@ impl<'a> Sender<'a> {
         self.change(|state| state["pushing"] = draft.clone())
     }
 
-    /// A push without an answer arrived when its commit is in the history of the server.
+    /// A push without an answer arrived when its commit is in the history of the server. It did not when only the commit
+    /// below it is there. Without both, the history is a new one and says nothing. An error keeps the note for the next job.
     fn settle(&self, tip: Option<&str>) -> Result<(), Fail> {
-        let state = self.state();
-        let Some(commit) = state["pushing"]["commit"].as_str() else {
+        let pushing = self.state()["pushing"].clone();
+        if pushing["commit"].is_null() {
             return Ok(());
-        };
-        let arrived = tip.is_some_and(|tip| self.clone.holds(tip, commit));
-        self.change(|state| if arrived { apply(state) } else { state["pushing"] = Value::Null })
+        }
+        let (history, server) = (tip.map_or(Ok(String::new()), |tip| self.clone.history(tip))?, self.server(tip)?);
+        let holds = |key: &str| pushing[key].as_str().is_some_and(|commit| history.lines().any(|line| line == commit));
+        self.change(|state| match (holds("commit"), holds("base")) {
+            (true, _) => apply(state),
+            (_, true) => state["pushing"] = Value::Null,
+            _ => doubt(state, &server),
+        })
     }
 
     fn state(&self) -> Value {
@@ -471,6 +477,23 @@ fn apply(state: &mut Value) {
         files.as_object_mut().and_then(|all| all.remove(name));
     }
     state["sent_at"] = json!(crate::now_ms() as u64);
+}
+
+/// Makes the note of a push the state when nobody can say if it arrived. A file that is not on the server as it was pushed
+/// counts as one that somebody took out, and a file that the push took out is gone only when the server does not have it.
+fn doubt(state: &mut Value, server: &BTreeMap<String, String>) {
+    let sent_at = state["sent_at"].clone();
+    let pushing = &mut state["pushing"];
+    for (name, file) in pushing["files"].as_object_mut().into_iter().flatten() {
+        if server.get(name).is_none_or(|oid| file["oid"] != *oid) {
+            file["out"] = json!(true);
+        }
+    }
+    if let Some(gone) = pushing["gone"].as_array_mut() {
+        gone.retain(|path| path.as_str().and_then(|path| path.strip_suffix(".md")).is_some_and(|name| !server.contains_key(name)));
+    }
+    apply(state);
+    state["sent_at"] = sent_at;
 }
 
 fn words(m: &Memory) -> Words {
@@ -523,6 +546,16 @@ mod tests {
         apply(&mut state);
         assert_eq!(state["files"], json!({"a": {"oid": "o3"}, "c": {"text": "t", "out": true}}));
         assert!(state["pushing"].is_null() && state["sent_at"].is_u64());
+    }
+
+    #[test]
+    fn a_push_in_doubt_marks_what_the_server_does_not_have() {
+        let server = BTreeMap::from([("a".to_string(), "o3".to_string()), ("c".into(), "o9".into()), ("e".into(), "o5".into())]);
+        let mut state = json!({"files": {"a": {"oid": "o1"}, "d": {"oid": "o4"}, "e": {"oid": "o5"}}, "sent_at": 5,
+                               "pushing": {"commit": "c1", "files": {"a": {"oid": "o3"}, "b": {"oid": "o2"}, "c": {"oid": "o8"}}, "gone": ["d.md", "e.md"]}});
+        doubt(&mut state, &server);
+        assert_eq!(state["files"], json!({"a": {"oid": "o3"}, "b": {"oid": "o2", "out": true}, "c": {"oid": "o8", "out": true}, "e": {"oid": "o5"}}));
+        assert_eq!((&state["pushing"], &state["sent_at"]), (&Value::Null, &json!(5)));
     }
 
     fn gate(personal: Vec<String>) -> Gate<'static> {
