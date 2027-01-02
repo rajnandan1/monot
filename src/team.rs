@@ -4,6 +4,11 @@
 //! The memory repo is not trusted. Monot reads it in a bare clone and never checks it out, and only a file that passes
 //! every check below reaches the disk, in `team/<code repo>/<folder id>/`.
 
+mod check;
+mod send;
+
+use self::check::Check;
+use self::send::{Done, Sender};
 use crate::index::Memory;
 use crate::scan::Scanner;
 use crate::update::{self, RunError};
@@ -39,6 +44,8 @@ const MAX_FILES: usize = 1000;
 const MAX_TOTAL: u64 = 16 * 1024 * 1024;
 /// How far the clock of another machine can be ahead, in milliseconds. A later time would hide a memory for ever.
 const AHEAD: u64 = 86_400_000;
+/// The sent memories that `monot team` lists.
+const SHOWN: usize = 10;
 /// The files that one Git call reads into memory.
 const BATCH: usize = 500;
 const NAME_CHARS: usize = 60;
@@ -166,6 +173,11 @@ pub(crate) fn is_on(home: &Path, repo: &str) -> bool {
     memory_repo(home, repo).is_some()
 }
 
+/// Whether team memory is on for some code repo.
+pub(crate) fn is_used(home: &Path) -> bool {
+    !entries(&extract::settings_text(home)).is_empty()
+}
+
 /// Whether an entry of the line is for a code repo, also one that `entries` leaves out.
 fn is_entry_of(repo: &str, entry: &str) -> bool {
     entry.split_whitespace().next().is_some_and(|first| first.eq_ignore_ascii_case(repo))
@@ -234,17 +246,20 @@ fn save(home: &Path, change: impl FnOnce(&mut Value)) -> std::io::Result<()> {
     crate::write_atomic(&dir(home).join("state.json"), &state.to_string())
 }
 
+/// The object below a key, made new when something else stands there.
+fn object<'a>(value: &'a mut Value, key: &str) -> &'a mut Value {
+    if !value[key].is_object() {
+        value[key] = json!({});
+    }
+    &mut value[key]
+}
+
 /// Writes fields of the state of one code repo.
 fn note(home: &Path, repo: &str, fields: Value) -> std::io::Result<()> {
     save(home, |state| {
-        if !state["repos"][repo].is_object() {
-            if !state["repos"].is_object() {
-                state["repos"] = json!({});
-            }
-            state["repos"][repo] = json!({});
-        }
+        let own = object(object(state, "repos"), repo);
         for (key, value) in fields.as_object().into_iter().flatten() {
-            state["repos"][repo][key] = value.clone();
+            own[key] = value.clone();
         }
     })
 }
@@ -326,6 +341,9 @@ enum Fail {
     Format,
     Git,
     Disk,
+    Public,
+    NoName,
+    NoAnswer,
 }
 
 impl Fail {
@@ -363,6 +381,9 @@ impl Fail {
             Fail::Format => format!("Monot could not read monot.json of {name}"),
             Fail::Git => format!("Git could not read {name}"),
             Fail::Disk => "Monot could not write to its folder".into(),
+            Fail::Public => format!("{name} was public, so Monot sent nothing"),
+            Fail::NoName => "Git had no name or email for you".into(),
+            Fail::NoAnswer => "The check of your new memories got no answer".into(),
         }
     }
 
@@ -371,8 +392,9 @@ impl Fail {
         let (host, name, again) = (address.host(), address.name(), "then run this command again.");
         match self {
             Fail::Offline => format!("Monot could not reach {host}.\nCheck your connection, {again}"),
-            Fail::Login | Fail::Git => format!("Git could not read {name} without a question.\nMake sure that this command works and asks nothing, {again}\n  git ls-remote {}", address.0),
+            Fail::Login | Fail::Git | Fail::NoName | Fail::NoAnswer => format!("Git could not read {name} without a question.\nMake sure that this command works and asks nothing, {again}\n  git ls-remote {}", address.0),
             Fail::Missing => format!("{name} does not exist, or you have no access to it.\nCheck the name, or ask its owner for write access, {again}"),
+            Fail::Public => format!("{name} is public, so anyone could read your memories.\nMake it private on GitHub, {again}"),
             Fail::Refused => format!("you cannot push to {name}.\nAsk its owner for write access, {again}"),
             Fail::Busy => format!("other people write to {name} at the same time.\nWait a minute, {again}"),
             Fail::Newer => format!("{name} needs a newer Monot.\nUpdate Monot, {again}\n  {}", crate::INSTALL),
@@ -445,7 +467,7 @@ impl Signer {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Seen {
     Public,
     Private,
@@ -460,17 +482,19 @@ fn seen(reply: &Value) -> Seen {
     }
 }
 
-/// Who can see the memory repo, and the username of the person, as their own `gh` says. Without an answer both are unknown.
-fn ask_gh(folder: &Path, address: &Address) -> (Seen, String) {
+/// What the person's own `gh` says about a path of the host of the memory repo. `{repo}` stands for the memory repo.
+fn ask_gh(folder: &Path, address: &Address, path: &str) -> Value {
     let identity = address.identity();
     let Some(c) = GH_REPO.captures(&identity) else {
-        return (Seen::Unknown, String::new());
+        return Value::Null;
     };
-    let get = |path: &str| -> Value {
-        let run = update::run_for(quiet("gh", folder).args(["api", "--hostname", &c[1], path]), None, GH);
-        run.ok().filter(|(status, _)| status.success()).and_then(|(_, out)| serde_json::from_str(&out).ok()).unwrap_or_default()
-    };
-    (seen(&get(&format!("repos/{}", &c[2]))), clean_username(get("user")["login"].as_str().unwrap_or("")))
+    let run = update::run_for(quiet("gh", folder).args(["api", "--hostname", &c[1], &path.replace("{repo}", &c[2])]), None, GH);
+    run.ok().filter(|(status, _)| status.success()).and_then(|(_, out)| serde_json::from_str(&out).ok()).unwrap_or_default()
+}
+
+/// Who can see the memory repo.
+fn visibility(folder: &Path, address: &Address) -> Seen {
+    seen(&ask_gh(folder, address, "repos/{repo}"))
 }
 
 /// One file of the memory repo, as `git ls-tree` names it. A path that is not UTF-8 holds a character that no check lets pass.
@@ -508,6 +532,19 @@ fn contents(mut out: &[u8]) -> Vec<&[u8]> {
         out = out.get(end + 2 + text.len()..).unwrap_or_default();
     }
     all
+}
+
+/// What a commit changes in the own folder: the files that it writes, and the names that it takes out.
+#[derive(Default)]
+struct Change {
+    files: BTreeMap<String, String>,
+    gone: Vec<String>,
+}
+
+impl Change {
+    fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.gone.is_empty()
+    }
 }
 
 /// The bare clone of a memory repo in `team/git/`. The caller holds the lock, so one process works in it.
@@ -625,16 +662,16 @@ impl Bare {
         Ok(last_emails(&String::from_utf8_lossy(&log)))
     }
 
-    /// Puts the files of the own folder on the server and leaves each other file there as it is, also in the own folder.
-    /// A push that another person beat starts again from their commit. `before` runs before each push. Gives false when the
-    /// server had it all.
-    fn send(&self, mut tip: Option<String>, own: &str, files: &BTreeMap<String, String>, signer: &Signer, before: &dyn Fn() -> std::io::Result<()>) -> Result<bool, Fail> {
+    /// Changes the own folder on the server as `plan` says for the tip, and leaves each other file there as it is, also in
+    /// the own folder. A push that another person beat starts again from their commit, with a new plan. `before` gets each
+    /// commit before its push. Gives false when the server had it all.
+    fn send(&self, mut tip: Option<String>, own: &str, signer: &Signer, plan: &dyn Fn(Option<&str>) -> Result<Change, Fail>, before: &dyn Fn(&str) -> Result<(), Fail>) -> Result<bool, Fail> {
         let mut refused = 0;
         for tried in 1..=TRIES {
-            let Some(commit) = self.commit(tip.as_deref(), own, files, signer)? else {
+            let Some(commit) = self.commit(tip.as_deref(), own, &plan(tip.as_deref())?, signer)? else {
                 return Ok(false);
             };
-            before()?;
+            before(&commit)?;
             if self.push(&commit)? {
                 return Ok(true);
             }
@@ -656,9 +693,17 @@ impl Bare {
         if done || rejected(&out) { Ok(done) } else { Err(Fail::of(&said)) }
     }
 
-    /// A commit with the files over the tip, or None when the tip holds them.
-    fn commit(&self, tip: Option<&str>, own: &str, files: &BTreeMap<String, String>, signer: &Signer) -> Result<Option<String>, Fail> {
-        let tree = self.tree(tip, own, files)?;
+    /// Whether a commit is in the history of the tip.
+    fn holds(&self, tip: &str, commit: &str) -> bool {
+        self.step(&["merge-base", "--is-ancestor", commit, tip], b"").is_ok()
+    }
+
+    /// A commit with the change over the tip, or None when the tip has it.
+    fn commit(&self, tip: Option<&str>, own: &str, change: &Change, signer: &Signer) -> Result<Option<String>, Fail> {
+        if change.is_empty() {
+            return Ok(None);
+        }
+        let tree = self.tree(tip, own, change)?;
         let mut args = vec!["commit-tree", &tree, "-m", "Update a folder of Monot"];
         if let Some(tip) = tip {
             if self.line(&["rev-parse", &format!("{tip}^{{tree}}")], b"")? == tree {
@@ -670,19 +715,19 @@ impl Bare {
         Ok(Some(String::from_utf8_lossy(&commit).trim().to_string()))
     }
 
-    /// The tree of the tip with the files in the own folder, and with `monot.json` when it is missing.
-    fn tree(&self, tip: Option<&str>, own: &str, files: &BTreeMap<String, String>) -> Result<String, Fail> {
+    /// The tree of the tip with the change in the own folder, and with `monot.json` when it is missing.
+    fn tree(&self, tip: Option<&str>, own: &str, change: &Change) -> Result<String, Fail> {
         for left in ["own.index", "own.index.lock"] {
             let _ = fs::remove_file(self.dir.join(left));
         }
-        let mut all: Vec<(String, String)> = files.iter().map(|(name, text)| (format!("{own}/{name}"), text.clone())).collect();
+        let mut all: Vec<(String, String)> = change.files.iter().map(|(name, text)| (format!("{own}/{name}"), text.clone())).collect();
         if let Some(tip) = tip {
             self.step(&["read-tree", tip], b"")?;
         }
         if !tip.map_or(Ok(false), |tip| self.has_format(tip))? {
             all.push(("monot.json".into(), format!("{{\"format\": {FORMAT}}}\n")));
         }
-        let mut lines = String::new();
+        let mut lines: String = change.gone.iter().map(|name| format!("0 {}\t{own}/{name}\0", "0".repeat(40))).collect();
         for (path, text) in all {
             lines += &format!("100644 {} 0\t{path}\0", self.line(&["hash-object", "-w", "--stdin"], text.as_bytes())?);
         }
@@ -774,7 +819,7 @@ fn is_plain(text: &str) -> bool {
 /// which holds only the fields that the checks and the assistant read.
 fn memory_file(repo: &str, text: &str, now: u64) -> Option<(u64, String)> {
     let m = index::parse(text);
-    let sent = ["decision", "gotcha", "pointer"].contains(&m.kind.as_str()) && m.scope == repo;
+    let sent = index::SENT_KINDS.contains(&m.kind.as_str()) && m.scope == repo;
     let ms = source_time(&m.source, now).filter(|_| sent && (m.replaces.is_empty() || is_memory(repo, &m.replaces)))?;
     // `parse` takes the quotes off both ends of a value, so none can stand there.
     let value = |v: &str| index::squash(v).trim_matches([' ', '"', '\'']).to_string();
@@ -1042,15 +1087,17 @@ fn store(home: &Path, repo: &str, own: &str, got: &Received) -> std::io::Result<
 // The job.
 
 /// Starts the job for a session when a code repo is on. The job finds out if it is the session's one, because that can need
-/// a Git call. It gets the folder only, never the hook's whole input.
+/// a Git call. It gets the folder and the
+/// transcript, which says what model the session has, never the hook's whole input.
 pub fn start(input: &Value) -> crate::Result<()> {
-    if entries(&extract::settings_text(&crate::home())).is_empty() {
+    if !is_used(&crate::home()) {
         return Ok(());
     }
-    crate::detach(&["team", "--job"], Some(&json!({"cwd": input["cwd"], "coding_agent": input["coding_agent"]})))
+    crate::detach(&["team", "--job"], Some(&json!({"cwd": input["cwd"], "coding_agent": input["coding_agent"], "transcript_path": input["transcript_path"]})))
 }
 
-/// `monot team --job`, one at a time: gets the files of the others for the session's code repo.
+/// `monot team --job`, one at a time: gets the files of the others for the session's code repo, and then sends the own ones
+/// that may go.
 pub fn job() -> crate::Result<()> {
     let home = crate::home();
     let input = crate::read_input()?;
@@ -1064,34 +1111,57 @@ pub fn job() -> crate::Result<()> {
         return Ok(());
     };
     tidy(&home);
-    let now = crate::now_ms() as u64;
-    match get(&home, &repo, &address) {
-        Ok(Some((got, own, new, gone))) => {
-            let (memories, people) = got.memories(&own);
-            note(&home, &repo.identity, json!({"received_at": now, "sent": got.sent, "error": ""}))?;
-            crate::log(json!({"event": "team", "people": people, "memories": memories, "new": new, "gone": gone, "left_out": got.left_out, "failed": 0}));
-        }
-        Ok(None) => {}
-        Err(fail) => {
-            note(&home, &repo.identity, json!({"error": fail.why(&address), "error_at": now, "update": fail == Fail::Newer}))?;
-            crate::log(json!({"event": "team", "failed": 1}));
-        }
+    // Only numbers: no address, no name and no text of a memory.
+    let mut event = json!({"event": "team", "failed": 0});
+    if let Err(fail) = exchange(&home, &repo, &address, &input, &mut event) {
+        note(&home, &repo.identity, json!({"error": fail.why(&address), "error_at": crate::now_ms() as u64, "update": fail == Fail::Newer}))?;
+        event["failed"] = json!(1);
+    }
+    if event["failed"] == 1 || event["people"].is_number() {
+        crate::log(event);
     }
     Ok(())
 }
 
-/// Fetches, checks and stores. None when the person turned the code repo off since the job started.
-fn get(home: &Path, repo: &git::Repo, address: &Address) -> Result<Option<(Received, String, usize, usize)>, Fail> {
+/// Gets and then sends, and puts the counts into the event of the log. An event without counts is of a code repo that the
+/// person turned off since the job started.
+fn exchange(home: &Path, repo: &git::Repo, address: &Address, input: &Value, event: &mut Value) -> Result<(), Fail> {
     let own = stored_folder(home).unwrap_or_default();
     let clone = Bare::new(home, address, &repo.folder);
     let tip = clone.fetch()?;
-    let got = receive(&clone, tip.as_deref(), &repo.identity, &own)?;
+    let Some((got, new, gone)) = get(home, repo, address, &clone, tip.as_deref(), &own)? else {
+        return Ok(());
+    };
+    let (memories, people) = got.memories(&own);
+    note(home, &repo.identity, json!({"received_at": crate::now_ms() as u64, "sent": got.sent, "error": ""}))?;
+    for (key, n) in [("people", people), ("memories", memories), ("new", new), ("gone", gone), ("left_out", got.left_out)] {
+        event[key] = json!(n);
+    }
+    let Some(sender) = Sender::of(home, repo, address, &clone, &own, &got)? else {
+        return Ok(());
+    };
+    let (mut check, mut done) = (Check::of(home, input), Done::default());
+    let ended = sender.run(tip, check.as_mut(), &mut done);
+    for (key, n) in [("asked", done.asked), ("calls", done.calls), ("sent", done.sent), ("withdrawn", done.withdrawn)] {
+        event[key] = json!(n);
+    }
+    (event["tokens_in"], event["tokens_out"]) = (json!(done.tokens.0), json!(done.tokens.1));
+    if let Some(check) = check {
+        let failed = check.failed().map(|(model, setting, other)| json!({"model": model, "setting": setting, "other": other}));
+        note(home, &repo.identity, json!({"failed_model": failed}))?;
+    }
+    ended
+}
+
+/// Checks and stores what the others sent. None when the person turned the code repo off since the job started.
+fn get(home: &Path, repo: &git::Repo, address: &Address, clone: &Bare, tip: Option<&str>, own: &str) -> Result<Option<(Received, usize, usize)>, Fail> {
+    let got = receive(clone, tip, &repo.identity, own)?;
     let _lock = extract::memory_lock(home).map_err(|_| Fail::Disk)?;
     if memory_repo(home, &repo.identity).as_ref() != Some(address) {
         return Ok(None);
     }
-    let (new, gone) = store(home, &repo.identity, &own, &got)?;
-    Ok(Some((got, own, new, gone)))
+    let (new, gone) = store(home, &repo.identity, own, &got)?;
+    Ok(Some((got, new, gone)))
 }
 
 // The commands that a person types.
@@ -1155,11 +1225,11 @@ fn prepare(home: &Path, repo: git::Repo, address: Address) -> Result<On, String>
     let signer = Signer::of(&repo.folder).ok_or(
         "Git has no name or email for you.\nRun these two lines with your own name and email, then run this command again:\n  git config --global user.name 'Your Name'\n  git config --global user.email 'you@example.com'",
     )?;
-    let (seen, username) = ask_gh(&repo.folder, &address);
+    let seen = visibility(&repo.folder, &address);
     if seen == Seen::Public {
-        return Err(format!("{name} is public, so anyone could read your memories.\nMake it private on GitHub, then run this command again."));
+        return Err(Fail::Public.stop(&address));
     }
-    let author = own_author(&toml, &signer, username);
+    let author = own_author(&toml, &signer, clean_username(ask_gh(&repo.folder, &address, "user")["login"].as_str().unwrap_or("")));
     let before = dir(home).exists();
     let (author, team) = register(home, &repo, &address, &signer, author).inspect_err(|_| {
         // After a push that can have reached the server, the next run needs the folder id.
@@ -1195,7 +1265,8 @@ fn introduce(home: &Path, repo: &git::Repo, address: &Address, signer: &Signer, 
     let (known, mut with) = (tried(home, &repo.identity), BTreeSet::from([address.identity()]));
     with.extend(known.clone());
     let write = |all: &BTreeSet<String>| note(home, &repo.identity, json!({"tried": all}));
-    let sent = clone.send(tip, &format!("{}/{own}", repo.identity), &BTreeMap::from([("author.json".into(), author.json())]), signer, &|| write(&with));
+    let files = BTreeMap::from([("author.json".to_string(), author.json())]);
+    let sent = clone.send(tip, &format!("{}/{own}", repo.identity), signer, &|_| Ok(Change { files: files.clone(), gone: vec![] }), &|_| Ok(write(&with)?));
     if matches!(sent, Err(Fail::Refused | Fail::Busy)) {
         write(&known)?;
     }
@@ -1227,13 +1298,36 @@ impl On {
         if !self.private {
             text += &format!("\nMonot could not check that {name} is private. Make sure that only your team can read it.\n");
         }
-        let goes = ["Your habits, rules and global memories stay on this machine."];
-        text += &format!("\n{}\n\nSee what the team has:  monot team\nTurn it off:            monot team off\n", goes.join("\n"));
+        text += &format!("\n{}\n\nSee what you sent:  monot team\nTurn it off:        monot team off\n", self.goes());
         if memories == 0 {
             text += &format!("Teammates run the same command in their copy of {web}.\n");
         }
         text
     }
+}
+
+impl On {
+    /// What goes to the team from now on, and the first check of the memories that are there.
+    fn goes(&self) -> String {
+        let home = crate::home();
+        if !extract::Settings::load(&home).is_ok_and(|s| s.extract) {
+            return NOTHING_GOES.into();
+        }
+        let text = "After each session, Monot sends clear decisions, gotchas and pointers about this code.\n\
+                    Your habits, rules and global memories stay on this machine, and so does anything Monot is not sure about.";
+        let own = own_memories(&home, &self.repo.identity).iter().filter(|(_, m)| index::SENT_KINDS.contains(&m.kind.as_str()) && m.team.is_empty()).count();
+        let (when, cost) = if check::has_claude() { ("now", " This uses your Claude plan.") } else { ("at your next session", "") };
+        let check = format!("Monot checks your {} of this repo {when}, in the background.{cost}", counted(own, "memory", "memories"));
+        if own == 0 { text.into() } else { format!("{text}\n{check}") }
+    }
+}
+
+const NOTHING_GOES: &str = "Monot sends nothing from this machine, because extract = false is in extract.toml.";
+
+/// The own memories of a code repo, each with its stem.
+fn own_memories(home: &Path, identity: &str) -> Vec<(String, Memory)> {
+    let files = index::files(&home.join("repos").join(identity), false).into_iter();
+    files.filter_map(|(path, ..)| Some((path.file_stem()?.to_str()?.to_string(), index::parse(&fs::read_to_string(&path).ok()?)))).collect()
 }
 
 /// `5 minutes ago`, from two times in milliseconds.
@@ -1256,17 +1350,59 @@ pub fn status(home: &Path, cwd: &Path) -> Result<String, String> {
         return Ok(format!("Team memory is off for {web}.\nTo turn it on, run this command with the name of your team's private memory repo:\n  monot team acme/monot-memory\n"));
     };
     let state = load(home)["repos"][&repo.identity].clone();
-    let text = format!("Team memory is on for {web}, through {}.\n{}\n\n", address.name(), last(&state, crate::now_ms() as u64));
-    Ok(text + &table(&people(&dir(home).join(&repo.identity), &state)))
+    let (sent, now) = (send::sent_to(&state, &address), crate::now_ms() as u64);
+    let mut text = format!("Team memory is on for {web}, through {}.\n{}\n", address.name(), last(&state, sent["sent_at"].as_u64(), now));
+    text += &stopped(home, &state);
+    text += &format!("\n{}", table(&people(&dir(home).join(&repo.identity), &state)));
+    Ok(text + &own_part(&own_memories(home, &repo.identity), &sent["files"], now))
 }
 
-/// The line about the last job and the last error.
-fn last(state: &Value, now: u64) -> String {
+/// Why this machine sends nothing, and what changes that.
+fn stopped(home: &Path, state: &Value) -> String {
+    let failed = &state["failed_model"];
+    if !extract::Settings::load(home).is_ok_and(|s| s.extract) {
+        format!("{NOTHING_GOES}\n")
+    } else if let (Some(model), Some(setting), Some(other)) = (failed["model"].as_str(), failed["setting"].as_str(), failed["other"].as_str()) {
+        format!("The model {model} did not pass Monot's test, so Monot sends nothing that it would have to check.\nTo use a tested model, write this line in {}:\n  {setting} = \"{other}\"\n", home.join("extract.toml").display())
+    } else {
+        String::new()
+    }
+}
+
+/// What this machine sent in the last days, newest first, and how many memories stay here. `files` is what the state knows
+/// of each sent file.
+fn own_part(own: &[(String, Memory)], files: &Value, now: u64) -> String {
+    let sent_at = |stem: &str| Some(&files[index::sent_stem(stem)]).filter(|f| f["oid"].is_string() && f["out"] != true).map(|f| f["at"].as_u64().unwrap_or(0));
+    let all: Vec<(u64, &str, &str)> = own.iter().filter_map(|(stem, m)| Some((sent_at(stem)?, stem.as_str(), m.description.as_str()))).collect();
+    let mut recent: Vec<_> = all.iter().filter(|(at, ..)| at + 7 * 86_400_000 > now).collect();
+    recent.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
+    let mut text = String::new();
+    if let Some((_, first, _)) = recent.first() {
+        let width = recent.iter().take(SHOWN).map(|(_, stem, _)| stem.chars().count()).max().unwrap_or(0);
+        text += "\nYou sent in the last 7 days:\n";
+        text += &recent.iter().take(SHOWN).map(|(_, stem, description)| format!("  {stem:<width$}   {description}\n")).collect::<String>();
+        if recent.len() > SHOWN {
+            text += &format!("  and {} more\n", recent.len() - SHOWN);
+        }
+        text += &format!("To take one back, tell your assistant: forget {first}\n");
+    }
+    match own.len() - all.len() {
+        0 => text,
+        1 => text + "\n1 of your memories stays only on this machine.\n",
+        n => text + &format!("\n{n} of your memories stay only on this machine.\n"),
+    }
+}
+
+/// The line about the last job, the last send and the last error.
+fn last(state: &Value, sent_at: Option<u64>, now: u64) -> String {
     let at = |key: &str| state[key].as_u64().unwrap_or(0);
     let mut line = match at("received_at") {
         0 => "Nothing received yet.".to_string(),
         received => format!("Last received {}.", ago(now, received)),
     };
+    if let Some(sent) = sent_at {
+        line += &format!(" Last sent {}.", ago(now, sent));
+    }
     let error = state["error"].as_str().unwrap_or("");
     if state["update"] == true && !error.is_empty() {
         line += &format!(" {error}. Update Monot:\n  {}", crate::INSTALL);
@@ -1336,7 +1472,8 @@ pub fn turn_off(home: &Path, cwd: &Path) -> Result<String, String> {
         0 => String::new(),
         n => format!(" and kept your own {n}"),
     };
-    let text = if was_on { format!("Team memory is off for {web}.\nMonot deleted the team's memories from this machine{kept}.\n") } else { not_on };
+    let stays = if load(home)["repos"][&repo.identity]["sent"].as_u64() > Some(0) { "The memories that you sent stay with the team.\n" } else { "" };
+    let text = if was_on { format!("Team memory is off for {web}.\nMonot deleted the team's memories from this machine{kept}.\n{stays}") } else { not_on };
     Ok(text + if cleaned { "" } else { "A job of Monot still uses the copy of the memory repo. To delete the copy, run monot team off again in a minute.\n" })
 }
 

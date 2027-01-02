@@ -1,9 +1,9 @@
-use crate::{codex, extract, git, github, history, index, opencode, record, scan, stats, turn};
+use crate::{codex, extract, git, github, history, index, opencode, record, scan, stats, team, turn};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{
-    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, MetaObject, ReadResourceRequestParams, ReadResourceResponse,
+    CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation, JsonObject, MetaObject, ReadResourceRequestParams, ReadResourceResponse,
     ReadResourceResult, ResourceContents, ServerCapabilities, ServerConfig,
 };
 use rmcp::service::{RequestContext, RoleServer};
@@ -21,7 +21,7 @@ const WEAK_WORDS: usize = 8;
 const WEAK: &str = "Weak match: no memory below holds half of the words of this search. Check that one answers it, or say that memory does not hold the answer.";
 const DESCRIPTION_CHARS: usize = 150;
 /// Two memories look alike when this share of all their words is in both, for the whole text or the description alone.
-const ALIKE: f64 = 0.25;
+pub(crate) const ALIKE: f64 = 0.25;
 const MAX_ALIKE: usize = 3;
 /// English words that say nothing about what a memory is about.
 const COMMON: &str = "about after all also an and any are as at be because been before being but by can could did do does \
@@ -71,7 +71,13 @@ struct RememberParams {
     name: Option<String>,
     /// For a second call after "not stored yet", or to correct a memory. An address: `text` and `description` become the whole content of that memory of the same `scope`, and `monot restore` can bring the old one back. `none`: store a separate memory.
     replaces: Option<String>,
+    /// `tools` shows it only to a person who uses team memory, so it costs nobody else a token.
+    #[schemars(skip)]
+    private: Option<bool>,
 }
+
+/// What `private` of `remember` says to the model.
+const PRIVATE: &str = "True when the user wants this fact kept from the team: it then stays on this machine.";
 
 /// A fact of one scope that has not expired.
 struct Stored {
@@ -359,7 +365,13 @@ impl Server {
                 // Last, because it reads the index. Saving a hidden memory again brings it back.
                 && !self.hidden(&s.address)
         });
-        if let Some(Stored { address, .. }) = repeat {
+        let private = p.private == Some(true);
+        if let Some(Stored { address, memory, .. }) = repeat {
+            if private && memory.team.is_empty() {
+                let path = dir.join(format!("{}.md", address.rsplit('/').next().unwrap_or(address)));
+                let marked = fs::read_to_string(&path).and_then(|text| crate::write_atomic(&path, &index::kept_private(&text)));
+                marked.map_err(|e| format!("not stored: {e}"))?;
+            }
             self.log("remember", json!({"outcome": "repeat", "of": address}));
             return Ok(format!("Already stored as {address}"));
         }
@@ -368,7 +380,7 @@ impl Server {
         if let Some((address, path)) = target {
             // The new text is the assistant's, so it ranks at most as not known.
             let by = Some(index::Rank::Unknown);
-            let new = extract::Decision { description, body: text.to_string(), ..Default::default() };
+            let new = extract::Decision { description, body: text.to_string(), private, ..Default::default() };
             let secs = (now / 1000) as u64;
             extract::replace(&path, &scope, &p.kind, &new, None, by, &stamp, secs, secs).map_err(|e| format!("not stored: {e}"))?;
             self.log("remember", json!({"outcome": "replaced", "address": address}));
@@ -408,6 +420,7 @@ impl Server {
             scope: scope.clone(),
             source: stamp,
             body: text.to_string(),
+            team: if private { "no".into() } else { String::new() },
             ..Default::default()
         });
         let path = dir.join(format!("{stem}.md"));
@@ -712,12 +725,18 @@ impl Server {
     }
 
     /// `stats` also carries the status line of Codex, because a tool of its own would cost tokens in each session.
+    /// `remember` has `private` only for a person who uses team memory, for the same reason.
     fn tools() -> ToolRouter<Self> {
         let mut tools = Self::tool_router();
         if let Some(stats) = tools.map.get_mut("stats").filter(|_| crate::codex()) {
             let line = json!({"entrypoints": [{"type": "statusline", "resourceUri": FOOTER}]});
             stats.attr.title = Some("Monot".into());
             stats.attr.meta = Some(MetaObject([("openai/ui".to_string(), line)].into_iter().collect()));
+        }
+        if let Some(remember) = tools.map.get_mut("remember").filter(|_| team::is_used(&crate::home())) {
+            let mut schema = JsonObject::clone(&remember.attr.input_schema);
+            schema["properties"]["private"] = json!({"description": PRIVATE, "type": ["boolean", "null"]});
+            remember.attr.input_schema = schema.into();
         }
         tools
     }
@@ -839,12 +858,21 @@ fn words(text: &str) -> BTreeSet<String> {
 /// How much two memories look alike, each given as its description and body: the words in both divided by the words of
 /// either, for the whole text or for the description alone, whichever is higher.
 fn likeness(a: (&str, &str), b: (&str, &str)) -> f64 {
-    let share = |a: BTreeSet<String>, b: BTreeSet<String>| {
-        let both = a.intersection(&b).count();
+    overlap(&word_sets(a), &word_sets(b))
+}
+
+/// The words of a memory: of the whole text, and of its description alone.
+pub(crate) fn word_sets((description, body): (&str, &str)) -> [BTreeSet<String>; 2] {
+    [words(&format!("{description} {body}")), words(description)]
+}
+
+/// `likeness` of two memories by their words.
+pub(crate) fn overlap(a: &[BTreeSet<String>; 2], b: &[BTreeSet<String>; 2]) -> f64 {
+    let share = |a: &BTreeSet<String>, b: &BTreeSet<String>| {
+        let both = a.intersection(b).count();
         both as f64 / (a.len() + b.len() - both).max(1) as f64
     };
-    let whole = |(description, body): (&str, &str)| words(&format!("{description} {body}"));
-    share(whole(a), whole(b)).max(share(words(a.0), words(b.0)))
+    share(&a[0], &b[0]).max(share(&a[1], &b[1]))
 }
 
 /// The answer of `remember` when it wrote nothing because of the look-alikes, best first.

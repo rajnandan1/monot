@@ -291,6 +291,11 @@ impl Entry {
         self.coding_agent == "opencode"
     }
 
+    /// The folder of the session, or the main checkout when it was a worktree that is gone.
+    fn place(&self) -> &str {
+        if Path::new(&self.folder).is_dir() { &self.folder } else { &self.main }
+    }
+
     /// The user turned Monot off in the OpenCode session, or nothing can say that they did not.
     fn off(&self) -> bool {
         self.opencode() && opencode::off(Path::new(&self.transcript)).unwrap_or(true)
@@ -617,6 +622,11 @@ pub fn work() -> crate::Result<()> {
                 }
             }
             one_run.unlock()?;
+            if !e.off()
+                && let Err(err) = crate::team::start(&json!({"cwd": e.place(), "coding_agent": e.coding_agent, "transcript_path": e.transcript}))
+            {
+                crate::log(json!({"event": "error", "cmd": "team", "error": err.to_string()}));
+            }
         }
     }
     Ok(())
@@ -818,6 +828,8 @@ pub(crate) struct Decision {
     pub(crate) address: String,
     pub(crate) description: String,
     pub(crate) body: String,
+    /// The user wants the memory out of the team memory from now on.
+    pub(crate) private: bool,
 }
 
 /// The habits of the session's repo, when their list is too long for the session start.
@@ -2227,7 +2239,7 @@ pub(crate) fn replace(
                 .map_or(old.when, |f| f.when.clone()),
             // The new text takes the same place as the old one, and stays at home with it.
             replaces: old.replaces,
-            team: old.team,
+            team: if d.private { "no".into() } else { old.team },
             ..Default::default()
         }),
     )?;
@@ -2410,6 +2422,7 @@ fn decisions(content: &str) -> Option<Vec<Decision>> {
             .filter_map(|d| {
                 let text = |k: &str| d[k].as_str().map(|s| s.trim().to_string());
                 Some(Decision {
+                    private: false,
                     fact: usize::try_from(d["fact"].as_u64()?).ok()?,
                     action: text("action")?,
                     address: text("address")?,
@@ -2485,6 +2498,8 @@ pub struct Settings {
     pub extract: bool,
     pub pick: bool,
     pub pick_cap: u64,
+    /// The variant of an OpenCode model, such as `xhigh`, or empty for the one that OpenCode takes itself.
+    pub(crate) variant: &'static str,
     /// How long one model call may take, and how often a request whose reply is malformed is sent.
     deadline: Duration,
     tries: usize,
@@ -2558,6 +2573,7 @@ impl Settings {
             extract,
             pick,
             pick_cap,
+            variant: "",
             deadline: DEADLINE,
             tries: 2,
         })
@@ -2591,21 +2607,26 @@ impl Usage {
     }
 }
 
+/// The body of one strict-schema request.
+pub(crate) fn request(s: &Settings, system: &str, user: &str, (name, schema): (&str, &str)) -> Value {
+    let schema: Value = serde_json::from_str(schema).expect("the schemas are tested");
+    json!({
+        "model": s.model,
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+        "response_format": {"type": "json_schema", "json_schema": {"name": name, "strict": true, "schema": schema}},
+    })
+}
+
 /// One strict-schema request, sent again when the reply is not what the schema asks (ticket 24).
 fn ask<T>(
     s: &Settings,
     system: &str,
     user: &str,
-    (name, schema): (&str, &str),
+    format: (&str, &str),
     usage: &mut Usage,
     parse: impl Fn(&str) -> Option<T>,
 ) -> Result<T, Fail> {
-    let schema: Value = serde_json::from_str(schema).expect("the schemas are tested");
-    let body = json!({
-        "model": s.model,
-        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
-        "response_format": {"type": "json_schema", "json_schema": {"name": name, "strict": true, "schema": schema}},
-    });
+    let body = request(s, system, user, format);
     for _ in 0..s.tries {
         let content = post(s, &body, usage)?;
         if let Some(parsed) = parse(&content) {
@@ -2626,7 +2647,7 @@ pub fn post(s: &Settings, body: &Value, usage: &mut Usage) -> Result<String, Fai
             true => format!("\n\nAnswer with one JSON object and nothing else, matching this JSON schema:\n{}", format["schema"]),
             false => String::new(),
         };
-        let reply = opencode::call(&s.model, &format!("{}{schema}\n\n{}", text(0), text(1)), s.deadline)?;
+        let reply = opencode::call(&s.model, s.variant, &format!("{}{schema}\n\n{}", text(0), text(1)), s.deadline)?;
         return Ok(unfenced(&reply).into());
     }
     let dir = crate::home().join("extract");
@@ -2817,7 +2838,7 @@ fn codex_exec(s: &Settings, body: &Value, dir: &Path, usage: &mut Usage) -> Resu
         Err(RunError::Late(..)) => return Err(Fail::Stop("codex login status: no answer".into())),
     }
     let format = &body["response_format"]["json_schema"];
-    let effort = if format["name"] == "facts" || format["name"] == "habit_check" { EXTRACT_EFFORT } else { CODEX_EFFORT };
+    let effort = if ["facts", "habit_check", "team_check"].iter().any(|name| format["name"] == *name) { EXTRACT_EFFORT } else { CODEX_EFFORT };
     let files = dir.join(CALL_FILES);
     crate::create_private_dir(&files)?;
     let files = ["md", "json"].map(|x| files.join(format!("{}.{x}", std::process::id())));

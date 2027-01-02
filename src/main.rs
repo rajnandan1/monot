@@ -69,7 +69,7 @@ pub(crate) fn codex() -> bool {
 
 /// The lines that take `--opencode` at the end. The OpenCode plugin runs every one but the import that the user types.
 /// Its jobs make their model calls through the plugin, so the plugin runs them too.
-const OPENCODE_LINES: [&[&str]; 11] = [
+const OPENCODE_LINES: [&[&str]; 12] = [
     &["recall"],
     &["handoff"],
     &["deliver"],
@@ -80,6 +80,7 @@ const OPENCODE_LINES: [&[&str]; 11] = [
     &["extract", "--job"],
     &["pick", "--job"],
     &["import", "--job"],
+    &["team", "--job"],
     &["import"],
 ];
 

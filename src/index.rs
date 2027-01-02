@@ -359,6 +359,11 @@ pub fn render(m: &Memory) -> String {
     s + &format!("---\n\n{}\n", m.body.trim())
 }
 
+/// The text of a memory file with the mark that keeps the memory out of the team memory. Each other line stays.
+pub(crate) fn kept_private(text: &str) -> String {
+    if parse(text).team.is_empty() { text.replacen("\n---", "\nteam: no\n---", 1) } else { text.into() }
+}
+
 /// Ticket 21's name rule: lowercase, each run of other characters becomes `-`, trimmed, cut at 64 characters.
 pub fn name_of(text: &str) -> String {
     let mut out = String::new();

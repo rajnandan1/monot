@@ -132,7 +132,14 @@ pub fn restore(
                 "no replaced copy of {address} is {to}; run monot restore {} to list them", shell_address(address)
             )
         })?;
-    let text = fs::read(chosen).map_err(|e| e.to_string())?;
+    let mut text = fs::read(chosen).map_err(|e| e.to_string())?;
+    // A text from before the user made the memory private stays out of the team memory too.
+    let private = |file: &PathBuf| !index::parse(&fs::read_to_string(file).unwrap_or_default()).team.is_empty();
+    if copies.iter().chain([&path]).any(private)
+        && let Ok(old) = std::str::from_utf8(&text)
+    {
+        text = index::kept_private(old).into_bytes();
+    }
     let mut saved = String::new();
     if path.is_file() {
         let backup = free_copy(&path, &stem, secs);

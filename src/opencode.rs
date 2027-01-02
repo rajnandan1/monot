@@ -545,8 +545,8 @@ pub fn send(v: &Value) {
     let _ = writeln!(out, "{v}").and_then(|()| out.flush());
 }
 
-/// One model call, which the plugin makes in the OpenCode server through the user's own login.
-pub fn call(model: &str, prompt: &str, limit: Duration) -> Result<String, Fail> {
+/// One model call, which the plugin makes in the OpenCode server through the user's own login. An empty variant is not sent.
+pub fn call(model: &str, variant: &str, prompt: &str, limit: Duration) -> Result<String, Fail> {
     static CALLS: Mutex<u64> = Mutex::new(0);
     let id = {
         let mut calls = CALLS.lock().unwrap_or_else(|e| e.into_inner());
@@ -556,7 +556,11 @@ pub fn call(model: &str, prompt: &str, limit: Duration) -> Result<String, Fail> 
     let Some((provider, name)) = model.split_once('/') else {
         return Err(Fail::Strike(format!("opencode: no model in {model:?}")));
     };
-    send(&json!({"id": id, "model": {"providerID": provider, "id": name}, "prompt": prompt}));
+    let mut model = json!({"providerID": provider, "id": name});
+    if !variant.is_empty() {
+        model["variant"] = json!(variant);
+    }
+    send(&json!({"id": id, "model": model, "prompt": prompt}));
     let end = Instant::now() + limit;
     loop {
         let reply = match line(end.saturating_duration_since(Instant::now())) {

@@ -1,0 +1,377 @@
+//! What goes from this machine to the team. Each memory passes `Gate::verdict`, and there is no other way to the server:
+//! `plan` reads the files again for each commit, and only a text that `verdict` gave back goes into it.
+
+use super::check::{self, Check, Item};
+use super::{Address, Bare, Change, Fail, MAX_BYTES, Place, Received, Seen, Signer, is_memory, is_plain, load, memory_file, memory_repo, note, object, place, save, visibility};
+use crate::index::{self, Candidate, Memory};
+use crate::scan::Scanner;
+use crate::{extract, git, mcp, record, update};
+use serde_json::{Value, json};
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
+
+/// The words of a memory, for the word measure of `remember`.
+type Words = [BTreeSet<String>; 2];
+
+/// A memory that passed every check but the model's.
+#[derive(Clone, Debug, PartialEq)]
+struct Outgoing {
+    item: Item,
+    /// The file for the team.
+    file: String,
+}
+
+/// What may happen to an own memory.
+#[derive(Clone, Debug, PartialEq)]
+enum Verdict {
+    /// Every check passed, and the stored answer for exactly this text is "send".
+    Send(Outgoing),
+    /// Only the answer is missing.
+    Ask(Outgoing),
+    /// It stays at home while it looks like another memory. The team keeps what it has of the same text, which this key names.
+    Alike(String),
+    /// It stays at home for now, and the team keeps what it has of it.
+    Wait,
+    /// It stays at home, and what the team has of it goes.
+    Home,
+}
+
+/// What decides if one memory may go.
+struct Gate<'a> {
+    repo: &'a str,
+    scanner: Scanner,
+    /// What names this person or this machine, in lowercase.
+    personal: Vec<String>,
+    /// The memories that an own one must not look like: those of the team, and the own ones that stay private.
+    others: Vec<Words>,
+    now: u64,
+}
+
+impl Gate<'_> {
+    /// Whether the memory in the file `text` may go to the team. `c` is its row in the index, which knows its flag and what
+    /// hides it. Each doubt keeps it at home.
+    fn verdict(&self, stem: &str, text: &str, c: &Candidate, state: &Value) -> Verdict {
+        let m = index::parse(text);
+        if self.stays(stem, &m, c) {
+            return Verdict::Home;
+        }
+        // Another process can have changed the file after the index read it.
+        if c.hidden || crate::fnv(text) != c.text_hash {
+            return Verdict::Wait;
+        }
+        let Some(out) = self.outgoing(stem, &m, c.mtime / 1_000_000) else {
+            return Verdict::Home;
+        };
+        let key = out.item.key();
+        match check::answer(state, &key) {
+            Some(false) => Verdict::Home,
+            _ if self.looks_known(&out.item) => Verdict::Alike(key),
+            Some(true) => Verdict::Send(out),
+            None => Verdict::Ask(out),
+        }
+    }
+
+    /// The memories that no check has to read: another type, `team: no`, past its end, flagged, or an older copy, whose
+    /// name holds the time of its replace.
+    fn stays(&self, stem: &str, m: &Memory, c: &Candidate) -> bool {
+        let expired = !m.expires.is_empty() && m.expires.as_str() <= &record::iso(self.now / 1000)[..10];
+        !index::SENT_KINDS.contains(&m.kind.as_str()) || !m.team.is_empty() || expired || index::flag_note(c, self.now as i64).is_some() || stem.contains('.') || m.scope != self.repo
+    }
+
+    /// The file for the team, in the form that the checks of the others take. None when a check of its text fails.
+    fn outgoing(&self, stem: &str, m: &Memory, changed: i64) -> Option<Outgoing> {
+        let changed = (index::own_time(&m.source, &m.updated, changed) as u64).min(self.now) / 1000;
+        let text = index::render(&Memory {
+            name: index::sent_stem(stem),
+            description: m.description.clone(),
+            kind: m.kind.clone(),
+            scope: self.repo.into(),
+            source: format!("team {}", record::iso(changed)),
+            replaces: if is_memory(self.repo, &m.replaces) { m.replaces.clone() } else { String::new() },
+            body: m.body.clone(),
+            ..Memory::default()
+        });
+        let (_, file) = memory_file(self.repo, &text, self.now)?;
+        let sent = index::parse(&file);
+        let item = Item { name: sent.name, repo: self.repo.into(), kind: sent.kind, description: sent.description, body: sent.body };
+        let clean = is_plain(&file) && file.len() as u64 <= MAX_BYTES && !self.holds_secret(&format!("{stem}\n{file}")) && !self.is_personal(&format!("{stem}\n{file}"), m);
+        (clean && item.fits()).then_some(Outgoing { item, file })
+    }
+
+    /// The secret scan, also of a line that a person marked as no secret: the mark says nothing about a team.
+    fn holds_secret(&self, text: &str) -> bool {
+        !self.scanner.redact(&text.replace("gitleaks:allow", "")).1.is_empty()
+    }
+
+    /// Whether a text names this person, this machine or a session that the memory comes from.
+    fn is_personal(&self, text: &str, m: &Memory) -> bool {
+        let text = text.to_lowercase();
+        let sessions = [&m.source, &m.turn, &m.updated].into_iter().filter_map(|stamp| stamp.split_whitespace().next()).filter(|id| id.len() >= 8);
+        self.personal.iter().any(|own| text.contains(own)) || sessions.into_iter().any(|id| text.contains(&id.to_lowercase()))
+    }
+
+    fn looks_known(&self, item: &Item) -> bool {
+        let words = mcp::word_sets((&item.description, &item.body));
+        self.others.iter().any(|other| mcp::overlap(&words, other) >= mcp::ALIKE)
+    }
+}
+
+/// The home folder in each form that a text can hold, and the email of the commits.
+fn personal(home: &Path, signer: &Signer) -> Vec<String> {
+    let user = crate::user_home();
+    let folders = [Some(user.clone()), fs::canonicalize(&user).ok(), Some(home.to_path_buf()), fs::canonicalize(home).ok()];
+    let mut all: BTreeSet<String> = BTreeSet::from([signer.email.to_lowercase()]);
+    for folder in folders.into_iter().flatten() {
+        // Without a home folder each text holds the empty path, so nothing goes.
+        all.extend([folder.to_string_lossy().to_lowercase(), index::slug(&folder).to_lowercase()]);
+    }
+    all.into_iter().collect()
+}
+
+/// What the next commit does with one name of the own folder.
+#[derive(Debug, PartialEq)]
+enum Step {
+    Put,
+    Take,
+    /// Somebody else removed or changed the file on the server, so this text stays away from there.
+    Mark,
+    Leave,
+}
+
+/// `record` is what this machine noted when it sent the file, and `server` the blob that the server has now.
+fn step(verdict: &Verdict, record: &Value, server: Option<&str>) -> Step {
+    let ours = record["oid"].is_string() && server.is_some();
+    let taken = |away: bool| if away && ours { Step::Take } else { Step::Leave };
+    match verdict {
+        Verdict::Home => taken(true),
+        Verdict::Alike(key) => taken(record["text"] != *key),
+        Verdict::Ask(_) | Verdict::Wait => Step::Leave,
+        Verdict::Send(out) => {
+            let same = record["text"] == out.item.key();
+            if same && record["out"] == true {
+                Step::Leave
+            } else if same && record["oid"].as_str() != server || record.is_null() && server.is_some() {
+                Step::Mark
+            } else if same && record["file"] == update::sha256(out.file.as_bytes()) {
+                Step::Leave
+            } else {
+                Step::Put
+            }
+        }
+    }
+}
+
+/// What a job did, for its log line.
+#[derive(Default)]
+pub(super) struct Done {
+    pub asked: usize,
+    pub calls: usize,
+    pub tokens: (u64, u64),
+    pub sent: usize,
+    pub withdrawn: usize,
+}
+
+/// The sending half of a job. The caller holds the lock of the team memory and no other one.
+pub(super) struct Sender<'a> {
+    home: &'a Path,
+    repo: &'a git::Repo,
+    address: &'a Address,
+    clone: &'a Bare,
+    own: &'a str,
+    signer: Signer,
+    team: Vec<Words>,
+    /// What `gh` said about the memory repo, asked once in a job and only when there is something to send.
+    seen: Cell<Option<Seen>>,
+    /// The counts of the last plan.
+    planned: Cell<(usize, usize)>,
+    /// What the state says once the commit is on the server.
+    draft: RefCell<Value>,
+}
+
+impl<'a> Sender<'a> {
+    /// None for an install without a folder id: its state is gone, and with it every answer.
+    pub fn of(home: &'a Path, repo: &'a git::Repo, address: &'a Address, clone: &'a Bare, own: &'a str, got: &Received) -> Result<Option<Sender<'a>>, Fail> {
+        if own.is_empty() {
+            return Ok(None);
+        }
+        let signer = Signer::of(&repo.folder).ok_or(Fail::NoName)?;
+        let files = got.folders.iter().filter(|(id, _)| *id != own).flat_map(|(_, folder)| &folder.files).filter(|(path, ..)| !path.contains('/'));
+        let team = files.map(|(_, _, text)| words(&index::parse(text))).collect();
+        Ok(Some(Sender { home, repo, address, clone, own, signer, team, seen: Cell::default(), planned: Cell::default(), draft: RefCell::default() }))
+    }
+
+    /// Settles a push that was killed, asks about the new texts and sends what may go.
+    pub fn run(&self, tip: Option<String>, check: Option<&mut Check>, done: &mut Done) -> Result<(), Fail> {
+        self.settle(tip.as_deref())?;
+        let mut answered = true;
+        if let Some(check) = check {
+            let items: Vec<Item> = self.survey()?.into_values().filter_map(|v| if let Verdict::Ask(out) = v { Some(out.item) } else { None }).collect();
+            let result = check.choose(&items, || self.goes_on());
+            (done.asked, done.calls, done.tokens) = (check.asked, check.calls, (check.usage.tokens_in, check.usage.tokens_out));
+            answered = result?;
+        }
+        if self.clone.send(tip, &self.folder(), &self.signer, &|tip| self.plan(tip), &|commit| self.journal(commit))? {
+            (done.sent, done.withdrawn) = self.planned.get();
+            self.change(apply)?;
+            note(self.home, &self.repo.identity, json!({"sent": self.draft.borrow()["total"]}))?;
+        }
+        match (self.seen.get(), answered) {
+            (Some(Seen::Public), _) => Err(Fail::Public),
+            (_, false) => Err(Fail::NoAnswer),
+            _ => Ok(()),
+        }
+    }
+
+    fn folder(&self) -> String {
+        format!("{}/{}", self.repo.identity, self.own)
+    }
+
+    /// The person can turn team memory or extraction off while a job runs.
+    fn goes_on(&self) -> bool {
+        self.is_on() && extract::Settings::load(self.home).is_ok_and(|s| s.extract)
+    }
+
+    fn is_on(&self) -> bool {
+        memory_repo(self.home, &self.repo.identity).as_ref() == Some(self.address)
+    }
+
+    /// Each own memory of the code repo as it is on the disk now, by its name in the team memory.
+    fn survey(&self) -> Result<BTreeMap<String, Verdict>, Fail> {
+        let prefix = format!("{}/", self.repo.identity);
+        let (ix, scopes) = index::open_for(self.home, &crate::user_home(), Some(self.repo)).map_err(|_| Fail::Disk)?;
+        let all = ix.all(&scopes).map_err(|_| Fail::Disk)?;
+        let text = |c: &Candidate| {
+            let below = if c.address.starts_with("global/") { self.home.to_path_buf() } else { self.home.join("repos") };
+            fs::read_to_string(below.join(format!("{}.md", c.address))).unwrap_or_default()
+        };
+        let own: Vec<(&Candidate, String)> = all.iter().filter(|c| c.author.is_none() && (c.address.starts_with(&prefix) || c.address.starts_with("global/"))).map(|c| (c, text(c))).collect();
+        let private = own.iter().map(|(_, text)| index::parse(text)).filter(|m| !m.team.is_empty()).map(|m| words(&m));
+        let gate = Gate {
+            repo: &self.repo.identity,
+            scanner: Scanner::new(),
+            personal: personal(self.home, &self.signer),
+            others: self.team.iter().cloned().chain(private).collect(),
+            now: crate::now_ms() as u64,
+        };
+        let state = load(self.home);
+        let stems = own.iter().filter_map(|(c, text)| Some((c.address.strip_prefix(&prefix)?, c, text)));
+        Ok(stems.map(|(stem, c, text)| (index::sent_stem(stem), if text.is_empty() { Verdict::Wait } else { gate.verdict(stem, text, c, &state) })).collect())
+    }
+
+    /// What goes over the commit `tip`. Runs again for each commit, right before it is made, so the bytes that go are the
+    /// bytes that the checks read.
+    fn plan(&self, tip: Option<&str>) -> Result<Change, Fail> {
+        let mut change = Change::default();
+        if !self.is_on() {
+            return Ok(change);
+        }
+        let (server, records) = (self.server(tip)?, self.state()["files"].clone());
+        // What goes out of a public memory repo may still go out of it.
+        let (sends, now) = (self.goes_on() && self.seen.get() != Some(Seen::Public), crate::now_ms() as u64);
+        let (mut files, mut marked) = (json!({}), json!({}));
+        let mut verdicts = self.survey()?;
+        // A memory that is gone from its folder. A folder that does not open says nothing about its memories.
+        if fs::read_dir(self.home.join("repos").join(&self.repo.identity)).is_ok() {
+            for name in records.as_object().into_iter().flat_map(|all| all.keys()) {
+                verdicts.entry(name.clone()).or_insert(Verdict::Home);
+            }
+        }
+        for (name, verdict) in verdicts {
+            let path = format!("{name}.md");
+            match (step(&verdict, &records[&name], server.get(&name).map(String::as_str)), verdict) {
+                (Step::Put, Verdict::Send(out)) if sends => {
+                    files[&name] = json!({"text": out.item.key(), "file": update::sha256(out.file.as_bytes()), "at": now});
+                    change.files.insert(path, out.file);
+                }
+                (Step::Take, _) => change.gone.push(path),
+                (Step::Mark, Verdict::Send(out)) => marked[&name] = json!({"text": out.item.key(), "out": true}),
+                _ => {}
+            }
+        }
+        self.mark(&marked)?;
+        if !change.files.is_empty() && self.seen.get().is_none() {
+            self.seen.set(Some(visibility(&self.repo.folder, self.address)));
+            // The answer can take seconds, so the files are read again.
+            return self.plan(tip);
+        }
+        self.planned.set((change.files.len(), change.gone.len()));
+        *self.draft.borrow_mut() = json!({"files": files, "gone": change.gone});
+        Ok(change)
+    }
+
+    /// The names of the own folder on the server, each with its blob.
+    fn server(&self, tip: Option<&str>) -> Result<BTreeMap<String, String>, Fail> {
+        let Some(tip) = tip else {
+            return Ok(BTreeMap::new());
+        };
+        let all = self.clone.list(tip, &format!("{}/", self.folder()))?;
+        let name = |path: &str| if let Some(Place::Memory(_, stem)) = place(&self.repo.identity, path) { Some(stem.to_string()) } else { None };
+        Ok(all.into_iter().filter_map(|item| Some((name(&item.path)?, item.oid))).collect())
+    }
+
+    /// Notes the texts that somebody took out or changed on the server. They go again when their text changes.
+    fn mark(&self, marked: &Value) -> Result<(), Fail> {
+        let all = marked.as_object().filter(|all| !all.is_empty());
+        all.map_or(Ok(()), |all| {
+            self.change(|state| {
+                for (name, mark) in all {
+                    let record = object(object(state, "files"), name);
+                    (record["text"], record["out"]) = (mark["text"].clone(), json!(true));
+                }
+            })
+        })
+    }
+
+    /// Notes before a push what the state has to say after it, so a kill between the two sends nothing twice.
+    fn journal(&self, commit: &str) -> Result<(), Fail> {
+        let mut draft = self.draft.borrow_mut();
+        let server = self.server(Some(commit))?;
+        for (name, file) in draft["files"].as_object_mut().into_iter().flatten() {
+            file["oid"] = json!(server.get(name));
+        }
+        (draft["commit"], draft["total"]) = (json!(commit), json!(server.len()));
+        self.change(|state| state["pushing"] = draft.clone())
+    }
+
+    /// A push without an answer arrived when its commit is in the history of the server.
+    fn settle(&self, tip: Option<&str>) -> Result<(), Fail> {
+        let state = self.state();
+        let Some(commit) = state["pushing"]["commit"].as_str() else {
+            return Ok(());
+        };
+        let arrived = tip.is_some_and(|tip| self.clone.holds(tip, commit));
+        self.change(|state| if arrived { apply(state) } else { state["pushing"] = Value::Null })
+    }
+
+    fn state(&self) -> Value {
+        sent_to(&load(self.home)["repos"][&self.repo.identity], self.address).clone()
+    }
+
+    fn change(&self, change: impl FnOnce(&mut Value)) -> Result<(), Fail> {
+        Ok(save(self.home, |state| change(object(object(object(object(state, "repos"), &self.repo.identity), "sent_to"), &self.address.identity())))?)
+    }
+}
+
+/// What a code repo sent to one memory repo. Another memory repo starts with nothing.
+pub(super) fn sent_to<'a>(state: &'a Value, address: &Address) -> &'a Value {
+    &state["sent_to"][address.identity()]
+}
+
+/// Makes the note of a push the state.
+fn apply(state: &mut Value) {
+    let pushed = state["pushing"].take();
+    let files = object(state, "files");
+    for (name, file) in pushed["files"].as_object().into_iter().flatten() {
+        files[name] = file.clone();
+    }
+    for name in pushed["gone"].as_array().into_iter().flatten().filter_map(|path| path.as_str()?.strip_suffix(".md")) {
+        files.as_object_mut().and_then(|all| all.remove(name));
+    }
+    state["sent_at"] = json!(crate::now_ms() as u64);
+}
+
+fn words(m: &Memory) -> Words {
+    mcp::word_sets((&m.description, &m.body))
+}

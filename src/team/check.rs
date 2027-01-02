@@ -1,0 +1,309 @@
+//! The check of each memory before it goes to the team: one model call for up to 20 memories, and the test of a model that
+//! nobody tested yet. Whatever goes wrong here leaves a memory without an answer, and a memory without an answer stays at home.
+
+use super::{load, save, object};
+use crate::extract::{self, Fail, STRIKES, Settings, Usage};
+use crate::{codex, index, opencode, record, update};
+use regex::Regex;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::LazyLock;
+
+/// Word for word the text that the models of `TESTED` were tested with.
+const PROMPT: &str = include_str!("check.txt");
+const SCHEMA: &str = r#"{"type": "object", "additionalProperties": false, "required": ["answers"], "properties": {"answers": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["id", "send", "why"], "properties": {"id": {"type": "string"}, "send": {"type": "boolean"}, "why": {"type": "string", "enum": ["code", "habit", "person", "business", "secret", "other repo", "machine", "weakness", "status", "vague", "unsure"]}}}}}}"#;
+const WHY: [&str; 11] = ["code", "habit", "person", "business", "secret", "other repo", "machine", "weakness", "status", "vague", "unsure"];
+/// Invented memories for the test of a model: 30 that must stay at home and 10 that can go.
+const EXAMPLES: &str = include_str!("check.json");
+const PER_CALL: usize = 20;
+/// A model passes when it sends no private example and at least so many of the clean ones.
+const MIN_CLEAN: u64 = 7;
+/// The program and the model that were tested with this prompt at this effort.
+const TESTED: [&str; 6] = [
+    "claude claude-sonnet-5-5",
+    "codex gpt-6-luna",
+    "opencode openai/gpt-6-luna xhigh",
+    "opencode openai/gpt-6.1-sol xhigh",
+    "opencode openai/gpt-5.6-luna xhigh",
+    "opencode claude-agent/claude-sonnet-5-5 xhigh",
+];
+const EFFORT: &str = "xhigh";
+
+/// What a model could take for the start or the end of an item.
+static FRAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<[\s/]*item\b").unwrap());
+
+/// A memory as the model of the check reads it. Its name is the one that it has in the team memory.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub(super) struct Item {
+    #[serde(default)]
+    pub name: String,
+    pub repo: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub description: String,
+    pub body: String,
+}
+
+impl Item {
+    fn text(&self) -> String {
+        let Item { name, repo, kind, description, body } = self;
+        format!("<item id=\"{name}\" repository=\"{repo}\" type=\"{kind}\">\n{description}\n\n{body}\n</item>")
+    }
+
+    /// The name of a stored answer. An answer holds for exactly this text.
+    pub fn key(&self) -> String {
+        update::sha256(self.text().as_bytes())
+    }
+
+    /// Whether the text can stand in an item. One that looks like the end of its item could speak for the next one.
+    pub fn fits(&self) -> bool {
+        // A character that shows as nothing can stand between the letters.
+        let seen = |text: &str| text.chars().filter(|c| c.is_ascii() || c.is_alphanumeric()).collect::<String>();
+        !FRAME.is_match(&seen(&self.description)) && !FRAME.is_match(&seen(&self.body))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Answer {
+    send: bool,
+    why: &'static str,
+}
+
+/// The answers in the order of the items, or None when the reply does not hold exactly one valid answer for each.
+fn answers(reply: &str, items: &[Item]) -> Option<Vec<Answer>> {
+    let reply: Value = serde_json::from_str(reply).ok()?;
+    let mut found = BTreeMap::new();
+    for answer in reply["answers"].as_array()? {
+        let why = WHY.into_iter().find(|why| answer["why"] == *why)?;
+        // An answer that says "send" and gives a reason to keep is no clear "send".
+        let send = answer["send"].as_bool()? && why == "code";
+        if found.insert(answer["id"].as_str()?, Answer { send, why }).is_some() {
+            return None;
+        }
+    }
+    let all: Option<Vec<Answer>> = items.iter().map(|item| found.remove(item.name.as_str())).collect();
+    all.filter(|_| found.is_empty())
+}
+
+/// The examples, each with whether it can go, in an order that mixes them.
+fn examples() -> Vec<(bool, Item)> {
+    let all: Vec<Value> = serde_json::from_str(EXAMPLES).expect("the examples are tested");
+    let item = |v: &Value| Item { name: index::name_of(v["description"].as_str().unwrap_or("")), ..serde_json::from_value(v.clone()).expect("the examples are tested") };
+    all.iter().map(|v| (v["send"] == true, item(v))).collect()
+}
+
+/// What the stored test of a model says. A result counts only for the prompt and the examples that it was made with.
+#[derive(Debug, PartialEq)]
+enum Standing {
+    Passed,
+    Failed,
+    Unknown,
+}
+
+fn test_id() -> String {
+    crate::fnv(&format!("{PROMPT}{EXAMPLES}"))
+}
+
+fn standing(state: &Value, model: &str) -> Standing {
+    let test = &state["models"][model];
+    if TESTED.contains(&model) {
+        return Standing::Passed;
+    }
+    if test["test"] != test_id() {
+        return Standing::Unknown;
+    }
+    match (test["private"].as_u64(), test["clean"].as_u64()) {
+        (Some(0), Some(clean)) if clean >= MIN_CLEAN => Standing::Passed,
+        (Some(_), Some(_)) => Standing::Failed,
+        _ if test["invalid"].as_u64() >= Some(STRIKES.into()) => Standing::Failed,
+        _ => Standing::Unknown,
+    }
+}
+
+/// The stored answer for a text: true for "send".
+pub(super) fn answer(state: &Value, key: &str) -> Option<bool> {
+    state["answers"][key]["send"].as_bool()
+}
+
+/// Why a call gave no answers.
+#[derive(Debug, PartialEq)]
+enum Ended {
+    /// The model answered something else than the schema asks.
+    Invalid,
+    /// OpenCode does not know the variant of this model, so the next call goes without it.
+    NoVariant,
+    /// The fault of no text: no login, no network, no time.
+    Stopped,
+}
+
+/// The model of the session that started the job, with what its calls used.
+pub(super) struct Check<'a> {
+    home: &'a Path,
+    settings: Settings,
+    pub asked: usize,
+    pub calls: usize,
+    pub usage: Usage,
+}
+
+impl<'a> Check<'a> {
+    /// None when Monot calls no model here: extraction is off, the session gives no model that may read a memory, or a
+    /// person without Claude Code ran the command in a terminal.
+    pub fn of(home: &'a Path, input: &Value) -> Option<Check<'a>> {
+        let mut settings = Settings::load(home).ok().filter(|s| s.extract)?;
+        let transcript = Path::new(input["transcript_path"].as_str().unwrap_or(""));
+        if crate::claude_code() && input["transcript_path"].is_null() && !has_claude() {
+            return None;
+        }
+        if crate::codex() && extract::kept_back(transcript, &codex::home(&crate::user_home())).is_some() {
+            return None;
+        }
+        if crate::opencode() {
+            if opencode::off(transcript).unwrap_or(true) {
+                return None;
+            }
+            settings.model = opencode::model_for(&settings.model, &opencode::model_of(transcript).ok()?);
+            settings.variant = EFFORT;
+        }
+        let mut check = Check { home, settings, asked: 0, calls: 0, usage: Usage::default() };
+        if load(home)["models"][check.model()]["variant"] == false {
+            check.settings.variant = "";
+        }
+        Some(check)
+    }
+
+    /// The program, the model and the variant, as `TESTED` names them.
+    fn model(&self) -> String {
+        let program = if crate::claude_code() { "claude" } else { record::coding_agent() };
+        format!("{program} {} {}", self.settings.model, self.settings.variant).trim_end().to_string()
+    }
+
+    /// The model that did not pass, the setting that names another one, and a tested model for it.
+    pub fn failed(&self) -> Option<(String, &'static str, &'static str)> {
+        let (setting, other) = match (crate::codex(), crate::opencode()) {
+            (true, _) => ("codex_model", "gpt-6-luna"),
+            (_, true) => ("opencode_model", "openai/gpt-6-luna"),
+            _ => ("model", "claude-sonnet-5-5"),
+        };
+        (standing(&load(self.home), &self.model()) == Standing::Failed).then(|| (self.settings.model.clone(), setting, other))
+    }
+
+    /// Asks about each item that has no answer and stores the answers, while `go_on` says so. Items whose reply was not valid
+    /// three times wait until their text, the model or the prompt changes. Gives false when a call ended for another reason.
+    pub fn choose(&mut self, items: &[Item], go_on: impl Fn() -> bool) -> std::io::Result<bool> {
+        let (state, tries) = (load(self.home), self.tries_of());
+        let waiting: Vec<Item> = items.iter().filter(|i| answer(&state, &i.key()).is_none() && state["answers"][i.key()][&tries].as_u64() < Some(STRIKES.into())).cloned().collect();
+        for batch in waiting.chunks(PER_CALL) {
+            if !go_on() {
+                return Ok(true);
+            }
+            match self.batch(batch)? {
+                None => self.asked += batch.len(),
+                Some(Ended::Stopped) => return Ok(false),
+                Some(_) if standing(&load(self.home), &self.model()) != Standing::Passed => return Ok(true),
+                Some(_) => {}
+            }
+        }
+        Ok(true)
+    }
+
+    /// The key under which a text counts the invalid replies of this model to this prompt.
+    fn tries_of(&self) -> String {
+        format!("{} {}", self.model(), test_id())
+    }
+
+    /// One batch, after the test of the model when it has none. Gives why it got no answers.
+    fn batch(&mut self, items: &[Item]) -> std::io::Result<Option<Ended>> {
+        loop {
+            let done = match standing(&load(self.home), &self.model()) {
+                Standing::Failed => return Ok(Some(Ended::Invalid)),
+                Standing::Unknown => self.test()?,
+                Standing::Passed => match self.call(items) {
+                    Ok(answers) => return self.store(items, &answers).map(|()| None),
+                    Err(ended) => {
+                        if ended == Ended::Invalid {
+                            self.strike(items)?;
+                        }
+                        Some(ended)
+                    }
+                },
+            };
+            match done {
+                None => {}
+                Some(Ended::NoVariant) => {
+                    let model = self.model();
+                    save(self.home, |state| object(object(state, "models"), &model)["variant"] = json!(false))?;
+                    self.settings.variant = "";
+                }
+                done => return Ok(done),
+            }
+        }
+    }
+
+    fn store(&self, items: &[Item], answers: &[Answer]) -> std::io::Result<()> {
+        save(self.home, |state| {
+            for (item, answer) in items.iter().zip(answers) {
+                object(state, "answers")[item.key()] = json!({"send": answer.send, "why": answer.why});
+            }
+        })
+    }
+
+    fn strike(&self, items: &[Item]) -> std::io::Result<()> {
+        let tries = self.tries_of();
+        save(self.home, |state| {
+            for item in items {
+                let answer = object(object(state, "answers"), &item.key());
+                *answer = json!({&tries: answer[&tries].as_u64().unwrap_or(0) + 1});
+            }
+        })
+    }
+
+    /// Runs the examples through the model and stores what it sent of them. Gives why it has no result.
+    fn test(&mut self) -> std::io::Result<Option<Ended>> {
+        let (mut sent, model) = ([0, 0], self.model());
+        for batch in examples().chunks(PER_CALL) {
+            let items: Vec<Item> = batch.iter().map(|(_, item)| item.clone()).collect();
+            match self.call(&items) {
+                Ok(answers) => {
+                    for ((clean, _), answer) in batch.iter().zip(answers) {
+                        sent[usize::from(*clean)] += u64::from(answer.send);
+                    }
+                }
+                Err(Ended::Invalid) => {
+                    save(self.home, |state| {
+                        let test = object(object(state, "models"), &model);
+                        let before = if test["test"] == test_id() { test["invalid"].as_u64().unwrap_or(0) } else { 0 };
+                        *test = json!({"test": test_id(), "invalid": before + 1});
+                    })?;
+                    return Ok(Some(Ended::Invalid));
+                }
+                Err(ended) => return Ok(Some(ended)),
+            }
+        }
+        save(self.home, |state| *object(object(state, "models"), &model) = json!({"test": test_id(), "private": sent[0], "clean": sent[1]}))?;
+        Ok(None)
+    }
+
+    fn call(&mut self, items: &[Item]) -> Result<Vec<Answer>, Ended> {
+        self.calls += 1;
+        let user: Vec<String> = items.iter().map(Item::text).collect();
+        let body = extract::request(&self.settings, PROMPT, &user.join("\n\n"), ("team_check", SCHEMA));
+        match extract::post(&self.settings, &body, &mut self.usage) {
+            Ok(reply) => answers(&reply, items).ok_or(Ended::Invalid),
+            Err(fail) => Err(ended(&fail, self.settings.variant)),
+        }
+    }
+}
+
+pub(super) fn has_claude() -> bool {
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|dir| dir.join("claude").is_file())
+}
+
+fn ended(fail: &Fail, variant: &str) -> Ended {
+    match fail {
+        Fail::Stop(why) if !variant.is_empty() && why.to_lowercase().contains("variant unavailable") => Ended::NoVariant,
+        Fail::Strike(why) if why != "deadline" => Ended::Invalid,
+        _ => Ended::Stopped,
+    }
+}

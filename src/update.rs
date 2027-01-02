@@ -501,7 +501,7 @@ pub(crate) fn run_bytes(
     Err(RunError::Late(cmd.get_program().into(), limit))
 }
 
-fn sha256(bytes: &[u8]) -> String {
+pub(crate) fn sha256(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
