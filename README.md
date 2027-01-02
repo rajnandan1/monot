@@ -72,6 +72,16 @@ Recalled memories from earlier sessions (Monot). They reflect what was true when
 
 The first part is the handoff record for the branch. The last line is one recalled memory. The assistant now starts with the PR number, the failing command and a likely cause. You did not type any of it again.
 
+## Team memory
+
+Asha and Ben work in `acme/web`. With team memory, a decision, a gotcha or a pointer that a session of Asha finds reaches the sessions of Ben too. It is off until you run this in your copy of the code repo, with the name of a private Git repo that your team owns:
+
+```sh
+monot team acme/monot-memory
+```
+
+Each person of the team runs the same command. Nobody is asked about single memories: a model on your own plan decides for each one, and one that it is not sure about stays on your machine. So some useful memories stay at home, and a private one can still get through. Habits, rules, global memories, handoff records, state facts, built-in memories and the text of sessions never go. Everybody who can read the memory repo reads the memories of all code repos in it. [The team memory docs](https://monot.dev/docs/team-memory.html) show how to see what you sent, correct or remove a memory and turn it off.
+
 ## Install
 
 Prebuilt release binaries support **macOS on Apple silicon** (`Darwin arm64`) and **Linux on x86_64 or arm64** (native Windows is not supported; Linux/WSL works). Monot ships as one Rust binary, `monot`, plus a plugin for each coding agent. Install the binary first:
@@ -139,12 +149,13 @@ cargo install --locked --git https://github.com/rajnandan1/monot --root ~/.local
 
 ## What leaves your machine
 
-The assistant's answer never waits for a model call from Monot. Four parts of Monot go online, and the last one is off until you turn it on:
+The assistant's answer never waits for a model call from Monot. Five parts of Monot go online, and the last two are off until you turn them on:
 
 - Extraction is on by default. After a session ends, it sends the short form of the session through the session's own program: your prompts, the assistant's text and one line per tool call. It also sends the stored memories that are most like the new facts, so that Monot does not store one fact twice. To turn extraction off, put `extract = false` in `~/.monot/extract.toml`.
 - Picks are on by default. A pick sends the short form of the session so far, your prompt, the name of your Git branch, and the name and description of each memory that it can choose from, through the session's own program. An LLM reads them and can add one more memory, one that the words of the prompt do not match. When your prompt has 10 words or fewer besides file paths and names a document, such as a `.md` file, the pick also sends the text of that document. To turn picks off, put `pick = false` in `~/.monot/extract.toml`.
 - The update check asks github.com for the latest release when a session starts, at most once in 24 hours. It sends no prompt, memory or session text. To turn it off, put `update = false` in `~/.monot/extract.toml`. `MONOT_UPDATE=0` still works too.
 - The GitHub check is off by default, and you turn it on for each repo. It asks GitHub, through your own `gh` login, whether the issues and pull requests of that repo that your memories name are open or closed. It sends the repo and the number, and no prompt, memory or session text. To turn it on, list the repo in `~/.monot/extract.toml`, such as `github = "github.com/acme/exporter"`. To turn it off, remove the repo from that line. The [configuration docs](https://monot.dev/docs/configuration.html#github-check) say which issue numbers it looks up.
+- [Team memory](#team-memory) is off by default, and you turn it on for each repo. It sends decisions, gotchas and pointers of that repo that a model on your plan clears to a private Git repo of your team, with your name and your Git email in the commits. To turn it off, run `monot team off` in the repo.
 
 Codex sessions go to OpenAI through your own `codex` program, and Claude Code sessions go to Anthropic through your own `claude` program. An OpenCode session goes through the OpenCode server to the model provider that the session used last. Monot's background calls never send a session to another company. If you install Monot in more than one, they share what it knows. A memory from a Claude Code session can appear in a Codex session, and the reverse, and extraction compares new facts with every stored memory of the repo. The `history` tool searches the sessions of each, so when the assistant looks up earlier work, turns of a Claude Code session can reach OpenAI and turns of a Codex session can reach Anthropic, after the secret scan. In the same way, turns of each can reach the model provider of an OpenCode session. To keep them apart, install Monot in only one of them: it then never reads the sessions of the others.
 

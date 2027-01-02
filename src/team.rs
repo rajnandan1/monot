@@ -50,6 +50,8 @@ const MAX_TOTAL: u64 = 16 * 1024 * 1024;
 const AHEAD: u64 = 86_400_000;
 /// The sent memories that `monot team` lists.
 const SHOWN: usize = 10;
+/// A send this old is no longer in that list.
+const RECENT_MS: u64 = 7 * 86_400_000;
 /// The files that one Git call reads into memory.
 const BATCH: usize = 500;
 const NAME_CHARS: usize = 60;
@@ -1569,7 +1571,7 @@ fn own_part(repo: &str, own: &[(String, Memory)], files: &Value, now: u64) -> St
     let sent_at = |stem: &str| Some(&files[index::sent_stem(stem)]).filter(|f| f["oid"].is_string() && f["out"] != true).map(|f| f["at"].as_u64().unwrap_or(0));
     let is_sent = |stem: &str, m: &Memory| send::key_of(repo, stem, m).is_some_and(|key| files[index::sent_stem(stem)]["text"] == key);
     let all: Vec<(u64, &str, &str)> = own.iter().filter_map(|(stem, m)| Some((sent_at(stem)?, stem.as_str(), if is_sent(stem, m) { m.description.as_str() } else { "" }))).collect();
-    let mut recent: Vec<_> = all.iter().filter(|(at, ..)| at + 7 * 86_400_000 > now).collect();
+    let mut recent: Vec<_> = all.iter().filter(|(at, ..)| at + RECENT_MS > now).collect();
     recent.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
     let mut text = String::new();
     if let Some((_, first, _)) = recent.first() {

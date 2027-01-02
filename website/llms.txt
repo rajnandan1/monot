@@ -73,6 +73,7 @@ monot doctor
 - `monot dashboard` — live terminal TUI (Overview 24 h with what Monot learned, Live feed, Trends 30 d, health checks)
 - `monot why [N]`: for the last N prompts of this repo (default 5), which memories the search found, whether the assistant got each one, and why not
 - `monot stats [--memories] [FROM [TO]]` — daily counts, used signal, added tokens, and model tokens
+- `monot team <memory repo>`, `monot team`, `monot team off` — turn team memory on for a repo, see who is in the team and what you sent, and turn it off
 - `monot restore <address> [--to <n|time>]` — list and restore previous copies of rewritten memories
 - `monot suggestions [--apply <n> | --drop <n>]`: list the repo's rules, add one to `CLAUDE.md` or `AGENTS.md`, or delete one; `<n>` is its number in the last list it printed
 
@@ -84,12 +85,13 @@ monot doctor
 
 - Everything stored by Monot lives under `~/.monot/` (or `MONOT_HOME`) as plain Markdown plus two rebuildable SQLite caches (`index.db`, `history-3.db`).
 - Monot reads which pull requests were merged from the local Git history of the repo, in the background. It fetches nothing and sends nothing. A recall line of a memory that names such a pull request ends with `[merged in local Git: #182]`.
-- Five features go online. The first three run on their own and each has its own off switch; the GitHub check runs only for repos that you list, and the import only when typed:
+- Six features go online. The first three run on their own and each has its own off switch; the GitHub check runs only for repos that you list, and the import only when typed:
   - **Extraction** (on by default): sends condensed finished sessions (no tool output) + candidate memories (and, when the habits no longer fit the habit list, the habits and the text of CLAUDE.md or AGENTS.md) to Anthropic via local `claude -p` (Claude Code sessions) to OpenAI via local `codex exec` (Codex sessions), or through the OpenCode server to the model provider that the session uses (OpenCode sessions). Disable with `extract = false` in `~/.monot/extract.toml`.
   - **Picks** (on by default): sends prompt, condensed turns, the Git branch name, memory names and descriptions (up to 36,000 characters), and (for ≤ 10-word prompts naming a local text doc) up to 8,000 chars of that doc via the same program, at most 60,000 characters in all. Disable with `pick = false` in `~/.monot/extract.toml`.
   - **Update check** (release binaries only): checks `github.com` at most once per 24 h; sends no user text. Disable with `update = false` in `~/.monot/extract.toml` (`MONOT_UPDATE=0` still works).
   - **GitHub check** (off by default): for each issue or pull request of a listed repo that your memories name, sends the host, owner, repo and number to that GitHub host via local `gh api` and your `gh` login; sends no prompt, memory or session text. Enable with `github = "github.com/acme/exporter"` in `~/.monot/extract.toml`, a comma between two repos; remove a repo to disable it there.
   - **Import** (only when you type `monot import`): sends a short form of the repo's old sessions (prompts, clicked answers, the last message of each turn, names of changed files, branch names and dates) + candidate memories via the same program, about 200,000 tokens for a full run.
+  - **Team memory** (off until `monot team <memory repo>` in a repo): sends the decisions, gotchas and pointers of that repo that a model on your plan approves to a private Git repo that your team owns, with your name, your GitHub username and your Git email in the commits. Turn it off with `monot team off`.
 - Extraction and picks use your existing `claude` or `codex` login (no separate API key). Calls count toward Claude Pro/Max/Ultra or ChatGPT plan limits, or bill as API usage on an Anthropic Console or Codex API key login. For an OpenCode session they use the model and the login of that session. Inspect with `monot stats`; OpenCode does not report the tokens of these calls.
 - With Monot in more than one coding agent, memories and `history` are shared, so text of one can reach the company of another. Install Monot in only one to keep them apart.
 - Secrets matching gitleaks v8.30.1 rules plus Monot's `NAME=value` and URL password rules are replaced with `[REDACTED:<rule-id>]` in handoffs, session transcripts, prompts, named docs, the memory list of a pick, and `history` output; pattern scanning is best-effort and does not re-scan existing stored memory text sent for deduplication or given to the assistant.
@@ -105,6 +107,7 @@ monot doctor
 - [Recalled Memories](https://monot.dev/docs/recall.html): Gate constants, fact types, habit list, hot cache, demotion, and skip rules
 - [MCP Tools](https://monot.dev/docs/mcp-tools.html): `recall`, `remember`, `forget`, `flag`, `stats`, and `history`
 - [Extraction and Picks](https://monot.dev/docs/extraction-and-picks.html): Post-session extraction, deduplication, reconciliation, and global habits
+- [Team Memory](https://monot.dev/docs/team-memory.html): `monot team`, what is sent to your team and what stays, correct and remove, who can read what
 - [Auto Memory vs Monot](https://monot.dev/docs/claude-code-memory-comparison.html): Comparison with `CLAUDE.md`, Claude Code auto memory, and `claude --resume`, and when the built-in features are enough
 - [Branches & Fresh Sessions](https://monot.dev/docs/branch-memory.html): Managing branches, worktrees, `/clear`, and `/compact`
 - [Privacy & Token Usage](https://monot.dev/docs/privacy-and-tokens.html): Storage, network calls, secret redaction, billing, and local-only mode
