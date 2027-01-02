@@ -9,7 +9,7 @@ use crate::update::{self, RunError};
 use crate::{extract, git, index, record};
 use regex::Regex;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
@@ -776,7 +776,6 @@ fn own_author(toml: &str, signer: &Signer, username: String) -> Author {
 #[derive(Default)]
 struct Folder {
     author: Option<Author>,
-    you: bool,
     /// The path in the folder, the time in milliseconds and the text, newest first.
     files: Vec<(String, u64, String)>,
 }
@@ -835,9 +834,8 @@ impl Received {
 
     /// Gives each folder the name to show. `emails` has the folder ids in the order in which people came. Of two people with
     /// one name, no username and different emails, the second one gets a number.
-    fn name(&mut self, own: &str, emails: &[(String, String)]) {
+    fn name(&mut self, emails: &[(String, String)]) {
         let email = |id: &str| emails.iter().find(|(known, _)| known == id).map_or("", |(_, email)| email.as_str());
-        let me = self.folders.get(own).and_then(|f| f.author.clone()).unwrap_or_default();
         let mut names: BTreeMap<String, Vec<&str>> = BTreeMap::new();
         let rank = |id: &str| emails.iter().position(|(known, _)| known == id).unwrap_or(emails.len());
         let mut order: Vec<(&String, &mut Folder)> = self.folders.iter_mut().collect();
@@ -847,19 +845,18 @@ impl Received {
             if author.name.is_empty() {
                 author.name = if author.username.is_empty() { id.clone() } else { author.username.clone() };
             }
-            let mail = email(id);
-            folder.you = author.username == me.username && (!me.username.is_empty() || !mail.is_empty() && mail == email(own));
             if author.username.is_empty() {
-                author.name += &number(names.entry(author.name.to_lowercase()).or_default(), mail);
+                author.name += &number(names.entry(author.name.to_lowercase()).or_default(), email(id));
             }
             folder.author = Some(author);
         }
     }
 
-    /// The memories of other folders, and the folders that have one.
+    /// The memories of other folders, and the people who sent one. A person with two machines has two folders and one name.
     fn memories(&self, own: &str) -> (usize, usize) {
-        let counts = self.folders.iter().filter(|(id, _)| *id != own).map(|(_, f)| f.memories()).filter(|n| *n > 0);
-        counts.fold((0, 0), |(all, people), n| (all + n, people + 1))
+        let senders: Vec<&Folder> = self.folders.iter().filter(|(id, f)| *id != own && f.memories() > 0).map(|(_, f)| f).collect();
+        let names: BTreeSet<Option<String>> = senders.iter().map(|f| f.author.as_ref().map(Author::shown)).collect();
+        (senders.iter().map(|f| f.memories()).sum(), names.len())
     }
 }
 
@@ -889,7 +886,7 @@ fn receive(clone: &Bare, tip: Option<&str>, repo: &str, own: &str) -> Result<Rec
         }
     }
     got.take_all(clone, repo, &wanted)?;
-    got.name(own, &clone.emails(tip, repo)?);
+    got.name(&clone.emails(tip, repo)?);
     Ok(got)
 }
 
@@ -913,7 +910,7 @@ fn wanted(base: &Path, own: &str, got: &Received) -> BTreeMap<PathBuf, (String, 
     let mut all = BTreeMap::new();
     for (id, folder) in &got.folders {
         if let Some(author) = folder.author.as_ref().filter(|_| id != own) {
-            let text = json!({"name": author.name, "username": author.username, "you": folder.you}).to_string();
+            let text = json!({"name": author.name, "username": author.username}).to_string();
             all.insert(base.join(id).join("author.json"), (text, None));
         }
         for (path, ms, text) in &folder.files {
@@ -1169,22 +1166,22 @@ fn last(state: &Value, now: u64) -> String {
     line
 }
 
-/// Each person with their number of memories: the own folder first, then the others by name.
+/// Each name with its number of memories: the own folder first, then the others by name. A name can be copied, so another
+/// folder with the own name has its own row, below the own one.
 fn people(base: &Path, state: &Value) -> Vec<(String, usize)> {
     let author = |v: &Value| Author { name: v["name"].as_str().unwrap_or("").into(), username: v["username"].as_str().unwrap_or("").into() };
-    let mut others = vec![];
+    let mut others: BTreeMap<(bool, String), usize> = BTreeMap::new();
+    let own = author(state);
     for entry in fs::read_dir(base).into_iter().flatten().flatten() {
         let Some(v) = fs::read_to_string(entry.path().join("author.json")).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) else {
             continue;
         };
-        let you = if v["you"] == true { ", you on another machine" } else { "" };
-        others.push((author(&v).shown() + you, index::files(&entry.path(), false).len()));
+        let who = author(&v);
+        *others.entry((who.name != own.name, who.shown())).or_default() += index::files(&entry.path(), false).len();
     }
-    others.sort();
-    let own = author(state).shown();
-    let own = if own.is_empty() { "You".into() } else { own + ", you" };
-    others.insert(0, (own, state["sent"].as_u64().unwrap_or(0) as usize));
-    others
+    let own = if own.name.is_empty() { "You".into() } else { own.shown() + ", you" };
+    let first = (own, state["sent"].as_u64().unwrap_or(0) as usize);
+    std::iter::once(first).chain(others.into_iter().map(|((_, who), n)| (who, n))).collect()
 }
 
 fn table(rows: &[(String, usize)]) -> String {
@@ -1439,18 +1436,18 @@ mod tests {
     #[test]
     fn two_people_with_one_name_stay_apart() {
         let folder = |name: &str, username: &str| Folder { author: Some(Author { name: name.into(), username: username.into() }), ..Folder::default() };
-        let shown = |own: &str, folders: Vec<(&str, Folder)>, emails: &[(&str, &str)]| -> Vec<String> {
+        let shown = |folders: Vec<(&str, Folder)>, emails: &[(&str, &str)]| -> Vec<String> {
             let mut got = Received { folders: folders.into_iter().map(|(id, f)| (id.to_string(), f)).collect(), ..Received::default() };
-            got.name(own, &emails.iter().map(|(id, mail)| (id.to_string(), mail.to_string())).collect::<Vec<_>>());
-            got.folders.values().map(|f| format!("{}{}", f.author.as_ref().unwrap().shown(), if f.you { ", you" } else { "" })).collect()
+            got.name(&emails.iter().map(|(id, mail)| (id.to_string(), mail.to_string())).collect::<Vec<_>>());
+            got.folders.values().map(|f| f.author.as_ref().unwrap().shown()).collect()
         };
         let asha = || folder("Asha Rao", "");
         let emails = [("c", "one"), ("b", "two"), ("a", "one"), ("d", "three")];
-        assert_eq!(shown("d", vec![("a", asha()), ("b", asha()), ("c", asha()), ("d", folder("Ben Ito", ""))], &emails), ["Asha Rao", "Asha Rao 2", "Asha Rao", "Ben Ito, you"]);
-        assert_eq!(shown("d", vec![("a", asha()), ("b", asha()), ("c", asha())], &[("c", "one"), ("b", "two"), ("a", "three")]), ["Asha Rao 3", "Asha Rao 2", "Asha Rao"], "the first one to come keeps the name");
-        assert_eq!(shown("a", vec![("a", folder("Asha", "asha-rao")), ("b", folder("Asha", "asha-rao")), ("c", folder("Asha", "other")), ("d", folder("Asha", ""))], &emails),
-            ["Asha (asha-rao), you", "Asha (asha-rao), you", "Asha (other)", "Asha"]);
-        assert_eq!(shown("x", vec![("a", asha()), ("b", folder("", "ben-ito")), ("c", Folder::default())], &[]), ["Asha Rao", "ben-ito (ben-ito)", "c"], "an unknown email is nobody's");
+        assert_eq!(shown(vec![("a", asha()), ("b", asha()), ("c", asha()), ("d", folder("Ben Ito", ""))], &emails), ["Asha Rao", "Asha Rao 2", "Asha Rao", "Ben Ito"]);
+        assert_eq!(shown(vec![("a", asha()), ("b", asha()), ("c", asha())], &[("c", "one"), ("b", "two"), ("a", "three")]), ["Asha Rao 3", "Asha Rao 2", "Asha Rao"], "the first one to come keeps the name");
+        assert_eq!(shown(vec![("a", folder("Asha", "asha-rao")), ("b", folder("Asha", "asha-rao")), ("c", folder("Asha", "other")), ("d", folder("Asha", ""))], &emails),
+            ["Asha (asha-rao)", "Asha (asha-rao)", "Asha (other)", "Asha"]);
+        assert_eq!(shown(vec![("a", asha()), ("b", folder("", "ben-ito")), ("c", Folder::default())], &[]), ["Asha Rao", "ben-ito (ben-ito)", "c"], "an unknown email is nobody's");
     }
 
     #[test]
@@ -1462,9 +1459,11 @@ mod tests {
         assert_eq!((kept.len(), kept[0].1, kept[999].1, got.left_out), (1000, 1001, 2, 2));
         got.folders.get_mut("a").unwrap().files.push(("removed/x.md".into(), 1, String::new()));
         assert_eq!((got.memories("b"), got.memories("a")), ((1000, 1), (0, 0)));
-        got.folders.insert("one".into(), Folder { files: vec![("x.md".into(), 1, String::new())], ..Folder::default() });
-        got.folders.insert("none".into(), Folder::default());
-        assert_eq!(got.memories("b"), (1001, 2), "a folder without a memory is no person who sent one");
+        for (id, name, files) in [("one", "Asha", 1), ("two", "Asha", 1), ("none", "Cy", 0)] {
+            let files = vec![("x.md".into(), 1, String::new()); files];
+            got.folders.insert(id.into(), Folder { files, author: Some(Author { name: name.into(), username: String::new() }) });
+        }
+        assert_eq!(got.memories("b"), (1002, 2), "one name counts once, and a folder without a memory is no person who sent one");
     }
 
     #[test]

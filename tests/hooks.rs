@@ -12120,7 +12120,7 @@ fn team_in(w: World) -> (World, PathBuf) {
     let own = w.home.join(".monot/repos").join(TEAM_REPO);
     w.fillers(&own);
     put(&w.home.join(".monot/team/state.json"), &json!({"folder": BEN, "sent": {"x": 1}}).to_string());
-    author(&w, ASHA, json!({"name": "Asha Rao", "username": "asha-rao", "you": false}));
+    author(&w, ASHA, json!({"name": "Asha Rao", "username": "asha-rao"}));
     (w, own)
 }
 
@@ -12180,8 +12180,8 @@ fn team_memory_reaches_a_prompt_after_the_own_ones_and_under_its_author() {
     // Another person, a folder of the same person, one without a username and one that names nobody.
     fs::remove_file(own.join("walrus-checksum.md")).unwrap();
     for (sid, id, who, first) in [
-        ("you", "ben-ito-11aa22", json!({"name": "Ben Ito", "username": "ben-ito", "you": true}), "From you, on another machine."),
-        ("plain", "asha-rao-44bb55", json!({"name": "Asha Rao 2", "username": "", "you": false}), "From Asha Rao 2, a teammate. \"The user\" below means Asha Rao 2."),
+        ("own-name", "ben-ito-11aa22", json!({"name": "Ben Ito", "username": "ben-ito", "you": true}), "From Ben Ito (ben-ito), a teammate. \"The user\" below means Ben Ito."),
+        ("plain", "asha-rao-44bb55", json!({"name": "Asha Rao 2", "username": ""}), "From Asha Rao 2, a teammate. \"The user\" below means Asha Rao 2."),
         ("nobody", "cy-66cc77", json!({}), "From cy-66cc77, a teammate. \"The user\" below means cy-66cc77."),
     ] {
         fs::remove_dir_all(w.home.join(".monot/team").join(TEAM_REPO)).unwrap();
@@ -12196,7 +12196,7 @@ fn team_memory_reaches_a_prompt_after_the_own_ones_and_under_its_author() {
 #[test]
 fn team_and_own_memories_share_the_three_lines_and_the_characters_of_a_prompt() {
     let (w, own) = team_world("team-limit");
-    author(&w, "cy-doe-9d8e7f", json!({"name": "Cy Doe", "username": "cy-doe", "you": false}));
+    author(&w, "cy-doe-9d8e7f", json!({"name": "Cy Doe", "username": "cy-doe"}));
     let long = |n: usize| format!("ABC-12 needs an empty database, case {n}. {}", "It then writes each row in its order. ".repeat(12));
     for n in 0..3 {
         accepted(&w, ASHA, &format!("walrus-{n}"), "gotcha", "2026-12-30", "", &long(n));
@@ -12234,7 +12234,7 @@ fn team_memory_is_hidden_by_a_newer_replacement_or_removal_and_returns_with_its_
     let hers = team_address(ASHA, "export-one-run");
     assert_eq!(recalls(&w, "a", "export-one-run"), 1);
 
-    author(&w, "cy-doe-9d8e7f", json!({"name": "Cy Doe", "username": "cy-doe", "you": false}));
+    author(&w, "cy-doe-9d8e7f", json!({"name": "Cy Doe", "username": "cy-doe"}));
     let newer = accepted(&w, "cy-doe-9d8e7f", "export-two-runs", "gotcha", "2026-12-20", &format!("replaces: {hers}\n"), TWO_RUNS);
     assert_eq!((recalls(&w, "b", "export-one-run"), recalls(&w, "b2", "export-two-runs")), (0, 1), "the same second hides too");
     let dropped = log_of(&w, "recall").into_iter().find(|e| e["session"] == "b").unwrap()["dropped_addresses"].clone();
@@ -12298,7 +12298,7 @@ fn team_memory_in_a_pick_names_its_author_and_a_hidden_one_is_not_listed() {
     accepted(&w, ASHA, "export-one-run", "gotcha", "2026-12-20", "", "The walrus export needs one run");
     accepted(&w, ASHA, "old-export", "gotcha", "2026-12-20", "expires: 2026-12-21\n", "The walrus export is frozen");
     removal(&w, BEN, &team_address(ASHA, "export-one-run"), "2026-12-30");
-    author(&w, "ben-ito-11aa22", json!({"name": "Ben Ito", "username": "ben-ito", "you": true}));
+    author(&w, "ben-ito-11aa22", json!({"name": "Ben Ito", "username": "ben-ito"}));
     accepted(&w, "ben-ito-11aa22", "export-laptop", "gotcha", "2026-12-30", "", "The walrus export is slow on the laptop");
     let p = Provider::start((0..2).map(|_| answer(json!({"ids": ["m2"]}))).collect());
     picks_on(&w, &p);
@@ -12312,7 +12312,7 @@ fn team_memory_in_a_pick_names_its_author_and_a_hidden_one_is_not_listed() {
     assert!(sent.starts_with(&format!(
         "## Memories\n- m1: kiwi-checksum: The kiwi importer drops rows without a checksum\n\
          - m2: export-two-runs (from Asha Rao): {TWO_RUNS}\n\
-         - m3: export-laptop (from you, on another machine): The walrus export is slow on the laptop\n\n"
+         - m3: export-laptop (from Ben Ito): The walrus export is slow on the laptop\n\n"
     )), "{sent}");
     let out: Value = serde_json::from_str(deliver("S").trim()).unwrap();
     assert_eq!(out["hookSpecificOutput"]["additionalContext"],
