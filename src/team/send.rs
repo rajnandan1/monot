@@ -88,22 +88,10 @@ impl Gate<'_> {
         !index::SENT_KINDS.contains(&m.kind.as_str()) || !m.team.is_empty() || expired || index::flag_note(c, self.now as i64).is_some() || stem.contains('.') || m.scope != self.repo
     }
 
-    /// The file for the team, in the form that the checks of the others take. None when a check of its text fails.
+    /// The file for the team. None when a check of its text fails.
     fn outgoing(&self, stem: &str, m: &Memory, changed: i64) -> Option<Outgoing> {
         let changed = index::own_time(&m.source, &m.updated, changed).max(0) as u64 / 1000;
-        let text = index::render(&Memory {
-            name: index::sent_stem(stem),
-            description: m.description.clone(),
-            kind: m.kind.clone(),
-            scope: self.repo.into(),
-            source: format!("team {}", record::iso(changed)),
-            replaces: if is_memory(self.repo, &m.replaces) { m.replaces.clone() } else { String::new() },
-            body: m.body.clone(),
-            ..Memory::default()
-        });
-        let (_, file) = memory_file(self.repo, &text, self.now)?;
-        let sent = index::parse(&file);
-        let item = Item { name: sent.name, repo: self.repo.into(), kind: sent.kind, description: sent.description, body: sent.body };
+        let (item, file) = team_file(self.repo, stem, m, changed, self.now)?;
         let clean = is_plain(&file) && file.len() as u64 <= MAX_BYTES && !self.holds_secret(&format!("{stem}\n{file}")) && !self.is_personal(&format!("{stem}\n{file}"), m);
         (clean && item.fits()).then_some(Outgoing { item, file })
     }
@@ -135,6 +123,29 @@ impl Gate<'_> {
         let words = mcp::word_sets((&item.description, &item.body));
         self.others.iter().any(|other| mcp::overlap(&words, other) >= mcp::ALIKE)
     }
+}
+
+/// What the model reads of a memory, and the file for the team in the form that the checks of the others take. `changed` is
+/// its time in seconds, and `now` in milliseconds.
+fn team_file(repo: &str, stem: &str, m: &Memory, changed: u64, now: u64) -> Option<(Item, String)> {
+    let text = index::render(&Memory {
+        name: index::sent_stem(stem),
+        description: m.description.clone(),
+        kind: m.kind.clone(),
+        scope: repo.into(),
+        source: format!("team {}", record::iso(changed)),
+        replaces: if is_memory(repo, &m.replaces) { m.replaces.clone() } else { String::new() },
+        body: m.body.clone(),
+        ..Memory::default()
+    });
+    let (_, file) = memory_file(repo, &text, now)?;
+    let sent = index::parse(&file);
+    Some((Item { name: sent.name, repo: repo.into(), kind: sent.kind, description: sent.description, body: sent.body }, file))
+}
+
+/// The `text` that the record of a sent file has for this text of its memory.
+pub(super) fn key_of(repo: &str, stem: &str, m: &Memory) -> Option<String> {
+    team_file(repo, stem, m, 0, 0).map(|(item, _)| item.key())
 }
 
 /// Whether a text is a day as `2026-12-30`. A day such as 2026-02-31 reads as another one.
@@ -233,6 +244,8 @@ pub(super) struct Sender<'a> {
     planned: Cell<(usize, usize)>,
     /// What the state says once the commit is on the server.
     draft: RefCell<Value>,
+    /// The memories of the own folder in the last tree of the server that the job saw.
+    total: Cell<Option<u64>>,
 }
 
 impl<'a> Sender<'a> {
@@ -244,17 +257,18 @@ impl<'a> Sender<'a> {
         let signer = Signer::of(&repo.folder).ok_or(Fail::NoName)?;
         let files = got.folders.iter().filter(|(id, _)| *id != own).flat_map(|(_, folder)| &folder.files).filter(|(path, ..)| !path.contains('/'));
         let team = files.map(|(_, _, text)| words(&index::parse(text))).collect();
-        Ok(Some(Sender { home, repo, address, clone, own, signer, team, seen: Cell::default(), planned: Cell::default(), draft: RefCell::default() }))
+        Ok(Some(Sender { home, repo, address, clone, own, signer, team, seen: Cell::default(), planned: Cell::default(), draft: RefCell::default(), total: Cell::default() }))
     }
 
     /// Settles a push that was killed, asks about the new texts and sends what may go.
     pub fn run(&self, tip: Option<String>, check: Option<&mut Check>, done: &mut Done) -> Result<(), Fail> {
         self.settle(tip.as_deref())?;
         let answered = check.map_or(Ok(true), |check| self.ask(check, done))?;
-        if self.clone.send(tip, &self.folder(), &self.signer, &|tip| self.plan(tip), &|commit| self.journal(commit))? {
+        let sent = self.clone.send(tip, &self.folder(), &self.signer, &|tip| self.plan(tip), &|commit| self.journal(commit));
+        if sent == Ok(true) {
             (done.sent, done.withdrawn) = self.planned.get();
-            self.arrived()?;
         }
+        self.close(sent)?;
         match (self.seen.get(), answered) {
             (Some(Seen::Public), _) => Err(Fail::Public),
             (_, false) => Err(Fail::NoAnswer),
@@ -262,9 +276,21 @@ impl<'a> Sender<'a> {
         }
     }
 
-    fn arrived(&self) -> Result<(), Fail> {
-        self.change(apply)?;
-        Ok(note(self.home, &self.repo.identity, json!({"sent": self.draft.borrow()["total"]}))?)
+    /// Brings the state to what the server has after the last try. A try without an answer keeps its note for the next job.
+    fn close(&self, sent: Result<bool, Fail>) -> Result<(), Fail> {
+        match sent {
+            Ok(true) => {
+                self.total.set(self.draft.borrow()["total"].as_u64());
+                self.change(apply)?;
+            }
+            // The server did not take the last commit, so the note of it says nothing.
+            Ok(false) | Err(Fail::Refused | Fail::Busy) if !self.state()["pushing"].is_null() => self.change(|state| state["pushing"] = Value::Null)?,
+            _ => {}
+        }
+        if let Some(total) = self.total.get() {
+            note(self.home, &self.repo.identity, json!({"sent": total}))?;
+        }
+        sent.map(drop)
     }
 
     /// The memories that wait for an answer.
@@ -340,6 +366,7 @@ impl<'a> Sender<'a> {
     /// What differs between this machine and the server, with what the state has to say about each file that goes.
     fn changes(&self, tip: Option<&str>) -> Result<(Change, Value), Fail> {
         let (server, records) = (self.server(tip)?, self.state()["files"].clone());
+        self.total.set(Some(server.len() as u64));
         let (sends, now) = (self.sends(), crate::now_ms() as u64);
         let (mut change, mut files, mut marked) = (Change::default(), json!({}), vec![]);
         for (name, verdict) in self.survey_with_gone(&records)? {

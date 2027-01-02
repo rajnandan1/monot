@@ -1381,7 +1381,7 @@ pub fn status(home: &Path, cwd: &Path) -> Result<String, String> {
     let lost = stored_folder(home).is_none();
     text += &if lost { no_folder(&address) } else { stopped(home, &state) };
     text += &format!("\n{}", table(&people(&dir(home).join(&repo.identity), &state)));
-    Ok(if lost { text } else { text + &own_part(&own_memories(home, &repo.identity), &sent["files"], now) })
+    Ok(if lost { text } else { text + &own_part(&repo.identity, &own_memories(home, &repo.identity), &sent["files"], now) })
 }
 
 /// What a machine says when the state lost the folder id, and with it what this machine sent.
@@ -1406,17 +1406,18 @@ fn stopped(home: &Path, state: &Value) -> String {
 }
 
 /// What this machine sent in the last days, newest first, and how many memories stay here. `files` is what the state knows
-/// of each sent file.
-fn own_part(own: &[(String, Memory)], files: &Value, now: u64) -> String {
+/// of each sent file. A memory whose text is not the sent one shows its name alone.
+fn own_part(repo: &str, own: &[(String, Memory)], files: &Value, now: u64) -> String {
     let sent_at = |stem: &str| Some(&files[index::sent_stem(stem)]).filter(|f| f["oid"].is_string() && f["out"] != true).map(|f| f["at"].as_u64().unwrap_or(0));
-    let all: Vec<(u64, &str, &str)> = own.iter().filter_map(|(stem, m)| Some((sent_at(stem)?, stem.as_str(), m.description.as_str()))).collect();
+    let is_sent = |stem: &str, m: &Memory| send::key_of(repo, stem, m).is_some_and(|key| files[index::sent_stem(stem)]["text"] == key);
+    let all: Vec<(u64, &str, &str)> = own.iter().filter_map(|(stem, m)| Some((sent_at(stem)?, stem.as_str(), if is_sent(stem, m) { m.description.as_str() } else { "" }))).collect();
     let mut recent: Vec<_> = all.iter().filter(|(at, ..)| at + 7 * 86_400_000 > now).collect();
     recent.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
     let mut text = String::new();
     if let Some((_, first, _)) = recent.first() {
         let width = recent.iter().take(SHOWN).map(|(_, stem, _)| stem.chars().count()).max().unwrap_or(0);
         text += "\nYou sent in the last 7 days:\n";
-        text += &recent.iter().take(SHOWN).map(|(_, stem, description)| format!("  {stem:<width$}   {description}\n")).collect::<String>();
+        text += &recent.iter().take(SHOWN).map(|(_, stem, description)| format!("  {stem:<width$}   {description}").trim_end().to_string() + "\n").collect::<String>();
         if recent.len() > SHOWN {
             text += &format!("  and {} more\n", recent.len() - SHOWN);
         }
@@ -1813,17 +1814,17 @@ mod tests {
     #[test]
     fn the_status_lists_what_went_in_the_last_days_newest_first() {
         let (now, day) = (100 * 86_400_000, 86_400_000);
-        let memory = |stem: &str| (stem.to_string(), Memory { description: format!("About {stem}"), ..Memory::default() });
+        let memory = |stem: &str| (stem.to_string(), Memory { kind: "gotcha".into(), description: format!("About {stem}"), ..Memory::default() });
         let own = [memory("old"), memory("a"), memory("longer"), memory("out"), memory("home")];
-        let sent = |at: u64| json!({"oid": "o", "at": at});
-        let files = json!({"old": sent(now - 7 * day), "a": sent(now - 7 * day + 1), "longer": sent(now), "out": {"oid": "o", "at": now, "out": true}});
-        assert_eq!(own_part(&own, &files, now), "\nYou sent in the last 7 days:\n  longer   About longer\n  a        About a\nTo take one back, tell your assistant: forget longer\n\n2 of your memories stay only on this machine.\n");
-        assert_eq!(own_part(&own[..1], &files, now), "", "sent, but not in the last days");
-        assert_eq!(own_part(&own[4..], &files, now), "\n1 of your memories stays only on this machine.\n");
+        let sent = |stem: &str, at: u64| json!({"oid": "o", "at": at, "text": send::key_of("r/web", stem, &memory(stem).1)});
+        let files = json!({"old": sent("old", now - 7 * day), "a": sent("a", now - 7 * day + 1), "longer": sent("longer", now), "out": {"oid": "o", "at": now, "out": true}});
+        assert_eq!(own_part("r/web", &own, &files, now), "\nYou sent in the last 7 days:\n  longer   About longer\n  a        About a\nTo take one back, tell your assistant: forget longer\n\n2 of your memories stay only on this machine.\n");
+        assert_eq!(own_part("r/web", &own[..1], &files, now), "", "sent, but not in the last days");
+        assert_eq!(own_part("r/web", &own[4..], &files, now), "\n1 of your memories stays only on this machine.\n");
         let many: Vec<_> = (10..22).map(|n| memory(&format!("m{n}"))).collect();
-        let files: Value = many.iter().map(|(stem, _)| (stem.clone(), sent(now))).collect();
-        assert!(!own_part(&many[..10], &files, now).contains("more"), "all are in the list");
-        let text = own_part(&many, &files, now);
+        let files: Value = many.iter().map(|(stem, _)| (stem.clone(), sent(stem, now))).collect();
+        assert!(!own_part("r/web", &many[..10], &files, now).contains("more"), "all are in the list");
+        let text = own_part("r/web", &many, &files, now);
         assert!(text.contains("  m10   About m10\n") && text.contains("  m19   About m19\n  and 2 more\n") && !text.contains("m20"), "{text}");
     }
 

@@ -1932,6 +1932,40 @@ fn settings_that_monot_cannot_use_say_why_nothing_goes() {
     assert_eq!((asha.calls().len(), town.sent(&asha).len()), (0, 0));
 }
 
+/// The list of what was sent shows the text of a memory only while it is the one that the team has.
+#[test]
+fn the_list_names_a_changed_memory_without_its_new_text() {
+    let town = Town::new("list");
+    let asha = town.asha();
+    asha.own("fact", "gotcha", "", &alone(1));
+    asha.own("longer-name", "gotcha", "", &alone(2));
+    asha.joins();
+    asha.own("fact", "gotcha", "team: no\n", "The price for Ben is a secret");
+    let text = asha.status();
+    assert!(text.contains(&format!("\n  fact\n  longer-name   {}\n", alone(2))) && !text.contains("price"), "{text}");
+}
+
+/// Somebody else's commit leaves nothing to do. The note of the refused push goes, and the total is the one of that commit.
+#[test]
+fn a_refused_push_without_a_second_one_leaves_no_note() {
+    let town = Town::new("refused");
+    let asha = town.asha();
+    asha.own("fact-1", "gotcha", "", &alone(1));
+    asha.own("fact-2", "gotcha", "", &alone(2));
+    asha.joins();
+    let old = town.tip();
+    town.remove(&format!("{WEB}/{}/fact-1.md", asha.folder()));
+    let new = town.tip();
+    git(&town.server(), &["update-ref", "refs/heads/main", &old], b"");
+    let late = asha.own("late", "gotcha", "", &alone(3));
+    asha.push_ends(&format!("git --git-dir='{}' update-ref refs/heads/main {new}; rm -f '{}'", town.server().display(), late.display()));
+    asha.job();
+    assert_eq!((town.tip(), town.sent(&asha)), (new, vec!["fact-2".to_string()]));
+    let state = asha.state();
+    assert!(state["repos"][WEB]["sent_to"]["github.com/acme/monot-memory"]["pushing"].is_null(), "{state}");
+    assert!(asha.status().contains("\nAsha Rao, you   1 memory\n"), "{}", asha.status());
+}
+
 /// Ben's push comes between Asha's check and her push, with a memory that is like one of hers.
 #[test]
 fn a_push_that_another_person_beat_reads_the_memories_again() {
