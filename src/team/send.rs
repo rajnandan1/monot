@@ -241,6 +241,11 @@ impl<'a> Sender<'a> {
         self.is_on() && extract::Settings::load(self.home).is_ok_and(|s| s.extract)
     }
 
+    /// Into a public memory repo goes nothing. Out of it a memory still goes.
+    fn sends(&self) -> bool {
+        self.goes_on() && self.seen.get() != Some(Seen::Public)
+    }
+
     fn is_on(&self) -> bool {
         memory_repo(self.home, &self.repo.identity).as_ref() == Some(self.address)
     }
@@ -288,8 +293,7 @@ impl<'a> Sender<'a> {
     /// What differs between this machine and the server, with what the state has to say about each file that goes.
     fn changes(&self, tip: Option<&str>) -> Result<(Change, Value), Fail> {
         let (server, records) = (self.server(tip)?, self.state()["files"].clone());
-        // What goes out of a public memory repo may still go out of it.
-        let (sends, now) = (self.goes_on() && self.seen.get() != Some(Seen::Public), crate::now_ms() as u64);
+        let (sends, now) = (self.sends(), crate::now_ms() as u64);
         let (mut change, mut files, mut marked) = (Change::default(), json!({}), vec![]);
         for (name, verdict) in self.survey_with_gone(&records)? {
             let path = format!("{name}.md");

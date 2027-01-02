@@ -838,6 +838,13 @@ pub(crate) struct Decision {
     pub(crate) private: bool,
 }
 
+impl Decision {
+    /// The `team` line of a memory that had `old`, which a new text keeps.
+    fn team_after(&self, old: String) -> String {
+        if self.private { "no".into() } else { old }
+    }
+}
+
 /// The habits of the session's repo, when their list is too long for the session start.
 fn long_list(e: &Entry) -> rusqlite::Result<Option<Habits>> {
     let (ix, scopes) = open_index(e)?;
@@ -2245,7 +2252,7 @@ pub(crate) fn replace(
                 .map_or(old.when, |f| f.when.clone()),
             // The new text takes the same place as the old one, and stays at home with it.
             replaces: old.replaces,
-            team: if d.private { "no".into() } else { old.team },
+            team: d.team_after(old.team),
             ..Default::default()
         }),
     )?;
