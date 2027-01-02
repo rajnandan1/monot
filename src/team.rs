@@ -4,7 +4,9 @@
 //! The memory repo is not trusted. Monot reads it in a bare clone and never checks it out, and only a file that passes
 //! every check below reaches the disk, in `team/<code repo>/<folder id>/`.
 
+mod agree;
 mod check;
+mod removal;
 mod send;
 
 use self::check::Check;
@@ -17,7 +19,8 @@ use regex::Regex;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{Read, Seek};
+use std::io::{Read, Seek, Write};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::LazyLock;
@@ -52,7 +55,7 @@ const NAME_CHARS: usize = 60;
 const NETWORK: Duration = Duration::from_secs(60);
 const LOCAL: Duration = Duration::from_secs(20);
 const GH: Duration = Duration::from_secs(10);
-/// How long a command that a person types waits for a running job.
+/// How long a command that a person types, and the job of a tool, wait for a running job.
 const LOCK_WAIT: Duration = Duration::from_secs(20);
 const TRIES: u64 = 20;
 /// So many refused pushes on a tip that did not move are no race with another person.
@@ -779,7 +782,7 @@ enum Place<'a> {
 fn place<'a>(repo: &str, path: &'a str) -> Option<Place<'a>> {
     let (id, file) = path.strip_prefix(repo)?.strip_prefix('/')?.split_once('/')?;
     // In the folder of a code repo below another one, `removed` is the folder of a person's removals.
-    if !is_name(id) || id == "removed" {
+    if !is_name(id) || index::NO_PERSON.contains(&id) {
         return None;
     }
     let stem = |file: &'a str| file.strip_suffix(".md").filter(|stem| is_name(stem));
@@ -1067,16 +1070,23 @@ fn write_if_new(path: &Path, text: &str, time: Option<SystemTime>) -> std::io::R
     Ok(true)
 }
 
+/// The files that Monot wrote into the folder of a code repo, without the own removals that wait to be sent.
+fn written_before(base: &Path, own: &str) -> Vec<PathBuf> {
+    let removals = base.join(own).join("removed");
+    let written = |p: &Path| p.strip_prefix(base).ok().and_then(Path::to_str).is_some_and(is_written);
+    let waits = |p: &Path| p.parent() == Some(&removals) && fs::read_to_string(p).is_ok_and(|text| removal::waits(&text));
+    files_below(base).into_iter().filter(|p| written(p) && !waits(p)).collect()
+}
+
 /// Makes `team/<code repo>/` hold the received files, deletes what Monot wrote before, and gives how many it wrote and
-/// deleted. Any other file stays. The caller holds `memory_lock`. A run after a kill ends in the same state.
+/// deleted. An own removal that waits to be sent stays, and so does any other file. The caller holds `memory_lock`. A run after a kill ends in the same state.
 fn store(home: &Path, repo: &str, own: &str, got: &Received) -> std::io::Result<(usize, usize)> {
     let base = dir(home).join(repo);
     if let Some(link) = linked(home, &base) {
         return Err(std::io::Error::other(format!("{} is a link, and Monot changes nothing through a link", link.display())));
     }
     let (wanted, mut new, mut gone) = (wanted(&base, own, got), 0, 0);
-    let written = |p: &Path| p.strip_prefix(&base).ok().and_then(Path::to_str).is_some_and(is_written);
-    for path in files_below(&base).iter().filter(|p| !wanted.contains_key(*p) && written(p)) {
+    for path in written_before(&base, own).iter().filter(|p| !wanted.contains_key(*p)) {
         fs::remove_file(path)?;
         gone += 1;
     }
@@ -1092,6 +1102,60 @@ fn store(home: &Path, repo: &str, own: &str, got: &Received) -> std::io::Result<
 }
 
 // The job.
+
+/// Starts the job for a change that a tool of the MCP server made. It has no session, so it calls no model. In OpenCode,
+/// `detach` writes a line to stdout, and here stdout belongs to the protocol, so this starts the process itself.
+pub(crate) fn start_from_tool(folder: &Path) -> crate::Result<()> {
+    let mut child = Command::new(crate::exe()?)
+        .args(["team", "--job"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()?;
+    child.stdin.take().ok_or("no stdin")?.write_all(json!({"cwd": folder, "wait": true}).to_string().as_bytes())?;
+    // The server lives on, so something has to take the exit of the job.
+    std::thread::spawn(move || child.wait());
+    Ok(())
+}
+
+/// The code repo in the address of a memory in the team memory.
+pub(crate) fn repo_of(address: &str) -> Option<&str> {
+    address.strip_prefix("team/")?.rsplitn(3, '/').nth(2).filter(|repo| is_memory(repo, address))
+}
+
+/// Takes a teammate's memory away for the whole team: the file that says so hides it here at once, and the next job sends
+/// it. `at` is the time of the memory in seconds, which can be ahead of this clock. The caller holds `memory_lock`. Gives
+/// the name of the memory repo.
+pub(crate) fn remove(home: &Path, address: &str, at: u64) -> Result<String, String> {
+    let on = repo_of(address).and_then(|repo| Some((repo, memory_repo(home, repo)?)));
+    let (repo, memory_repo) = on.ok_or_else(|| format!("no memory at {address}"))?;
+    let own = stored_folder(home).ok_or_else(|| format!("not deleted: {}", no_folder(&memory_repo)))?;
+    removal::add(home, repo, &own, address, at.max(crate::now_secs())).map_err(|e| format!("not deleted: {e}"))?;
+    Ok(memory_repo.name())
+}
+
+/// What the team has to do with an own memory.
+pub(crate) struct InTeam {
+    /// The name of the memory repo, when this machine sent the memory there.
+    pub sent_to: Option<String>,
+    /// The addresses of the teammates' memories that are out of sight here because this one says the same.
+    pub same: Vec<String>,
+}
+
+impl InTeam {
+    /// None for a memory of no code repo with team memory.
+    pub fn of(home: &Path, address: &str, path: &Path) -> Option<InTeam> {
+        let (repo, stem) = address.rsplit_once('/')?;
+        let memory_repo = memory_repo(home, repo)?;
+        let (state, own) = (load(home), stored_folder(home).unwrap_or_default());
+        let record = &send::sent_to(&state["repos"][repo], &memory_repo)["files"][index::sent_stem(stem)];
+        let changed = fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|at| at.duration_since(UNIX_EPOCH).ok()).map_or(0, |at| at.as_millis() as i64);
+        let same = send::same_as(home, repo, &own, stem, &fs::read_to_string(path).unwrap_or_default(), changed);
+        let sent = record["oid"].is_string() && record["out"] != true;
+        Some(InTeam { sent_to: sent.then(|| memory_repo.name()), same })
+    }
+}
 
 /// Starts the job for a session when a code repo is on. The job finds out if it is the session's one, because that can need
 /// a Git call. It gets the folder, and the transcript, which says what model the session has. It never gets the hook's whole
@@ -1114,7 +1178,8 @@ pub fn job() -> crate::Result<()> {
     let Some(address) = memory_repo(&home, &repo.identity) else {
         return Ok(());
     };
-    let Some(_lock) = lock(&home, Duration::ZERO)? else {
+    // The change of a tool has no second job, and one that runs can have read the files before it.
+    let Some(_lock) = lock(&home, if input["wait"] == true { LOCK_WAIT } else { Duration::ZERO })? else {
         return Ok(());
     };
     tidy(&home);
@@ -1150,7 +1215,8 @@ fn exchange(home: &Path, repo: &git::Repo, address: &Address, input: &Value, eve
     let go_on = || sender.goes_on();
     let (mut check, mut done) = (Check::of(home, input, &go_on), Done::default());
     let ended = sender.run(tip, check.as_mut(), &mut done);
-    for (key, n) in [("asked", done.asked), ("calls", done.calls), ("sent", done.sent), ("withdrawn", done.withdrawn)] {
+    let [pairs, same, outdated] = done.pairs;
+    for (key, n) in [("asked", done.asked), ("pairs", pairs), ("same", same), ("outdated", outdated), ("calls", done.calls), ("sent", done.sent), ("withdrawn", done.withdrawn)] {
         event[key] = json!(n);
     }
     (event["tokens_in"], event["tokens_out"]) = (json!(done.tokens.0), json!(done.tokens.1));
@@ -1480,7 +1546,7 @@ fn forget(home: &Path, identity: &str) -> crate::Result<bool> {
         set_entry(home, identity, None)?;
     }
     let (memory, base) = (extract::memory_lock(home)?, dir(home).join(identity));
-    let stored = store(home, identity, "", &Received::default());
+    let stored = removal::hide(home, identity, &BTreeMap::new()).and_then(|()| store(home, identity, "", &Received::default()));
     // The folders of the host and the owner go too when no other code repo is in them.
     for parent in base.ancestors().skip(1).take_while(|p| *p != dir(home)) {
         let _ = fs::remove_dir(parent);

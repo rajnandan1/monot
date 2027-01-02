@@ -22,7 +22,7 @@ const DROPPED: [(&str, &str); 6] = [
     ("ledger", "this context window already has it"),
     ("own", "this session wrote it"),
     ("flagged", "flagged as wrong"),
-    ("hidden", "a newer memory or a removal hides it"),
+    ("hidden", "a newer memory, one that says the same or a removal hides it"),
     ("expired", "expired"),
     ("rot", "the path or the code symbol it points to is gone"),
 ];
