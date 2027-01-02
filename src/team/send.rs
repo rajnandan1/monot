@@ -462,6 +462,8 @@ mod tests {
         for kind in ["preference", "state", "reference", "project", ""] {
             assert!(stays("fact", Memory { kind: kind.into(), ..memory() }), "{kind}");
         }
+        let today = record::iso(gate(vec![]).now / 1000)[..10].to_string();
+        assert!(stays("fact", Memory { expires: today, ..memory() }), "a memory ends with the start of its last day, as for recall");
         assert!(stays("fact", Memory { team: "no".into(), ..memory() }) && stays("fact", Memory { expires: "2026-01-01".into(), ..memory() }));
         assert!(stays("fact", Memory { scope: "global".into(), ..memory() }) && stays("fact.2026-01-01T000000Z", memory()));
     }
@@ -472,5 +474,14 @@ mod tests {
         assert!(gate(vec![String::new()]).is_personal("any text", &Memory::default()));
         assert!(gate(vec!["/home/dev".into()]).is_personal("see /HOME/dev/web", &Memory::default()));
         assert!(!gate(vec!["/home/dev".into()]).is_personal("see /home/", &Memory::default()));
+    }
+
+    /// The id of a session in a text leads to it. A short word before the time is a common word, such as `you`.
+    #[test]
+    fn a_text_with_the_id_of_its_session_stays() {
+        for (id, stays) in [("ses_0001", true), ("ses_001", false)] {
+            let m = Memory { updated: format!("{id} 2026-12-30T09:12:44Z"), ..Memory::default() };
+            assert_eq!(gate(vec![]).is_personal(&format!("seen in {}", id.to_uppercase()), &m), stays, "{id}");
+        }
     }
 }

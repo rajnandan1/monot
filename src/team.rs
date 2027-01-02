@@ -1779,6 +1779,22 @@ mod tests {
     }
 
     #[test]
+    fn the_status_lists_what_went_in_the_last_days_newest_first() {
+        let (now, day) = (100 * 86_400_000, 86_400_000);
+        let memory = |stem: &str| (stem.to_string(), Memory { description: format!("About {stem}"), ..Memory::default() });
+        let own = [memory("old"), memory("a"), memory("longer"), memory("out"), memory("home")];
+        let sent = |at: u64| json!({"oid": "o", "at": at});
+        let files = json!({"old": sent(now - 7 * day), "a": sent(now - 7 * day + 1), "longer": sent(now), "out": {"oid": "o", "at": now, "out": true}});
+        assert_eq!(own_part(&own, &files, now), "\nYou sent in the last 7 days:\n  longer   About longer\n  a        About a\nTo take one back, tell your assistant: forget longer\n\n2 of your memories stay only on this machine.\n");
+        assert_eq!(own_part(&own[..1], &files, now), "", "sent, but not in the last days");
+        assert_eq!(own_part(&own[4..], &files, now), "\n1 of your memories stays only on this machine.\n");
+        let many: Vec<_> = (10..22).map(|n| memory(&format!("m{n}"))).collect();
+        let files: Value = many.iter().map(|(stem, _)| (stem.clone(), sent(now))).collect();
+        let text = own_part(&many, &files, now);
+        assert!(text.contains("  m10   About m10\n") && text.contains("  m19   About m19\n  and 2 more\n") && !text.contains("m20"), "{text}");
+    }
+
+    #[test]
     fn a_time_reads_as_a_person_says_it() {
         let (minute, hour) = (60_000, 3_600_000);
         for (ms, text) in [(0, "just now"), (minute - 1, "just now"), (minute, "1 minute ago"), (59 * minute, "59 minutes ago"), (hour, "1 hour ago"), (23 * hour, "23 hours ago"), (24 * hour, "yesterday"), (48 * hour, "2 days ago")] {
