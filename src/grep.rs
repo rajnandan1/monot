@@ -79,8 +79,7 @@ pub fn due(input: &Value, sid: &str, started: u128) -> crate::Result<Option<(Str
     let repo = git::Repo::find(input["cwd"].as_str().unwrap_or(""));
     let demote = extract::demote_on(&extract::settings_text(&crate::home()));
     let holds = |c: &index::Candidate| index::holds(c, &words);
-    let (found, mut line) = crate::level2(&query, repo.as_ref(), sid, &s, demote, Some(&holds))?;
-    let (addresses, lines): (Vec<String>, Vec<String>) = found.into_iter().unzip();
+    let (addresses, lines, mut line) = crate::level2(&query, repo.as_ref(), sid, &s, demote, Some(&holds))?;
     // The turn's tool input holds what the search held, so the used signal would take the search itself for a use. The
     // count reads the other identifiers only, under a key that a line of an older version does not have.
     let searched = format!("{}\n{}", input["tool_input"], words.join("\n")).to_lowercase();
@@ -97,7 +96,7 @@ pub fn due(input: &Value, sid: &str, started: u128) -> crate::Result<Option<(Str
     addresses.iter().for_each(|a| crate::see(&mut s, a));
     crate::save_session(sid, &s)?;
 
-    let text = format!("{}\n{}", crate::said(index::FRAME), lines.join("\n"));
+    let text = format!("{}\n{}", crate::said(index::FRAME), lines);
     line["event"] = json!("grep_match");
     line["session"] = json!(sid);
     line["prompt_id"] = json!(pick::prompt_id(input));

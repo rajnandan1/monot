@@ -137,6 +137,7 @@ pub(crate) enum Kind {
     Fact,
     Builtin,
     Handoff,
+    Team,
 }
 
 impl Server {
@@ -181,10 +182,17 @@ impl Server {
             .collect()
     }
 
+    /// Does a file of the team memory hide this own memory? An index that does not open hides nothing.
+    fn hidden(&self, address: &str) -> bool {
+        self.home.join("team").is_dir()
+            && index::open_for(&self.home, &self.user_home, self.repo().as_ref())
+                .and_then(|(ix, scopes)| ix.all(&scopes))
+                .is_ok_and(|all| all.iter().any(|c| c.hidden && c.address == address))
+    }
+
     /// The memory that `replaces` names, as its address and file: a fact of the call's scope.
     fn replaceable(&self, given: &str, dir: &Path, scope: &str) -> Result<(String, PathBuf), String> {
-        let (path, kind) = file_of(given, &self.home, &self.user_home)
-            .ok_or_else(|| format!("{given} is not a memory address; give one, or `none`"))?;
+        let (path, kind) = own_file_of(given, &self.home, &self.user_home, "; give one, or `none`")?;
         match kind {
             Kind::Builtin => {
                 return Err(format!(
@@ -198,7 +206,7 @@ impl Server {
                     path.display()
                 ));
             }
-            Kind::Fact => {}
+            Kind::Fact | Kind::Team => {}
         }
         if !path.is_file() {
             return Err(format!("no memory at {given}"));
@@ -255,7 +263,11 @@ impl Server {
             let status = github::Checks::open(&self.home, self.repo().as_ref()).status(address, &index::reference_text(&text), changed, own, usize::MAX);
             let status = if status.is_empty() { status } else { status + "\n\n" };
             self.log("recall", json!({"address": address}));
-            let mut reply = format!("{warning}{status}{}\n\n{text}", path.display());
+            let author = match kind {
+                Kind::Team => index::Author::of(path.parent().unwrap_or(&path)).header() + "\n\n",
+                _ => String::new(),
+            };
+            let mut reply = format!("{warning}{status}{author}{}\n\n{text}", path.display());
             if matches!(kind, Kind::Fact) && let Some((file, _)) = file_of(address, &self.home, &self.user_home) {
                 let block = crate::cli::replaced_block(&file, address);
                 if !block.is_empty() {
@@ -285,8 +297,8 @@ impl Server {
             // `usize::MAX` reaches SQLite as the i64 -1, which is no limit.
             .search(&terms, &scopes, usize::MAX)
             .map_err(|e| e.to_string())?;
-        // Flagged memories go before the limit, so the next match takes the place.
-        found.retain(|c| index::flag_note(c, now).is_none());
+        // Flagged and hidden memories go before the limit, so the next match takes the place.
+        found.retain(|c| index::left_out(c, now).is_none());
         found.truncate(k);
         Ok(self.recall_lines(query, &terms, &found, json!({})).join("\n"))
     }
@@ -344,6 +356,8 @@ impl Server {
                 && s.memory.kind == p.kind
                 && s.memory.description == unquoted
                 && s.memory.body == text
+                // Last, because it reads the index. Saving a hidden memory again brings it back.
+                && !self.hidden(&s.address)
         });
         if let Some(Stored { address, .. }) = repeat {
             self.log("remember", json!({"outcome": "repeat", "of": address}));
@@ -383,8 +397,6 @@ impl Server {
             ),
         );
         let file = index::render(&index::Memory {
-            by: index::Rank::Unknown,
-            when: vec![],
             name: stem.clone(),
             description,
             expires: if p.kind == "state" {
@@ -395,9 +407,8 @@ impl Server {
             kind: p.kind,
             scope: scope.clone(),
             source: stamp,
-            turn: String::new(),
-            updated: String::new(),
             body: text.to_string(),
+            ..Default::default()
         });
         let path = dir.join(format!("{stem}.md"));
         crate::write_atomic(&path, &file).map_err(|e| e.to_string())?;
@@ -412,8 +423,7 @@ impl Server {
     )]
     fn forget(&self, Parameters(p): Parameters<ForgetParams>) -> Result<String, String> {
         let address = p.id.trim();
-        let (path, kind) = file_of(address, &self.home, &self.user_home)
-            .ok_or_else(|| format!("{address} is not a memory address"))?;
+        let (path, kind) = own_file_of(address, &self.home, &self.user_home, "")?;
         match kind {
             Kind::Builtin => {
                 return Err(format!(
@@ -427,7 +437,7 @@ impl Server {
                     path.display()
                 ));
             }
-            Kind::Fact => {}
+            Kind::Fact | Kind::Team => {}
         }
         if !path.is_file() {
             return Err(format!("no memory at {address}"));
@@ -492,6 +502,9 @@ impl Server {
         Ok(match kind {
             Kind::Fact if !address.starts_with("global/") => format!(
                 "Flagged {address}: Monot stops injecting and picking it, and recall searches leave it out, until extraction rewrites it from the note, or for 14 days."
+            ),
+            Kind::Team => format!(
+                "Flagged {address}: Monot stops injecting and picking it on this machine, and recall searches leave it out, for 14 days or until its author changes it. The teammate does not see the flag."
             ),
             _ => format!(
                 "Flagged {address}: Monot stops injecting and picking it, and recall searches leave it out, for 14 days or until its file changes. Extraction never rewrites it, so fix {} yourself if the note should last.",
@@ -591,7 +604,7 @@ impl Server {
             .in_days(terms.as_deref(), &scopes, &first, &last)
             .map_err(|e| e.to_string())?
             .into_iter()
-            .filter(|c| index::flag_note(c, now).is_none())
+            .filter(|c| index::left_out(c, now).is_none())
             .partition(|c| kind.as_ref().is_none_or(|k| *k == c.kind));
         let more = found.len().saturating_sub(k);
         found.truncate(k);
@@ -692,7 +705,9 @@ impl Server {
             out.push(WEAK.into());
         }
         self.log("recall", detail);
-        out.extend(found.iter().map(|c| index::line(c, 0)));
+        if !found.is_empty() {
+            out.push(index::by_author(&found.iter().map(|c| (c, index::line(c, 0))).collect::<Vec<_>>()));
+        }
         out
     }
 
@@ -894,6 +909,7 @@ pub(crate) fn file_of(address: &str, home: &Path, user_home: &Path) -> Option<(P
                 .join(format!("{stem}.md")),
             Kind::Builtin,
         )),
+        ["team", _, _, ..] if index::is_team(address, home) => Some((home.join(format!("{address}.md")), Kind::Team)),
         ["global", stem] => Some((home.join("global").join(format!("{stem}.md")), Kind::Fact)),
         [first, _, ..] if *first != "builtin" && *first != "global" => {
             let kind = if parts.contains(&"handoffs") {
@@ -904,6 +920,15 @@ pub(crate) fn file_of(address: &str, home: &Path, user_home: &Path) -> Option<(P
             Some((home.join("repos").join(format!("{address}.md")), kind))
         }
         _ => None,
+    }
+}
+
+/// `file_of` for a write, which takes no teammate's memory. `hint` ends the answer to a text that is no address.
+pub(crate) fn own_file_of(address: &str, home: &Path, user_home: &Path, hint: &str) -> Result<(PathBuf, Kind), String> {
+    match file_of(address, home, user_home) {
+        None => Err(format!("{address} is not a memory address{hint}")),
+        Some((_, Kind::Team)) => Err(format!("{address} is a teammate's memory: Monot never changes or deletes it")),
+        Some(found) => Ok(found),
     }
 }
 
@@ -1116,6 +1141,8 @@ mod tests {
                 true
             ))
         );
+        assert_eq!(at("team/a/b/x"), Some((PathBuf::from("/h/repos/team/a/b/x.md"), true, false)), "no such folder in the team memory");
+        assert!(file_of("team/../global/x", home, user).is_none() && file_of("team", home, user).is_none());
         assert_eq!(
             at("github.com/a/b/handoffs/retired/feat--x").map(|t| t.2),
             Some(true)

@@ -1171,10 +1171,12 @@ fn word_lists(text: &str) -> impl Iterator<Item = Vec<String>> {
     std::iter::once(words(text)).chain(text.lines().map(words))
 }
 
+/// The index and the scopes of the session's repo, without its team memory.
 fn open_index(e: &Entry) -> rusqlite::Result<(index::Index, Vec<index::Scope>)> {
     let home = crate::home();
     let main = (!e.main.is_empty()).then(|| PathBuf::from(&e.main));
-    let scopes = index::scopes(&home, &crate::user_home(), Some(&e.identity), main);
+    let mut scopes = index::scopes(&home, &crate::user_home(), Some(&e.identity), main);
+    scopes.retain(|s| matches!(s.holds, index::Holds::Own | index::Holds::Builtin));
     let mut ix = index::Index::open(&home)?;
     ix.sync(&scopes)?;
     Ok((ix, scopes))
@@ -2168,6 +2170,7 @@ fn write_new(
             body: f.body.clone(),
             by: f.rank,
             when: f.when.clone(),
+            ..Default::default()
         }),
     )?;
     Ok(format!("{identity}/{stem}"))
@@ -2222,6 +2225,10 @@ pub(crate) fn replace(
             when: f
                 .filter(|f| d.action == "replace" && f.kind == "preference" && !f.when.is_empty())
                 .map_or(old.when, |f| f.when.clone()),
+            // The new text takes the same place as the old one, and stays at home with it.
+            replaces: old.replaces,
+            team: old.team,
+            ..Default::default()
         }),
     )?;
     Ok(copy)
