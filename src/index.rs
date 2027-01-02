@@ -636,11 +636,49 @@ impl Index {
     }
 }
 
-/// The index file's connection, in WAL mode.
+/// The index file's connection, in WAL mode. A file that is not a database is moved aside and a new one is made.
 fn connect(home: &Path) -> rusqlite::Result<Connection> {
     let _ = crate::create_private_dir(home);
+    match open_file(home) {
+        Err(e) if not_a_database(&e) => repair(home, e),
+        opened => opened,
+    }
+}
+
+fn open_file(home: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open(home.join("index.db"))?;
     to_wal(&conn, wait())?;
+    Ok(conn)
+}
+
+fn not_a_database(e: &rusqlite::Error) -> bool {
+    e.sqlite_error_code() == Some(rusqlite::ErrorCode::NotADatabase)
+}
+
+/// Moves `index.db` and its logs to `index-damaged.db*` and opens a new file. One process repairs at a time, and it looks
+/// again under the lock, so a file that another one just made stays. `damaged` comes back when the lock is not free in time.
+fn repair(home: &Path, damaged: rusqlite::Error) -> rusqlite::Result<Connection> {
+    let Ok(lock) = fs::File::create(home.join("index.lock")) else { return Err(damaged) };
+    let (started, limit) = (Instant::now(), wait());
+    while lock.try_lock().is_err() {
+        if started.elapsed() >= limit {
+            return Err(damaged);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    match open_file(home) {
+        Err(e) if not_a_database(&e) => {}
+        opened => return opened,
+    }
+    // The logs go first, so that a new `index.db` never meets an old one. Only the newest damaged copy is kept.
+    for end in ["-wal", "-shm", ""] {
+        let kept = home.join(format!("index-damaged.db{end}"));
+        let _ = fs::remove_file(&kept);
+        let _ = fs::rename(home.join(format!("index.db{end}")), kept);
+    }
+    let conn = open_file(home)?;
+    let what = "index.db was not a database: moved it to index-damaged.db and made a new one";
+    crate::log(serde_json::json!({"event": "error", "cmd": "index", "error": what}));
     Ok(conn)
 }
 

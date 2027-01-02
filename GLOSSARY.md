@@ -63,7 +63,7 @@ The one directory on a machine that holds all of Monot's state: memories, handof
 _Avoid_: data dir, store, cache
 
 **Index**:
-The searchable cache built from the memory files. The Markdown is the source of truth; the index can be deleted and rebuilt at any time.
+The searchable cache built from the memory files. The Markdown is the source of truth; the index can be deleted and rebuilt at any time. An index file that is not a database is moved to `index-damaged.db` and built again.
 _Avoid_: database, store
 
 **Index size**:

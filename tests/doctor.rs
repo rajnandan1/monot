@@ -172,6 +172,21 @@ fn the_github_line_says_whether_the_check_is_on_its_last_success_and_its_last_fa
 }
 
 #[test]
+fn a_search_file_that_is_not_a_database_is_rebuilt_by_the_repo_check() {
+    let _guard = lock();
+    let install = Install::new("damaged-index");
+    install.with_monot();
+    install.with_claude(env!("CARGO_PKG_VERSION"));
+    let home = install.root.join("home/.monot");
+    fs::create_dir_all(&home).unwrap();
+    fs::write(home.join("index.db"), "not a database, and long enough to be read as a header\n".repeat(80)).unwrap();
+    let out = install.doctor(&["bin", "claude-bin"], &[]);
+    let lines = lines(&out);
+    assert!(line(&lines, "repo").starts_with("ok "), "{lines:?}");
+    assert!(home.join("index-damaged.db").is_file());
+}
+
+#[test]
 fn no_monot_on_path_exits_1_and_prints_the_fix() {
     let _guard = lock();
     let install = Install::new("no-monot");

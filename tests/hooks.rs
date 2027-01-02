@@ -8019,6 +8019,69 @@ fn the_lock_waits_of_one_hook_share_one_limit_of_4_s() {
     }
 }
 
+/// Writes over the search file, so that SQLite says "file is not a database".
+fn damage(w: &World, mark: &str) {
+    let home = w.home.join(".monot");
+    for log in ["index.db-wal", "index.db-shm"] {
+        let _ = fs::remove_file(home.join(log));
+    }
+    fs::write(home.join("index.db"), format!("{mark}, and long enough to be read as a header\n").repeat(80)).unwrap();
+}
+
+#[test]
+fn a_search_file_that_is_not_a_database_is_moved_aside_once_and_built_again() {
+    let w = two_hooks_world("index-damaged");
+    let home = w.home.join(".monot");
+    let flagged = format!("{APP}/note-0");
+    put(&home.join("flags.jsonl"), &format!("{}\n", json!({"address": flagged, "at": 1, "note": "It is wrong."})));
+    assert_eq!(arrived(start_both(&w, "first")), (true, true));
+    // The log of a copy from an earlier damage.
+    put(&home.join("index-damaged.db-wal"), "old log");
+    for (n, mark) in ["first-damage", "second-damage"].into_iter().enumerate() {
+        damage(&w, mark);
+        assert_eq!(arrived(start_both(&w, mark)), (true, true), "{mark}: {:?}", log_of(&w, "error"));
+        let copy = fs::read_to_string(home.join("index-damaged.db")).unwrap();
+        assert!(copy.starts_with(mark), "the damaged file is kept, and the new one is not moved over it");
+        assert!(!home.join("index-damaged.db-wal").exists(), "a log of an earlier copy belongs to no file");
+        let lines: Vec<Value> = log_of(&w, "error").into_iter().filter(|e| e["cmd"] == "index").collect();
+        assert_eq!(lines.len(), n + 1, "one line for each damage: {lines:?}");
+        let db = rusqlite::Connection::open(home.join("index.db")).unwrap();
+        let note: String = db.query_row("SELECT note FROM flags WHERE address = ?1", [&flagged], |r| r.get(0)).unwrap();
+        let used: i64 = db.query_row("SELECT used FROM uses", [], |r| r.get(0)).unwrap();
+        assert_eq!((note.as_str(), used), ("It is wrong.", 5), "{mark}");
+    }
+}
+
+#[test]
+fn a_hook_waits_for_the_repair_of_the_search_file_and_moves_no_new_one() {
+    let w = two_hooks_world("index-repair-held");
+    let home = w.home.join(".monot");
+    let habits = || {
+        let mut hook = w.spawn(&["habits"]);
+        let input = json!({"session_id": "H", "cwd": w.folder, "source": "startup"}).to_string();
+        hook.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        hook
+    };
+    let said = |hook: Child| String::from_utf8(hook.wait_with_output().unwrap().stdout).unwrap();
+    let repair = fs::File::create(home.join("index.lock")).unwrap();
+    repair.lock().unwrap();
+
+    // Held the whole time.
+    damage(&w, "held");
+    let started = Instant::now();
+    assert!(!said(habits()).contains("global/small-commits"));
+    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    assert!(fs::read_to_string(home.join("index.db")).unwrap().starts_with("held"), "nothing moves without the lock");
+
+    // The holder replaces the file while the hook waits.
+    let hook = habits();
+    std::thread::sleep(Duration::from_millis(500));
+    fs::remove_file(home.join("index.db")).unwrap();
+    drop(repair);
+    assert!(said(hook).contains("global/small-commits"), "{:?}", log_of(&w, "error"));
+    assert!(!home.join("index-damaged.db").exists());
+}
+
 /// Four servers that call `history` at once. Each answer must have all 8 sessions.
 fn four_histories(w: &World) {
     let servers: Vec<Mcp> = (0..4).map(|_| Mcp::start(w)).collect();
