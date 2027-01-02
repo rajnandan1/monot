@@ -325,7 +325,7 @@ How far extraction has read a session's transcript. When the person goes back to
 _Avoid_: offset, checkpoint, watermark
 
 **Strike**:
-A failed extraction run that is the session's own fault: too long for the model, a reply still invalid after one retry, a reply cut off or filtered, or a call to the Plan provider that runs past its 300 s deadline. The cursor stays; after 3 strikes the session is marked failed and never taken again. Any other failure stops the run instead, with every cursor where it was, and does not hold up the other coding agent's sessions.
+A failed extraction run that is the session's own fault: too long for the model, a reply still invalid after one retry, a reply cut off or filtered, or a call to the Plan provider that runs past its 300 s deadline. The cursor stays; after 3 strikes the session is marked failed and never taken again. Any other failure stops the run instead, with every cursor where it was. The worker then tries the next due session with the same model. When that call works, the stop counts as a strike of the first session. When it stops too, the cause can be the login, the network or the plan limit, so no strike counts and the worker makes no more calls with that model. A stop does not hold up the other coding agent's sessions.
 _Avoid_: error, retry
 
 **Suggestion**:

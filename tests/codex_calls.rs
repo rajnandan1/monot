@@ -723,6 +723,18 @@ fn a_failed_codex_call_is_a_strike_or_stops_the_run() {
 }
 
 #[test]
+fn a_codex_session_that_stops_where_the_next_one_works_gets_a_strike() {
+    let w = World::new("own-stop");
+    w.reply(&in_turn(&["exit 2\n".to_string(), codex_says(NO_FACTS)]));
+    w.queue("S1", "codex", &session(), 0);
+    w.queue("S2", "codex", &session(), 0);
+    w.work_codex();
+    let mut strikes = ["S1", "S2"].map(|sid| w.entry(sid)["strikes"].as_u64().unwrap_or(0));
+    strikes.sort_unstable();
+    assert_eq!((w.calls(), strikes), (2, [0, 1]), "{}", w.log_text());
+}
+
+#[test]
 fn no_login_and_no_program_stop_the_run_before_any_text_is_sent() {
     let w = World::new("logged-out");
     fs::write(w.root.join("calls/logged-out"), "").unwrap();

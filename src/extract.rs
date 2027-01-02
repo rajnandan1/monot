@@ -494,7 +494,8 @@ pub fn work() -> crate::Result<()> {
     let ours = file_id(&exe);
     let one_run = fs::File::create(dir.join("run.lock"))?;
     let (mut other_account, mut told) = (0, false);
-    let mut stops: HashMap<String, u32> = HashMap::new();
+    // Of each model, the sessions whose runs stopped since a call with it last worked.
+    let mut stops: HashMap<String, Vec<(PathBuf, String, String)>> = HashMap::new();
     loop {
         if file_id(&exe) != ours {
             crate::log(json!({"event": "extract", "stop": "new binary"}));
@@ -507,7 +508,7 @@ pub fn work() -> crate::Result<()> {
                 crate::log(json!({"event": "extract", "skip": "account", "sessions": other_account}));
             }
             // After a stop this ends too, and the worker of the next hook tries that model again.
-            if !(waiting && poll) || !stops.is_empty() {
+            if !(waiting && poll) || stops.values().any(|stopped| !stopped.is_empty()) {
                 break;
             }
             if !crate::opencode() {
@@ -533,7 +534,7 @@ pub fn work() -> crate::Result<()> {
             settings.model = opencode::model_for(&settings.model, own);
         }
         // One stop can be the fault of the session's text, so a second session tries the model too.
-        if stops.get(&settings.model) >= Some(&2) {
+        if stops.get(&settings.model).is_some_and(|stopped| stopped.len() >= 2) {
             continue;
         }
         let started = crate::now_ms();
@@ -568,6 +569,11 @@ pub fn work() -> crate::Result<()> {
                 e.strikes = 0;
                 detail["ms"] = json!(crate::now_ms() - started);
                 crate::log(detail);
+                // A run without a call says nothing about the model.
+                let stopped = stops.get_mut(&settings.model).filter(|_| !usage.provider.is_empty());
+                for (path, sid, why) in stopped.into_iter().flat_map(std::mem::take) {
+                    strike_stopped(&path, &sid, &why)?;
+                }
             }
             Err(Fail::Strike(why)) => {
                 e.strikes += 1;
@@ -580,9 +586,11 @@ pub fn work() -> crate::Result<()> {
                 let mut line = json!({"event": "extract", "session": sid, "stop": why});
                 usage.of_failed(&mut line);
                 crate::log(line);
+                let stopped = stops.entry(settings.model).or_default();
+                stopped.push((path, sid, why));
                 // Each OpenCode session has its own model, so one that fails must not keep the others waiting.
-                if crate::opencode() && opencode::wait(Duration::ZERO) {
-                    *stops.entry(settings.model).or_default() += 1;
+                let go_on = if crate::opencode() { opencode::wait(Duration::ZERO) } else { stopped.len() < 2 };
+                if go_on {
                     continue;
                 }
                 break;
@@ -623,6 +631,15 @@ pub fn work() -> crate::Result<()> {
         }
     }
     Ok(())
+}
+
+/// A session's stop was its own fault, as the next call with its model worked: it counts as a strike.
+fn strike_stopped(path: &Path, sid: &str, why: &str) -> crate::Result<()> {
+    change_entry(path, |e| {
+        e.strikes += 1;
+        e.failed = e.strikes >= STRIKES;
+        crate::log(json!({"event": "extract", "session": sid, "strike": why, "strikes": e.strikes, "failed": e.failed}));
+    })
 }
 
 /// Why a Codex session's text goes to no model: the session's own calls did not go to OpenAI, or another account than
@@ -761,7 +778,7 @@ fn modified_ms(meta: &fs::Metadata) -> i64 {
 }
 
 /// Ticket 24's two failure classes: a strike is the session's fault; a stop is not (auth, network, money, a retired
-/// model), so the run ends with every cursor where it was.
+/// model), so the run ends with every cursor where it was. `work` takes a stop as a strike when the next call works.
 #[derive(Debug, PartialEq)]
 pub enum Fail {
     Strike(String),

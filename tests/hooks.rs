@@ -5709,6 +5709,63 @@ fn the_worker_sends_nothing_after_extraction_is_turned_off() {
     assert!(log_of(&w, "extract").iter().any(|e| e["off"] == "no extract.toml"), "{:?}", log_of(&w, "extract"));
 }
 
+/// The queue entry's strikes and whether it is failed.
+fn struck(w: &World, sid: &str) -> (u64, bool) {
+    let entry: Value = serde_json::from_str(&fs::read_to_string(w.home.join(format!(".monot/extract/{sid}.json"))).unwrap()).unwrap();
+    (entry["strikes"].as_u64().unwrap_or(0), entry["failed"] == true)
+}
+
+/// The next session's call works, so the login, the network and the plan do too, and the stop is the session's own fault.
+#[test]
+fn a_session_whose_call_always_stops_holds_up_no_other_and_fails_after_three_runs() {
+    let w = World::new("bad-session");
+    w.branch("feat/x");
+    let none = || answer(json!({"facts": []}));
+    let stop = || (500, json!({}));
+    let p = Provider::start(vec![stop(), none(), none(), stop(), none(), stop(), none(), none()]);
+    extraction_on(&w, &p);
+    let turn = |text: &str, mins: u64| [ago(mins, user(text)), ago(mins, said("Done.", None))];
+    queue(&w, "BAD", &turn("Ship the bad one", 50), json!({}));
+    queue(&w, "G1", &turn("Ship the first good one", 45), json!({}));
+    queue(&w, "G2", &turn("Ship the second good one", 40), json!({}));
+    w.run(&["extract", "--job"], "");
+    let read = |sid: &str| log_of(&w, "extract").iter().any(|e| e["session"] == sid && e.get("to").is_some());
+    assert!(read("G1") && read("G2"), "{:?}", log_of(&w, "extract"));
+    assert_eq!(struck(&w, "BAD"), (1, false));
+
+    for (sid, after) in [("G3", (2, false)), ("G4", (3, true)), ("G5", (3, true))] {
+        queue(&w, sid, &turn("Ship the next good one", 35), json!({}));
+        w.run(&["extract", "--job"], "");
+        assert!(read(sid), "{sid}: {:?}", log_of(&w, "extract"));
+        assert_eq!(struck(&w, "BAD"), after, "{sid}");
+    }
+    assert_eq!(p.requests().len(), 8, "a failed session gets no call");
+    let bad: Vec<Value> = log_of(&w, "extract").into_iter().filter(|e| e["session"] == "BAD" && e.get("strike").is_some()).collect();
+    let told: Vec<_> = bad.iter().map(|e| (e["strike"].as_str().unwrap(), e["strikes"].as_u64().unwrap(), e["failed"] == true)).collect();
+    assert_eq!(told, [1, 2, 3].map(|n| ("claude exit 1 500 api_error", n, n == 3)), "{bad:?}");
+}
+
+/// Two stops in a row, or one with no other session to try, can be the login, the network or the plan limit.
+#[test]
+fn a_stop_that_no_working_call_follows_is_no_strike_and_ends_the_worker() {
+    for (name, queued, calls) in [("all-stop", 3, 2), ("one-stops", 1, 1)] {
+        let w = World::new(name);
+        w.branch("feat/x");
+        let p = Provider::start((0..3).map(|_| (500, json!({}))).collect());
+        extraction_on(&w, &p);
+        let sids = &["A", "B", "C"][..queued];
+        for (i, sid) in sids.iter().enumerate() {
+            let mins = 50 - i as u64;
+            queue(&w, sid, &[ago(mins, user("Ship it")), ago(mins, said("Done.", None))], json!({}));
+        }
+        w.run(&["extract", "--job"], "");
+        assert_eq!(p.requests().len(), calls, "{name}");
+        let lines = log_of(&w, "extract");
+        assert!(lines.len() == calls && lines.iter().all(|e| e["stop"].is_string()), "{name}: {lines:?}");
+        assert!(sids.iter().all(|sid| struck(&w, sid) == (0, false)), "{name}");
+    }
+}
+
 /// The plan paid for a call whose run then failed. A call without a reply says nothing about its use, so its line holds no count.
 #[test]
 fn a_failed_run_logs_the_tokens_that_its_replies_name() {
