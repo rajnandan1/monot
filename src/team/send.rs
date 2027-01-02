@@ -468,6 +468,14 @@ mod tests {
         assert!(stays("fact", Memory { scope: "global".into(), ..memory() }) && stays("fact.2026-01-01T000000Z", memory()));
     }
 
+    #[test]
+    fn a_quarter_of_the_words_in_both_is_alike() {
+        let item = |body: &str| Item { body: body.into(), ..Item::default() };
+        let gate = Gate { others: vec![mcp::word_sets(("", "walrus harbour"))], ..gate(vec![]) };
+        assert!(gate.looks_known(&item("walrus lantern cabbage")), "1 of 4 words");
+        assert!(!gate.looks_known(&item("walrus lantern cabbage trumpet")), "1 of 5 words");
+    }
+
     /// Without a home folder Monot cannot see a path of it in a text.
     #[test]
     fn nothing_goes_when_the_home_folder_is_not_known() {

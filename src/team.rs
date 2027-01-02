@@ -1790,6 +1790,7 @@ mod tests {
         assert_eq!(own_part(&own[4..], &files, now), "\n1 of your memories stays only on this machine.\n");
         let many: Vec<_> = (10..22).map(|n| memory(&format!("m{n}"))).collect();
         let files: Value = many.iter().map(|(stem, _)| (stem.clone(), sent(now))).collect();
+        assert!(!own_part(&many[..10], &files, now).contains("more"), "all are in the list");
         let text = own_part(&many, &files, now);
         assert!(text.contains("  m10   About m10\n") && text.contains("  m19   About m19\n  and 2 more\n") && !text.contains("m20"), "{text}");
     }
