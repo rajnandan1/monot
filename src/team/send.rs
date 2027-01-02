@@ -6,14 +6,19 @@ use super::{Address, Bare, Change, Fail, MAX_BYTES, Place, Received, Seen, Signe
 use crate::index::{self, Candidate, Memory};
 use crate::scan::Scanner;
 use crate::{extract, git, mcp, record, update};
+use regex::Regex;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
+use std::sync::LazyLock;
 
 /// The secret scan skips a line with this mark.
 const MARK: &str = "gitleaks:allow";
+
+/// What stands for a slash in a path.
+static SLASH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\\*(?:/|%2f)|\\+").unwrap());
 
 /// The words of a memory, for the word measure of `remember`.
 type Words = [BTreeSet<String>; 2];
@@ -120,7 +125,8 @@ impl Gate<'_> {
 
     /// Whether a text names this person, this machine or a session that the memory comes from.
     fn is_personal(&self, text: &str, m: &Memory) -> bool {
-        let text = text.to_lowercase();
+        // As in JSON, in a path of Windows and in an address.
+        let text = SLASH.replace_all(text, "/").to_lowercase();
         let sessions = [&m.source, &m.turn, &m.updated].into_iter().filter_map(|stamp| stamp.split_whitespace().next()).filter(|id| id.len() >= 8);
         self.personal.iter().any(|own| text.contains(own)) || sessions.into_iter().any(|id| text.contains(&id.to_lowercase()))
     }
@@ -131,16 +137,35 @@ impl Gate<'_> {
     }
 }
 
-/// The home folder in each form that a text can hold, and the email of the commits.
-fn personal(home: &Path, signer: &Signer) -> Vec<String> {
+/// A home folder as `is_personal` looks for it: without the first slash, when the rest is still a path and no common word.
+fn in_text(folder: &Path) -> String {
+    let path = folder.to_string_lossy().to_lowercase();
+    path.strip_prefix('/').filter(|rest| rest.contains('/')).unwrap_or(&path).to_string()
+}
+
+/// The home folder in each form that a text can hold, the email of the commits, and the code repos of other owners.
+fn personal(home: &Path, signer: &Signer, repo: &str) -> Vec<String> {
     let user = crate::user_home();
     let folders = [Some(user.clone()), fs::canonicalize(&user).ok(), Some(home.to_path_buf()), fs::canonicalize(home).ok()];
     let mut all: BTreeSet<String> = BTreeSet::from([signer.email.to_lowercase()]);
+    all.extend(other_repos(&home.join("repos"), repo));
     for folder in folders.into_iter().flatten() {
         // Without a home folder each text holds the empty path, so nothing goes.
-        all.extend([folder.to_string_lossy().to_lowercase(), index::slug(&folder).to_lowercase()]);
+        all.extend([in_text(&folder), index::slug(&folder).to_lowercase()]);
     }
     all.into_iter().collect()
+}
+
+/// `owner/name` of each code repo on this machine that has another owner than `repo`. A repo without a remote has none.
+fn other_repos(repos: &Path, repo: &str) -> Vec<String> {
+    let names = |dir: &Path| -> Vec<String> { fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.path().is_dir()).map(|e| e.file_name().to_string_lossy().to_lowercase()).collect() };
+    let mut all = vec![];
+    for host in names(repos).iter().filter(|host| *host != "local") {
+        for owner in names(&repos.join(host)).iter().filter(|owner| repo.split('/').nth(1) != Some(owner)) {
+            all.extend(names(&repos.join(host).join(owner)).iter().map(|name| format!("{owner}/{name}")));
+        }
+    }
+    all
 }
 
 /// What the next commit does with one name of the own folder.
@@ -281,7 +306,7 @@ impl<'a> Sender<'a> {
         let gate = Gate {
             repo: &self.repo.identity,
             scanner: Scanner::new(),
-            personal: personal(self.home, &self.signer),
+            personal: personal(self.home, &self.signer, &self.repo.identity),
             others: self.team.iter().cloned().chain(private).collect(),
             now: crate::now_ms() as u64,
         };
@@ -526,6 +551,41 @@ mod tests {
             assert!(holds(&text), "{text:?}");
         }
         assert!(!holds("The line ends with gitleaks:allow") && !holds(start));
+    }
+
+    #[test]
+    fn each_form_of_the_home_path_stays() {
+        let user = "/home/dev";
+        let gate = gate(vec![in_text(Path::new(user))]);
+        let stays = |text: &str| gate.is_personal(text, &Memory::default());
+        for path in [user.to_string(), user.replace('/', "\\/"), user.replace('/', "\\\\/"), user.replace('/', "\\"), user.replace('/', "\\\\"), user.replace('/', "%2F"), user.replace('/', "%2f"), user[1..].to_string(), format!("C:{}", user.replace('/', "\\").to_uppercase())] {
+            assert!(stays(&format!("see {path}/notes")), "{path}");
+        }
+        assert!(!stays("see ~/notes, src/a.rs and \\d+"));
+    }
+
+    /// The folder `/root` without its slash is a common word.
+    #[test]
+    fn a_home_folder_of_one_name_needs_its_slash() {
+        assert_eq!((in_text(Path::new("/root")), in_text(Path::new("/home/Dev")), in_text(Path::new(""))), ("/root".into(), "home/dev".into(), String::new()));
+    }
+
+    #[test]
+    fn a_text_that_names_a_repo_of_another_owner_stays() {
+        let home = std::env::temp_dir().join(format!("monot-send-repos-{}", std::process::id()));
+        for repo in ["github.com/acme/web", "github.com/acme/api", "github.com/asha-rao/ledger-sync", "gitlab.com/group/sub/tool", "local/srv/app"] {
+            fs::create_dir_all(home.join("repos").join(repo)).unwrap();
+        }
+        fs::write(home.join("repos/github.com/asha-rao/file"), "").unwrap();
+        let signer = Signer { name: "Asha Rao".into(), email: "asha@example.invalid".into() };
+        let gate = gate(personal(&home, &signer, "github.com/acme/web"));
+        for text in ["copied from github.com/asha-rao/ledger-sync, file src/retry.rs", "see Asha-Rao/Ledger-Sync", "git@github.com:asha-rao/ledger-sync.git", "gitlab.com%2Fgroup%2Fsub%2Ftool"] {
+            assert!(gate.is_personal(text, &Memory::default()), "{text}");
+        }
+        for text in ["as in github.com/acme/api", "acme/web", "the ledger-sync of asha-rao", "asha-rao/file", "the folder /srv/app"] {
+            assert!(!gate.is_personal(text, &Memory::default()), "{text}");
+        }
+        fs::remove_dir_all(home).unwrap();
     }
 
     /// The id of a session in a text leads to it. A short word before the time is a common word, such as `you`.
