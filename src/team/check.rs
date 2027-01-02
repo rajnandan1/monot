@@ -149,11 +149,11 @@ pub(super) struct Check<'a> {
 
 impl<'a> Check<'a> {
     /// None when Monot calls no model here: extraction is off, the session gives no model that may read a memory, or a
-    /// person without Claude Code ran the command in a terminal.
+    /// command in a terminal started the job, which says nothing about the program that the person uses.
     pub fn of(home: &'a Path, input: &Value) -> Option<Check<'a>> {
         let mut settings = Settings::load(home).ok().filter(|s| s.extract)?;
-        let transcript = Path::new(input["transcript_path"].as_str().unwrap_or(""));
-        if without_model(transcript, input["transcript_path"].is_null()) {
+        let transcript = input["transcript_path"].as_str().filter(|path| !path.is_empty()).map(Path::new)?;
+        if without_model(transcript) {
             return None;
         }
         if crate::opencode() {
@@ -298,19 +298,13 @@ impl<'a> Check<'a> {
     }
 }
 
-/// Whether no model may read a memory for this session, or none is there. A command in a terminal has no session.
-fn without_model(transcript: &Path, no_session: bool) -> bool {
+/// Whether no model may read a memory for this session.
+fn without_model(transcript: &Path) -> bool {
     if crate::opencode() {
         opencode::off(transcript).unwrap_or(true)
-    } else if crate::codex() {
-        extract::kept_back(transcript, &codex::home(&crate::user_home())).is_some()
     } else {
-        no_session && !has_claude()
+        crate::codex() && extract::kept_back(transcript, &codex::home(&crate::user_home())).is_some()
     }
-}
-
-pub(super) fn has_claude() -> bool {
-    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()).any(|dir| dir.join("claude").is_file())
 }
 
 fn ended(fail: &Fail, variant: &str) -> Ended {

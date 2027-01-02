@@ -1326,8 +1326,7 @@ impl On {
         let text = "After each session, Monot sends clear decisions, gotchas and pointers about this code.\n\
                     Your habits, rules and global memories stay on this machine, and so does anything Monot is not sure about.";
         let own = own_memories(&home, &self.repo.identity).iter().filter(|(_, m)| index::SENT_KINDS.contains(&m.kind.as_str()) && m.team.is_empty()).count();
-        let (when, cost) = if check::has_claude() { ("now", " This uses your Claude plan.") } else { ("at your next session", "") };
-        let check = format!("Monot checks your {} of this repo {when}, in the background.{cost}", counted(own, "memory", "memories"));
+        let check = format!("At your next session, Monot checks your {} of this repo in the background. This uses the plan of that session's program.", counted(own, "memory", "memories"));
         if own == 0 { text.into() } else { format!("{text}\n{check}") }
     }
 }

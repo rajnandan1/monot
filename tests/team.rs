@@ -313,8 +313,9 @@ impl Person {
         text_of(&child.wait_with_output().unwrap())
     }
 
+    /// The job of a session of Claude Code.
     fn job(&self) {
-        self.feed(&["team", "--job"], &json!({"cwd": self.web.join("src")}));
+        self.feed(&["team", "--job"], &json!({"cwd": self.web.join("src"), "transcript_path": self.root.join("session.jsonl")}));
     }
 
     fn start(&self, sid: &str) -> String {
@@ -1009,7 +1010,7 @@ fn off_takes_out_the_teams_files_and_on_again_gives_the_same_folder() {
     let before = "pick = true\n# the end\n";
     put(&ben.monot().join("extract.toml"), before);
     put(&ben.monot().join("repos").join(WEB).join("own.md"), &gotcha("own"));
-    ben.on();
+    ben.joins();
     let id = ben.folder();
     town.commit(&[(&format!("{WEB}/asha-rao-3f9a1c/note.md"), "100644", gotcha("note").as_bytes())], ASHA_MAIL);
     ben.job();
@@ -1308,6 +1309,13 @@ impl Person {
         path
     }
 
+    /// The turn on in a terminal, and then the first session, whose job checks the memories.
+    fn joins(&self) -> String {
+        let text = self.on();
+        self.job();
+        text
+    }
+
     fn state(&self) -> Value {
         serde_json::from_str(&read(&self.team().join("state.json"))).unwrap()
     }
@@ -1344,10 +1352,10 @@ fn a_memory_goes_to_the_team_and_reaches_the_other_person_under_its_name() {
     asha.gh_user("asha-rao", "private");
     asha.own("export-two-runs", "gotcha", &format!("updated: {SID} 2026-12-31T10:00:00.000Z\n"), "The export test needs two runs on an empty database");
     asha.own("walrus-habit", "preference", "by: you\nwhen: file:src/**\n", "Always use tabs in the walrus");
-    let text = asha.on();
+    let text = asha.joins();
     assert!(text.contains("\n\nAfter each session, Monot sends clear decisions, gotchas and pointers about this code.\n\
         Your habits, rules and global memories stay on this machine, and so does anything Monot is not sure about.\n\
-        Monot checks your 1 memory of this repo now, in the background. This uses your Claude plan.\n\nSee what you sent:  monot team\n"), "{text}");
+        At your next session, Monot checks your 1 memory of this repo in the background. This uses the plan of that session's program.\n\nSee what you sent:  monot team\n"), "{text}");
     assert_eq!(town.sent(&asha), ["export-two-runs"]);
     let path = format!("{WEB}/{}/export-two-runs.md", asha.folder());
     assert_eq!(town.show(&path), "---\nname: export-two-runs\ndescription: The export test needs two runs on an empty database\nmetadata:\n  type: gotcha\n\
@@ -1373,7 +1381,7 @@ fn a_memory_goes_to_the_team_and_reaches_the_other_person_under_its_name() {
     for i in 0..40 {
         ben.own(&format!("note-{i}"), "preference", "", &format!("The linter step {i} runs before the deploy"));
     }
-    ben.on();
+    ben.joins();
     assert_eq!(ben.calls(), Vec::<String>::new(), "a person without a memory that can go asks no model");
     let prompt = ben.feed(&["recall"], &json!({"session_id": "S", "cwd": ben.web, "prompt": "why does the export test need two runs on an empty database"}));
     assert!(prompt.contains("From Asha Rao (asha-rao), a teammate.") && prompt.contains("The export test needs two runs on an empty database"), "{prompt}");
@@ -1383,6 +1391,23 @@ fn a_memory_goes_to_the_team_and_reaches_the_other_person_under_its_name() {
     assert!(text.ends_with("\nYou sent in the last 7 days:\n  export-two-runs   The export test needs two runs on an empty database\nTo take one back, tell your assistant: forget export-two-runs\n\n\
         1 of your memories stays only on this machine.\n"), "{text}");
     assert!(asha.run(&["team", "off"]).1.ends_with("The memories that you sent stay with the team.\n"));
+}
+
+/// A command in a terminal has no session, so it says nothing about the program that may read a memory.
+#[test]
+fn a_job_without_a_session_checks_nothing() {
+    let town = Town::new("terminal");
+    let asha = town.asha();
+    asha.own("fact", "gotcha", "", &alone(1));
+    asha.on();
+    for input in [json!({"cwd": asha.web}), json!({"cwd": asha.web, "transcript_path": null}), json!({"cwd": asha.web, "transcript_path": ""})] {
+        asha.feed(&["team", "--job"], &input);
+        let line = asha.events().pop().unwrap();
+        assert_eq!((&line["failed"], &line["calls"]), (&json!(0), &json!(0)), "{line}");
+    }
+    assert_eq!((asha.calls(), town.sent(&asha)), (vec![], vec![]));
+    asha.job();
+    assert_eq!((asha.calls().len(), town.sent(&asha)), (1, vec!["fact".to_string()]), "the next session checks it");
 }
 
 /// The rules of what stays at home, each with the same memory that goes without it.
@@ -1427,7 +1452,7 @@ fn each_rule_alone_keeps_its_memory_at_home() {
     let at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis();
     put(&asha.monot().join("flags.jsonl"), &format!("{}\n", json!({"at": at as u64 + 60_000, "address": format!("{WEB}/flagged"), "note": "It is wrong."})));
 
-    asha.on();
+    asha.joins();
     let hashed = town.sent(&asha).into_iter().find(|name| name.starts_with("memory-")).unwrap();
     assert_eq!((town.sent(&asha), hashed.len()), (vec!["goes".to_string(), hashed.clone()], 23));
     let calls = asha.calls();
@@ -1453,7 +1478,7 @@ fn a_kept_memory_is_never_asked_again_and_a_changed_one_is() {
         asha.own(&format!("fact-{n}"), "gotcha", "", &alone(n));
     }
     put(&asha.root.join("keep"), "fact-2\n");
-    asha.on();
+    asha.joins();
     assert_eq!((town.sent(&asha), asha.calls().len()), (vec!["fact-1".into(), "fact-3".to_string()], 1));
     fs::remove_file(asha.root.join("keep")).unwrap();
     asha.job();
@@ -1489,7 +1514,7 @@ fn twenty_memories_go_in_one_call() {
     for n in 1..=41 {
         asha.own(&format!("fact-{n}"), "gotcha", "", &alone(n));
     }
-    asha.on();
+    asha.joins();
     let sizes: Vec<usize> = asha.calls().iter().map(|call| call.matches("<item ").count()).collect();
     assert_eq!((sizes, town.sent(&asha).len()), (vec![20, 20, 1], 41));
     assert_eq!(town.commits(), 2, "one commit for the name and one for the memories");
@@ -1507,7 +1532,7 @@ fn a_reply_that_is_not_valid_sends_nothing() {
     let yes = |id: &str| format!("{{\"id\":\"{id}\",\"send\":true,\"why\":\"code\"}}");
     let (one, two) = (yes("one"), yes("two"));
     asha.model("claude", "exit 1");
-    asha.on();
+    asha.joins();
     assert!(asha.status().contains("The check of your new memories got no answer just now. Monot tries again at your next session."), "{}", asha.status());
     let says = |answers: &str| {
         let reply = json!({"type": "result", "is_error": false, "result": answers});
@@ -1555,7 +1580,7 @@ fn a_change_during_the_check_sends_nothing_of_it() {
     let path = asha.own("fact", "gotcha", "", &alone(1));
     asha.own("other", "gotcha", "", &alone(2));
     asha.model("claude", &format!("{SAYS}\nsed -i.bak 's/The walrus/The secret walrus/' '{p}'; rm '{p}.bak'", p = path.display()));
-    asha.on();
+    asha.joins();
     assert_eq!(town.sent(&asha), ["other"]);
     let objects = git(&town.server(), &["cat-file", "--batch-all-objects", "--batch"], b"");
     assert!(!objects.contains("secret walrus"));
@@ -1588,7 +1613,7 @@ fn a_file_that_somebody_took_out_or_changed_goes_again_only_with_a_new_text() {
     for n in 1..=3 {
         asha.own(&format!("fact-{n}"), "gotcha", "", &alone(n));
     }
-    asha.on();
+    asha.joins();
     let folder = format!("{WEB}/{}", asha.folder());
     town.remove(&format!("{folder}/fact-1.md"));
     town.commit(&[(&format!("{folder}/fact-2.md"), "100644", b"cleaned"), (&format!("{folder}/by-hand.md"), "100644", b"left")], "x@example.invalid");
@@ -1633,7 +1658,7 @@ fn a_memory_that_the_team_replaced_is_not_sent_again() {
     let town = Town::new("hidden");
     let asha = town.asha();
     asha.own("fact", "gotcha", "", &alone(1));
-    asha.on();
+    asha.joins();
     let newer = memory("newer", "gotcha", WEB, "team 2027-01-01T00:00:00Z", "The walrus sleeps.").replace("\n---\n\n", &format!("\nreplaces: team/{WEB}/{}/fact\n---\n\n", asha.folder()));
     town.commit(&[(&format!("{WEB}/ben-ito-77b02e/newer.md"), "100644", newer.as_bytes())], "ben@example.invalid");
     asha.own("fact", "gotcha", "", &alone(9));
@@ -1653,7 +1678,7 @@ fn a_wiped_state_sends_nothing_that_was_kept() {
     asha.own("fact-1", "gotcha", "", &alone(1));
     asha.own("fact-2", "gotcha", "", &alone(2));
     put(&asha.root.join("keep"), "fact-2\n");
-    asha.on();
+    asha.joins();
     let (tip, calls) = (town.tip(), asha.calls().len());
     for state in ["", "{not json", "[]", "{\"repos\": 5, \"answers\": [], \"models\": 1}"] {
         put(&asha.team().join("state.json"), state);
@@ -1661,7 +1686,7 @@ fn a_wiped_state_sends_nothing_that_was_kept() {
         assert_eq!((town.tip(), asha.calls().len()), (tip.clone(), calls), "{state:?}");
     }
     fs::remove_dir_all(asha.team()).unwrap();
-    asha.on();
+    asha.joins();
     assert_eq!(asha.calls().len(), calls + 1, "the kept one is asked about again");
     assert_eq!(town.sent(&asha), Vec::<String>::new(), "the other one is with the team under the old folder");
     assert_eq!(town.paths().iter().filter(|p| p.ends_with("fact-1.md")).count(), 1);
@@ -1672,7 +1697,7 @@ fn a_public_memory_repo_gets_nothing() {
     let town = Town::new("public");
     let asha = town.asha();
     asha.gh_user("asha-rao", "private");
-    asha.on();
+    asha.joins();
     asha.gh_user("asha-rao", "public");
     asha.own("fact", "gotcha", "", &alone(1));
     let tip = town.tip();
@@ -1707,7 +1732,7 @@ fn no_lock_of_the_memories_is_held_during_the_check() {
     asha.own("fact", "gotcha", "", &alone(1));
     let (held, home) = (asha.root.join("held"), asha.monot());
     asha.model("claude", &format!("find '{}' -name '*lock*' -type f | grep -v '/team/' | while read -r l; do perl -e 'use Fcntl \":flock\"; open F, \">>\", $ARGV[0]; exit !flock(F, LOCK_EX|LOCK_NB)' \"$l\" && echo free || echo \"held $l\"; done > '{}'\n{SAYS}", home.display(), held.display()));
-    asha.on();
+    asha.joins();
     assert_eq!(town.sent(&asha), ["fact"]);
     assert!(read(&held).contains("free") && !read(&held).contains("held"), "{}", read(&held));
 }
@@ -1722,7 +1747,7 @@ fn a_memory_like_one_of_the_team_stays_at_home_without_an_answer() {
     asha.own("marked", "gotcha", "team: no\n", "The seal importer drops empty rows");
     asha.own("near-marked", "gotcha", "", "The seal importer drops rows that are empty");
     asha.own("fact", "gotcha", "", &alone(1));
-    asha.on();
+    asha.joins();
     assert_eq!((town.sent(&asha), asha.calls()[0].matches("<item ").count()), (vec!["fact".to_string()], 1));
     town.remove(&hers);
     asha.job();
@@ -1744,7 +1769,7 @@ fn a_model_that_was_not_tested_gets_the_test_first() {
     asha.own("fact", "gotcha", "", &alone(1));
     put(&asha.monot().join("extract.toml"), "model = \"claude-other\"\n");
     // It sends everything.
-    asha.on();
+    asha.joins();
     let calls = asha.calls();
     assert_eq!(calls.iter().map(|call| call.matches("<item ").count()).collect::<Vec<_>>(), [20, 20], "the test alone");
     assert!(!calls.concat().contains(&alone(1)), "a model that did not pass reads no memory");
@@ -1796,7 +1821,7 @@ fn without_extraction_nothing_goes_and_the_team_still_arrives() {
     let asha = town.asha();
     put(&asha.monot().join("extract.toml"), "extract = false\n");
     asha.own("fact", "gotcha", "", &alone(1));
-    let text = asha.on();
+    let text = asha.joins();
     assert!(text.contains("\n\nMonot sends nothing from this machine, because extract = false is in extract.toml.\n\n") && !text.contains("After each session"), "{text}");
     town.commit(&[(&format!("{WEB}/ben-ito-77b02e/note.md"), "100644", gotcha("note").as_bytes())], "ben@example.invalid");
     asha.job();
@@ -1810,7 +1835,7 @@ fn without_extraction_nothing_goes_and_the_team_still_arrives() {
 fn a_push_that_another_person_beat_reads_the_memories_again() {
     let town = Town::new("beaten");
     let asha = town.asha();
-    asha.on();
+    asha.joins();
     let path = asha.own("fact", "gotcha", "", &alone(1));
     asha.own("other", "gotcha", "", &alone(2));
     let once = asha.root.join("once");
@@ -1826,7 +1851,7 @@ fn a_push_that_another_person_beat_reads_the_memories_again() {
 fn a_kill_while_sending_sends_nothing_twice() {
     let town = Town::new("kill-send");
     let asha = town.asha();
-    asha.on();
+    asha.joins();
     let (real, count) = (std::env::var("PATH").unwrap(), asha.root.join("count"));
     let mut kills = 0;
     for n in 1.. {
