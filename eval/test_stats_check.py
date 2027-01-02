@@ -68,6 +68,15 @@ class StatsCheck(unittest.TestCase):
         self.assertEqual((day["read"], day["total"], day["models"]), (90, 100, {"model-a": 1}))
         self.assertEqual((r["over"], r["uses_differences"]), ([], []))
 
+    def test_a_day_with_opencode_sessions_compares_claude_code_only(self):
+        row = dict(day="2026-01-05", cached_input=dict(read=120, total=150),
+                   models={"model-a": dict(sessions=3), "model-oc": dict(sessions=1)},
+                   opencode=dict(cached_input=dict(read=30, total=50),
+                                 models={"model-a": dict(sessions=2), "model-oc": dict(sessions=1)}))
+        claude = stats_check.claude_of(row)
+        self.assertEqual((claude["cached_input"], claude["models"]),
+                         (dict(read=90, total=100), {"model-a": dict(sessions=1)}))
+
     def test_an_identifier_inside_a_longer_one_of_the_prompt_is_a_use(self):
         longer = PROMPT.replace("/pull/345", "/pull/3456")
         with mock.patch(__name__ + ".PROMPT", longer):

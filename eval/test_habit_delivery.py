@@ -77,7 +77,7 @@ class Budget(Runs):
                 t.join()
         self.assertEqual(len(attempts), 5)
         self.assertEqual(len(started), 2)
-        self.assertEqual(m.IN_FLIGHT[0], 0)
+        self.assertEqual(m.hn.IN_FLIGHT[0], 0)
 
     def test_a_probe_past_the_cap_starts_no_call(self):
         with mock.patch.object(m, "spent", lambda ledger: 0.0), mock.patch.object(m, "session") as s, \

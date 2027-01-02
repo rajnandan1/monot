@@ -79,9 +79,16 @@ ELIGIBLE = {("earlier", "2026-01-05T10:00:00Z"), ("earlier", "2026-01-05T10:10:0
 INDEX = "- ABC-12 exports\n- see PR #345\n"
 
 
+def temp_dir(case, **kw):
+    """A temporary folder that goes when the test `case` ends."""
+    path = tempfile.mkdtemp(**kw)
+    case.addCleanup(shutil.rmtree, path, ignore_errors=True)
+    return path
+
+
 class HarnessTest(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.mkdtemp()
+        tmp = temp_dir(self)
         harness.PROJECTS, harness.EVAL, harness.CASES = os.path.join(tmp, "projects"), os.path.join(tmp, "eval"), 4
         for sid, lines in (("earlier", EARLIER), ("new", NEW), ("hop", HOP), ("later", LATER), ("headless", HEADLESS)):
             os.makedirs(os.path.join(harness.PROJECTS, "-w-app"), exist_ok=True)
@@ -196,7 +203,7 @@ class HarnessTest(unittest.TestCase):
         with open(os.path.join(home, "global", "kiwi.md"), "w") as fh:  # with no memory to list, a pick job makes no call
             fh.write("---\nname: kiwi\ndescription: Kiwis are green\nmetadata:\n  type: project\n  source: made-up 2026-01-01T00:00:00Z\n---\n\n"
                      "Kiwis are green.\n")
-        fake = tempfile.mkdtemp()
+        fake = temp_dir(self)
         with open(os.path.join(fake, "claude"), "w") as fh:
             fh.write("#!/bin/sh\nexit 1\n")
         os.chmod(os.path.join(fake, "claude"), 0o755)
@@ -349,7 +356,7 @@ class HarnessTest(unittest.TestCase):
                       "a queued line past the window does not drop a turn")
 
     def test_scan_keeps_queued_times_out_of_the_turns(self):
-        path = os.path.join(tempfile.mkdtemp(), "q.jsonl")
+        path = os.path.join(temp_dir(self), "q.jsonl")
         with open(path, "w") as fh:
             fh.writelines(json.dumps(o) + "\n" for o in (
                 user("2026-01-08T09:00:00Z", "fix the export", "feat-a"),
@@ -533,10 +540,10 @@ class HarnessTest(unittest.TestCase):
     def checkout_with_memories(self):
         """A repo folder with `src/export.py`, and its built-in memory: one export fact and 40 fillers. Monot's home is
         an empty folder, so no global memory of this machine joins them."""
-        home = unittest.mock.patch.dict(os.environ, MONOT_HOME=tempfile.mkdtemp())
+        home = unittest.mock.patch.dict(os.environ, MONOT_HOME=temp_dir(self))
         home.start()
         self.addCleanup(home.stop)
-        tmp = tempfile.mkdtemp(dir="/var/tmp")
+        tmp = temp_dir(self, dir="/var/tmp")
         os.makedirs(os.path.join(tmp, ".git"))
         with open(os.path.join(tmp, ".git", "config"), "w") as fh:
             fh.write('[remote "origin"]\n\turl = git@github.com:someone/app.git\n')
@@ -609,7 +616,7 @@ class HarnessTest(unittest.TestCase):
         self.addCleanup(server.shutdown)
         self.addCleanup(setattr, harness, "PICK_WAIT", harness.PICK_WAIT)
         harness.PICK_WAIT = 30
-        fake = tempfile.mkdtemp()
+        fake = temp_dir(self)
         with open(os.path.join(fake, "claude"), "w") as fh:
             fh.write("#!%s\nimport json, sys, urllib.request\n"
                      "sent = json.dumps(dict(args=sys.argv[1:], stdin=sys.stdin.read())).encode()\n"
@@ -671,7 +678,7 @@ class HarnessTest(unittest.TestCase):
                          "the made-up claude reads the real login through the link")
 
     def test_a_plan_provider_case_home(self):
-        orhome, fake, empty, out = tempfile.mkdtemp(), tempfile.mkdtemp(), tempfile.mkdtemp(), tempfile.mkdtemp()
+        orhome, fake, empty, out = temp_dir(self), temp_dir(self), temp_dir(self), temp_dir(self)
         eval_dir = unittest.mock.patch.object(harness, "EVAL", os.path.join(orhome, "eval"))
         eval_dir.start()
         self.addCleanup(eval_dir.stop)
@@ -730,7 +737,7 @@ class HarnessTest(unittest.TestCase):
 
     def test_a_removed_worktree_finds_its_main_checkout(self):
         self.addCleanup(setattr, harness, "HOME", harness.HOME)
-        harness.HOME = tempfile.mkdtemp()
+        harness.HOME = temp_dir(self)
         for repo, url in (("app", "git@github.com:someone/app.git"), ("other", "git@github.com:someone/other.git")):
             os.makedirs(os.path.join(harness.HOME, "Code", repo, ".git"))
             with open(os.path.join(harness.HOME, "Code", repo, ".git", "config"), "w") as fh:
@@ -895,7 +902,7 @@ class HarnessTest(unittest.TestCase):
         def line(n, content, **more):
             return dict(type="user", timestamp="2026-01-05T10:%02d:00Z" % n, message=dict(content=content), **more)
         notice = "You have 1 orchestration message. Run `orca orchestration check`."
-        path = os.path.join(tempfile.mkdtemp(), "made-up.jsonl")
+        path = os.path.join(temp_dir(self), "made-up.jsonl")
         with open(path, "w") as fh:
             fh.writelines(json.dumps(o) + "\n" for o in (
                 line(0, "Watch the made-up build"),
@@ -932,7 +939,7 @@ class HarnessTest(unittest.TestCase):
         self.assertEqual(harness.reply_before(s, "t5"), "Still running.")
 
     def test_daily_rows_of_the_made_up_home(self):
-        copy = os.path.join(tempfile.mkdtemp(), "daily")
+        copy = os.path.join(temp_dir(self), "daily")
         shutil.copytree(os.path.join(REPO, "tests", "daily"), copy)
         home = os.path.join(copy, "home")
         out = subprocess.run([sys.executable, os.path.join(REPO, "eval", "harness.py"), "daily", "--home",
@@ -1200,7 +1207,7 @@ class HarnessTest(unittest.TestCase):
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "w") as fh:
                 fh.write(text)
-        main = tempfile.mkdtemp()
+        main = temp_dir(self)
         os.makedirs(os.path.join(main, ".git"))
         with open(os.path.join(main, ".git", "config"), "w") as fh:
             fh.write('[remote "origin"]\n\turl = git@github.com:someone/new-name.git\n')
@@ -1242,7 +1249,7 @@ class HarnessTest(unittest.TestCase):
             self.assertEqual(harness.pick_cap(toml + line), want, line)
 
     def test_the_replay_waits_for_a_pick_below_the_pick_cap(self):
-        orhome = tempfile.mkdtemp()
+        orhome = temp_dir(self)
         binary = os.path.join(orhome, "monot")
         with open(binary, "w") as fh:
             fh.write("#!/bin/sh\ncat >/dev/null\n")
@@ -1252,7 +1259,7 @@ class HarnessTest(unittest.TestCase):
         waited = []
         wait = lambda log, sid: waited.append(sid) or dict(event="pick", session=sid, memory=None, skip="error", cost=0)
         toml = 'provider = "claude-code"\nmodel = "made-up"\n'
-        fake = tempfile.mkdtemp()
+        fake = temp_dir(self)
         with open(os.path.join(fake, "claude"), "w") as fh:
             fh.write("#!/bin/sh\nexit 1\n")
         os.chmod(os.path.join(fake, "claude"), 0o755)
@@ -1289,7 +1296,7 @@ class HarnessTest(unittest.TestCase):
             self.assertEqual(json.load(fh)["folder"], "/run/folders/abc", "the queue entry names the session's folder")
 
     def test_extraction_replay_gives_each_session_its_folder_as_it_stood(self):
-        main, run = tempfile.mkdtemp(), tempfile.mkdtemp()
+        main, run = temp_dir(self), temp_dir(self)
         env = dict(os.environ, GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="test@example.invalid",
                    GIT_COMMITTER_NAME="Test", GIT_COMMITTER_EMAIL="test@example.invalid")
 
