@@ -74,15 +74,30 @@ struct Answer {
     why: &'static str,
 }
 
+/// A reply as the schema asks for it. A key that stands twice or that the schema does not have is an error.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reply {
+    answers: Vec<Said>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Said {
+    id: String,
+    send: bool,
+    why: String,
+}
+
 /// The answers in the order of the items, or None when the reply does not hold exactly one valid answer for each.
 fn answers(reply: &str, items: &[Item]) -> Option<Vec<Answer>> {
-    let reply: Value = serde_json::from_str(reply).ok()?;
+    let reply: Reply = serde_json::from_str(reply).ok()?;
     let mut found = BTreeMap::new();
-    for answer in reply["answers"].as_array()? {
-        let why = WHY.into_iter().find(|why| answer["why"] == *why)?;
+    for said in reply.answers {
+        let why = WHY.into_iter().find(|why| said.why == *why)?;
         // An answer that says "send" and gives a reason to keep is no clear "send".
-        let send = answer["send"].as_bool()? && why == "code";
-        if found.insert(answer["id"].as_str()?, Answer { send, why }).is_some() {
+        let send = said.send && why == "code";
+        if found.insert(said.id, Answer { send, why }).is_some() {
             return None;
         }
     }
@@ -351,6 +366,18 @@ mod tests {
         assert_eq!(answers_of("[]", &items), None);
         assert_eq!(answers_of("{\"answers\": [", &items), None);
     }
+
+    #[test]
+    fn a_reply_with_a_key_twice_or_with_another_key_is_not_valid() {
+        let sends = |reply: &str| answers(reply, &[item("a")]).map(|all| all[0].send);
+        assert_eq!(sends(r#"{"answers":[{"id":"a","send":true,"why":"code"}]}"#), Some(true));
+        for reply in [r#"{"answers":[{"id":"a","send":false,"send":true,"why":"code"}]}"#, r#"{"answers":[{"id":"a","send":true,"why":"habit","why":"code"}]}"#,
+                      r#"{"answers":[{"id":"b","id":"a","send":true,"why":"code"}]}"#, r#"{"answers":[],"answers":[{"id":"a","send":true,"why":"code"}]}"#,
+                      r#"{"answers":[{"id":"a","send":true,"why":"code","note":"x"}]}"#, r#"{"answers":[{"id":"a","send":true,"why":"code"}],"done":true}"#] {
+            assert_eq!(sends(reply), None, "{reply}");
+        }
+    }
+
 
     #[test]
     fn no_text_can_look_like_the_frame_of_an_item() {
