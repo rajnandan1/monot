@@ -2681,3 +2681,70 @@ fn a_correction_takes_the_place_of_a_teammates_memory() {
     assert!(text.starts_with(&format!("Already stored as {WEB}/three-runs")) && text.contains("for the team"), "{text}");
     assert!(read(&ben.monot().join("repos").join(WEB).join("three-runs.md")).contains(&format!("\nreplaces: {}\n", asha.address("four"))));
 }
+
+// What comes to rest, what stays, and what comes back.
+
+fn cy(town: &Town) -> Person {
+    town.person("Cy Doe", "cy@example.invalid")
+}
+
+/// Runs the jobs of these people in turn until three rounds change nothing on the server, and gives the number of rounds.
+fn rest(town: &Town, people: &[&Person]) -> usize {
+    let (mut quiet, mut rounds) = (0, 0);
+    while quiet < 3 {
+        let tip = town.tip();
+        people.iter().for_each(|p| p.job());
+        quiet = if town.tip() == tip { quiet + 1 } else { 0 };
+        rounds += 1;
+        assert!(rounds < 12, "no rest: {:?}", people.iter().map(|p| town.sent(p)).collect::<Vec<_>>());
+    }
+    rounds
+}
+
+/// Asha's memory a, Ben's newer b with the line for a, and a third person.
+fn replaced(name: &str) -> (Town, Person, Person, Person) {
+    let (town, asha, ben) = pair_of(name);
+    let carla = cy(&town);
+    asha.own("a", "gotcha", "", TWO);
+    asha.job();
+    ben.says("outdated", "three runs");
+    ben.own("b", "gotcha", &format!("updated: {SID} 2026-12-31T00:00:00.000Z\n"), THREE);
+    ben.job();
+    asha.job();
+    carla.joins();
+    let his = ben.address("b");
+    assert_eq!((asha.sees(), ben.sees(), carla.sees()), (vec![his.clone()], vec![mine("b")], vec![his]));
+    (town, asha, ben, carla)
+}
+
+#[test]
+fn a_removed_or_flagged_memory_gives_the_one_back_that_it_replaced() {
+    let (town, asha, ben, carla) = replaced("gives-back");
+    let (a, b) = (asha.address("a"), ben.address("b"));
+    let (text, err, _) = asha.tool("flag", json!({"address": b, "note": "Two runs are right."}));
+    assert!(!err, "{text}");
+    assert_eq!((asha.sees(), carla.sees()), (vec![mine("a")], vec![b.clone()]), "a flag counts on one machine");
+    carla.forgets(&b);
+    for p in [&asha, &ben] {
+        p.job();
+    }
+    assert_eq!((asha.sees(), ben.sees(), carla.sees()), (vec![mine("a")], vec![a.clone()], vec![a.clone()]));
+    rest(&town, &[&asha, &ben, &carla]);
+    assert_eq!((asha.sees(), ben.sees(), carla.sees()), (vec![mine("a")], vec![a.clone()], vec![a]));
+}
+
+/// A file that a person wrote by hand has no line with its time, so the time of the file counts, with its milliseconds.
+#[test]
+fn a_memory_without_a_time_of_its_own_goes_out_of_sight_too() {
+    let town = Town::new("no-time");
+    let (asha, ben) = (town.asha(), town.ben());
+    asha.own("a", "gotcha", "", TWO);
+    asha.joins();
+    let path = ben.own("b", "gotcha", "", THREE);
+    let text: Vec<String> = read(&path).lines().filter(|l| !l.starts_with("source:") && !l.starts_with("turn:")).map(String::from).collect();
+    put(&path, &text.join("\n"));
+    fs::File::options().write(true).open(&path).unwrap().set_modified(UNIX_EPOCH + Duration::from_millis(1_797_700_000_123)).unwrap();
+    ben.says("outdated", "walrus");
+    ben.joins();
+    assert_eq!((ben.hidden(), ben.sees()), (vec![ben.address("b")], vec![asha.address("a")]));
+}

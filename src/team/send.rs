@@ -777,7 +777,7 @@ mod tests {
         let none = String::new;
         Candidate {
             id: 1, address: "github.com/acme/web/fact".into(), bm25: 0.0, text_hash: crate::fnv(text), kind: none(), date: none(), source: none(), updated: none(), expires: none(),
-            name: none(), description: none(), body: none(), mtime: 0, flag: None, never_used: false, github: none(), author: None, hidden: false,
+            name: none(), description: none(), body: none(), mtime: 0, flag: None, never_used: false, github: none(), author: None, hidden: false, removed: false,
         }
     }
 

@@ -147,6 +147,8 @@ pub struct Candidate {
     pub author: Option<Author>,
     /// Another memory replaces this one, or a removal file takes it away.
     pub hidden: bool,
+    /// A removal file takes it away.
+    pub removed: bool,
 }
 
 impl Candidate {
@@ -505,6 +507,8 @@ pub struct Index {
     authors: HashMap<String, Author>,
     /// The team addresses that a file of the synced scopes hides, each with the latest time of such a file.
     hides: HashMap<String, i64>,
+    /// The team addresses that a person took away, each with the latest time of such a removal.
+    removed: HashMap<String, i64>,
     /// The id of the own folder in the team memory, or empty.
     own: String,
 }
@@ -517,6 +521,7 @@ impl Index {
             home: home.into(),
             authors: HashMap::new(),
             hides: HashMap::new(),
+            removed: HashMap::new(),
             own: String::new(),
         };
         let tx = ix.write()?;
@@ -595,15 +600,18 @@ impl Index {
         Ok(())
     }
 
-    /// Keeps the latest time at which a file hides each address. A file never hides itself.
-    fn hide(&mut self, hiding: Vec<(String, String, i64)>) {
-        self.hides.clear();
-        for (source, target, at) in hiding {
-            if target != source && Some(&target) != self.sent_as(&source).as_ref() {
-                let latest = self.hides.entry(target).or_insert(at);
-                *latest = at.max(*latest);
-            }
-        }
+    /// Keeps the latest time at which a file hides each address. A file never hides itself. Nor does a memory hide one that a
+    /// removal or a flag of this machine takes out of sight. One that another memory replaced still does, because the newest
+    /// of the three says so.
+    fn hide(&mut self, hiding: Vec<Hiding>) {
+        let (removals, lines): (Vec<Hiding>, Vec<Hiding>) = hiding.into_iter().partition(|h| h.removal);
+        let removed = latest(removals.iter());
+        let counts = |h: &&Hiding| {
+            let names = [Some(h.source.clone()), self.sent_as(&h.source)];
+            !h.flagged && names.iter().flatten().all(|name| *name != h.target && !is_since(&removed, name, h.at))
+        };
+        self.hides = latest(lines.iter().filter(counts));
+        self.removed = removed;
     }
 
     /// The address in the team memory that an own memory of a repo has once it is sent.
@@ -612,13 +620,12 @@ impl Index {
         (!self.own.is_empty() && repo != "global" && !repo.starts_with("builtin/")).then(|| format!("team/{repo}/{}/{}", self.own, sent_stem(stem)))
     }
 
-    /// Does another file take this memory's place, or take it away, at the memory's own time or later? An own memory of
-    /// a type that is never sent has no address in the team memory, so no teammate can hide it.
-    fn is_hidden(&self, c: &Candidate, at: i64) -> bool {
-        let by = |address: &str| self.hides.get(address).is_some_and(|time| *time >= at);
+    /// Does one of these files take the memory out of sight, at the memory's own time or later? An own memory of a type that is
+    /// never sent has no address in the team memory, so no teammate can hide it.
+    fn is_out(&self, files: &HashMap<String, i64>, c: &Candidate, at: i64) -> bool {
         match &c.author {
-            Some(_) => by(&c.address),
-            None => SENT_KINDS.contains(&c.kind.as_str()) && self.sent_as(&c.address).is_some_and(|a| by(&a)),
+            Some(_) => is_since(files, &c.address, at),
+            None => SENT_KINDS.contains(&c.kind.as_str()) && self.sent_as(&c.address).is_some_and(|a| is_since(files, &a, at)),
         }
     }
 
@@ -726,7 +733,8 @@ impl Index {
         let own = own_time(&c.source, &c.updated, file);
         c.github = self.checks.status(&c.address, &c.text(), file, own, github::STATUS_CHARS);
         c.author = c.address.rfind('/').and_then(|end| self.authors.get(&c.address[..=end])).cloned();
-        c.hidden = self.is_hidden(&c, own);
+        c.removed = self.is_out(&self.removed, &c, own);
+        c.hidden = c.removed || self.is_out(&self.hides, &c, own);
         Ok(c)
     }
 
@@ -1010,10 +1018,45 @@ fn drop_gone_folders(db: &Connection) -> rusqlite::Result<()> {
     drop_rows(db, "dir", gone.iter())
 }
 
-/// The files of the scopes that hide a team address: each one's own address, the address that it hides and its time.
-fn hiding(db: &Connection, scopes: &[Scope]) -> rusqlite::Result<Vec<(String, String, i64)>> {
-    db.prepare("SELECT source, target, at FROM hides WHERE dir IN (SELECT value FROM json_each(?1)) AND target LIKE 'team/%'")?
-        .query_map([dirs(scopes)], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+/// A file of the scopes that hides a team address.
+struct Hiding {
+    /// The file's own address.
+    source: String,
+    target: String,
+    at: i64,
+    /// Whether a person took the memory away for the team. Else another memory takes its place.
+    removal: bool,
+    /// Whether a flag of this machine holds for the file.
+    flagged: bool,
+}
+
+/// The latest time for each address that these files hide.
+fn latest<'a>(hiding: impl Iterator<Item = &'a Hiding>) -> HashMap<String, i64> {
+    let mut all = HashMap::new();
+    for h in hiding {
+        let latest = all.entry(h.target.clone()).or_insert(h.at);
+        *latest = h.at.max(*latest);
+    }
+    all
+}
+
+/// Whether one of the files hides the address at this time or later. The files name whole seconds, and a memory without a
+/// time of its own has the one of its file, in milliseconds.
+fn is_since(files: &HashMap<String, i64>, address: &str, at: i64) -> bool {
+    files.get(address).is_some_and(|time| time.div_euclid(1000) >= at.div_euclid(1000))
+}
+
+/// The files of the scopes that hide a team address.
+fn hiding(db: &Connection, scopes: &[Scope]) -> rusqlite::Result<Vec<Hiding>> {
+    let now = crate::now_ms() as i64;
+    let removals: Vec<String> = scopes.iter().filter(|s| s.holds == Holds::Removals && !s.dir.ends_with("hidden")).map(|s| s.dir.to_string_lossy().into()).collect();
+    db.prepare("SELECT h.source, h.target, h.at, h.dir, h.mtime, g.at FROM hides h LEFT JOIN flags g ON g.address = h.source
+                WHERE h.dir IN (SELECT value FROM json_each(?1)) AND h.target LIKE 'team/%'")?
+        .query_map([dirs(scopes)], |r| {
+            let (mtime, flag): (i64, Option<i64>) = (r.get(4)?, r.get(5)?);
+            let flagged = flag.is_some_and(|at| flag_holds(at, mtime / 1_000_000, now));
+            Ok(Hiding { source: r.get(0)?, target: r.get(1)?, at: r.get(2)?, removal: removals.contains(&r.get(3)?), flagged })
+        })?
         .collect()
 }
 
@@ -1037,6 +1080,7 @@ fn candidate(r: &rusqlite::Row) -> rusqlite::Result<Candidate> {
         github: String::new(),
         author: None,
         hidden: false,
+        removed: false,
     })
 }
 
@@ -1522,6 +1566,7 @@ fn cut(s: &str, n: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
     fn candidate(description: &str, body: &str) -> Candidate {
         Candidate {
@@ -1543,6 +1588,7 @@ mod tests {
             github: String::new(),
             author: None,
             hidden: false,
+            removed: false,
         }
     }
 
@@ -2237,6 +2283,51 @@ mod tests {
         t.put("team/r/web/asha-rao-3f9a1c/removed/x.md", "---\nremoves: team/r/web/asha-rao-3f9a1c/hers\nsource: team 2026-12-20T00:00:00Z\n---\n");
         time();
         assert_eq!(t.hidden().1, hers);
+        fs::remove_dir_all(t.0).unwrap();
+    }
+
+    /// Of three memories in a row, the one in the middle hides the first one as long as no person took it out of sight.
+    #[test]
+    fn team_memory_hides_none_once_a_removal_or_a_flag_takes_it_away() {
+        let t = Team::new("team-row");
+        let [hers, newest] = ["hers", "newest"].map(|stem| format!("team/r/web/asha-rao-3f9a1c/{stem}"));
+        let removes = |target: &str, day: &str| t.put("team/r/web/asha-rao-3f9a1c/removed/x.md", &format!("---\nremoves: {target}\nsource: team {day}T00:00:00Z\n---\n"));
+        let flag = |address: &str, at: i64| Index::open(&t.0).unwrap().flag(address, at, "wrong").unwrap();
+        // The one in the middle is an own memory or one of a teammate.
+        for (middle, file) in [("team/r/web/ben-ito-77b02e/mine", "repos/r/web/mine"), ("team/r/web/cy-doe-9d8e7f/middle", "team/r/web/cy-doe-9d8e7f/middle")] {
+            let address = file.strip_prefix("repos/").unwrap_or(file).to_string();
+            let both = BTreeSet::from([hers.clone(), address.clone()]);
+            let middle_only = BTreeSet::from([address.clone()]);
+            let rows = || BTreeSet::from_iter(t.hidden().1);
+            t.memory(file, "2026-12-25", &format!("replaces: {hers}\n"));
+            t.memory(&newest, "2026-12-30", &format!("replaces: {middle}\n"));
+            assert_eq!(rows(), both, "a replaced one still hides");
+            removes(middle, "2026-12-24");
+            assert_eq!(rows(), both, "a removal of an older text");
+            removes(middle, "2026-12-25");
+            assert_eq!(rows(), middle_only, "a removal");
+            fs::remove_dir_all(t.0.join("team/r/web/asha-rao-3f9a1c/removed")).unwrap();
+            let now = crate::now_ms() as i64;
+            flag(&address, now);
+            assert_eq!(rows(), middle_only, "a flag");
+            flag(&address, now - FLAG_MS);
+            assert_eq!(rows(), both, "a flag that ended");
+            t.memory(file, "2026-12-25", "");
+        }
+        fs::remove_dir_all(t.0).unwrap();
+    }
+
+    /// A memory without a line for its time has the one of its file, and the file that hides it names whole seconds.
+    #[test]
+    fn team_files_hide_a_memory_within_its_second() {
+        let t = Team::new("team-second");
+        let path = t.0.join("repos/r/web/mine.md");
+        t.put("repos/r/web/mine.md", "---\nmetadata:\n  type: gotcha\n---\n\nb\n");
+        for (ms, hidden) in [(1_797_724_800_999, 1), (1_797_724_801_000, 0)] {
+            fs::File::options().write(true).open(&path).unwrap().set_modified(UNIX_EPOCH + std::time::Duration::from_millis(ms)).unwrap();
+            t.memory("team/r/web/asha-rao-3f9a1c/newer", "2026-12-20", MINE);
+            assert_eq!(t.hidden().1.len(), hidden, "{ms}");
+        }
         fs::remove_dir_all(t.0).unwrap();
     }
 
