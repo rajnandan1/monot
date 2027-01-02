@@ -297,7 +297,7 @@ A fact that is so close to a text given to the `remember` tool that the tool doe
 _Avoid_: duplicate, similar memory, candidate (that is what recall and dedupe compare)
 
 **Replaced copy**:
-The old text of a fact that dedupe, a `remember` call with `replaces` or a restore rewrote, kept beside it as `replaced/<stem>.<UTC second>.md`. A `recall` of the address shows the descriptions of up to 3 replaced copies after the current text, newest first. `monot restore <address>` lists a fact's replaced copies and puts one back; the text it overwrites becomes a replaced copy too. Forget deletes them with the fact.
+The old text of a fact that dedupe, a `remember` call with `replaces` or a restore rewrote, kept beside it as `replaced/<stem>.<UTC second>.md`. A `recall` of the address shows the descriptions of up to 3 replaced copies after the current text, newest first. `monot restore <address>` lists a fact's replaced copies and puts one back; the text it overwrites becomes a replaced copy too, and the command then lists the copies with their new numbers. Forget deletes them with the fact.
 _Avoid_: backup, version, history
 
 **Flag**:

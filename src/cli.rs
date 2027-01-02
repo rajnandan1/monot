@@ -142,9 +142,12 @@ pub fn restore(
         saved = format!(" Its text before the restore is in {}.", backup.display());
     }
     crate::write_atomic(&path, &text).map_err(|e| e.to_string())?;
+    // The text that was just saved is now copy 1, so the numbers from before this restore name other copies.
+    let (_, now) = self::copies(&path);
     Ok(format!(
-        "Restored {address} from {}.{saved}\n",
-        chosen.display()
+        "Restored {address} from {}.{saved}\nThe copies have new numbers:\n{}",
+        chosen.display(),
+        copy_lines(&stem, &now)
     ))
 }
 
@@ -595,6 +598,25 @@ mod tests {
                 .unwrap()
                 .starts_with("1  2025-12-03T00:02:00Z-2  Deploy with alpha\n")
         );
+        fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn a_restore_prints_the_copies_with_their_new_numbers() {
+        let (tmp, home, _) = world("renumber");
+        let dir = home.join("repos").join(ID);
+        fs::create_dir_all(dir.join("replaced")).unwrap();
+        fs::write(dir.join("deploy.md"), fact("Deploy with beta", "Use beta.")).unwrap();
+        fs::write(dir.join("replaced").join(copy_name("deploy", T0)), fact("Deploy with alpha", "Use alpha.")).unwrap();
+        let address = format!("{ID}/deploy");
+        let done = restore(&address, Some("1"), &home, &tmp, T0 + 60).unwrap();
+        let (first, rest) = done.split_once('\n').unwrap();
+        assert!(first.starts_with(&format!("Restored {address} from ")), "{done}");
+        assert_eq!(
+            rest,
+            "The copies have new numbers:\n1  2025-12-03T00:01:00Z  Deploy with beta\n2  2025-12-03T00:00:00Z  Deploy with alpha\n"
+        );
+        assert!(rest.ends_with(&restore(&address, None, &home, &tmp, T0 + 60).unwrap()), "the numbers that --to takes next");
         fs::remove_dir_all(tmp).unwrap();
     }
 
