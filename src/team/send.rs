@@ -12,6 +12,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
+/// The secret scan skips a line with this mark.
+const MARK: &str = "gitleaks:allow";
+
 /// The words of a memory, for the word measure of `remember`.
 type Words = [BTreeSet<String>; 2];
 
@@ -100,9 +103,19 @@ impl Gate<'_> {
         (clean && item.fits()).then_some(Outgoing { item, file })
     }
 
-    /// The secret scan, also of a line that a person marked as no secret: the mark says nothing about a team.
+    /// The secret scan. The mark of a person for a line without a secret says nothing about a team, so the scan reads the
+    /// text without it, also where it stands in the middle of a word. Nor may a character that nobody sees split a secret.
     fn holds_secret(&self, text: &str) -> bool {
-        !self.scanner.redact(&text.replace("gitleaks:allow", "")).1.is_empty()
+        let mut forms = BTreeSet::new();
+        for text in [text.to_string(), check::seen(text)] {
+            forms.insert(text.replace(MARK, " "));
+            let mut joined = text;
+            while joined.contains(MARK) {
+                joined = joined.replace(MARK, "");
+            }
+            forms.insert(joined);
+        }
+        forms.iter().any(|text| !self.scanner.redact(text).1.is_empty())
     }
 
     /// Whether a text names this person, this machine or a session that the memory comes from.
@@ -499,6 +512,20 @@ mod tests {
         assert!(gate(vec![String::new()]).is_personal("any text", &Memory::default()));
         assert!(gate(vec!["/home/dev".into()]).is_personal("see /HOME/dev/web", &Memory::default()));
         assert!(!gate(vec!["/home/dev".into()]).is_personal("see /home/", &Memory::default()));
+    }
+
+    /// A person writes the mark for a scan on their own machine, and a text can hold it in any form.
+    #[test]
+    fn no_mark_and_no_unseen_character_hides_a_secret() {
+        let token = format!("ghp_{}", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8");
+        let (start, end) = token.split_at(15);
+        let holds = |text: &str| gate(vec![]).holds_secret(text);
+        for text in [token.clone(), format!("{token} gitleaks:allow"), format!("{token} gitleaks:gitleaks:allowallow"), format!("{token} gitleaks:gitleaks:gitleaks:allowallowallow"),
+                     format!("{start}gitleaks:allow{end}"), format!("{start}gitleaks:gitleaks:allowallow{end}"), format!("{token}gitleaks:allowed"), format!("{start}\u{200b}{end}"),
+                     format!("{start}\u{2060}{end} gitleaks:\u{200b}allow")] {
+            assert!(holds(&text), "{text:?}");
+        }
+        assert!(!holds("The line ends with gitleaks:allow") && !holds(start));
     }
 
     /// The id of a session in a text leads to it. A short word before the time is a common word, such as `you`.

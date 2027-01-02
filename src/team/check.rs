@@ -59,10 +59,13 @@ impl Item {
 
     /// Whether the text can stand in an item. One that looks like the end of its item could speak for the next one.
     pub fn fits(&self) -> bool {
-        // A character that shows as nothing can stand between the letters.
-        let seen = |text: &str| text.chars().filter(|c| c.is_ascii() || c.is_alphanumeric()).collect::<String>();
         !FRAME.is_match(&seen(&self.description)) && !FRAME.is_match(&seen(&self.body))
     }
+}
+
+/// The text without the characters that show as nothing, which can stand between the letters of a word.
+pub(super) fn seen(text: &str) -> String {
+    text.chars().filter(|c| c.is_ascii() || c.is_alphanumeric()).collect()
 }
 
 #[derive(Clone, Debug, PartialEq)]
