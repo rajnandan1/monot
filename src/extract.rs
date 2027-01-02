@@ -887,7 +887,7 @@ fn extract(sid: &str, e: &Entry, s: &Settings, scanner: &scan::Scanner) -> Resul
     let (text, marked) = fit.ok_or_else(|| Fail::Strike("context length".into()))?;
     let text = redacted(scanner, sid, "extract", &text);
     let date = match last_time(to).filter(|_| e.opencode()) {
-        Some(ms) => record::iso((ms / 1000) as u64)[..10].to_string(),
+        Some(ms) => local_date(ms),
         None => session_date(&e.transcript),
     };
     let note = if marked {
@@ -2041,6 +2041,12 @@ fn scanned(arg: &str, cut: usize) -> &str {
     past.and_then(|(at, _)| arg[at..].find(char::is_whitespace).map(|end| &arg[..at + end])).unwrap_or(arg)
 }
 
+/// The local day of a time in ms since 1970, for a model: a "tomorrow" that the person types counts from their own day.
+/// A stored time stays UTC.
+pub(crate) fn local_date(ms: i64) -> String {
+    crate::stats::local_day(ms).unwrap_or_else(|| record::iso(ms.max(0) as u64 / 1000)[..10].to_string())
+}
+
 /// The day the session was last active, from its transcript's mtime.
 fn session_date(transcript: &str) -> String {
     let secs = fs::metadata(transcript)
@@ -2048,7 +2054,7 @@ fn session_date(transcript: &str) -> String {
         .ok()
         .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
         .map_or(crate::now_secs(), |d| d.as_secs());
-    record::iso(secs)[..10].to_string()
+    local_date(secs as i64 * 1000)
 }
 
 /// The dedupe call's input: when the run's last new turn ended, each candidate and each memory the session received

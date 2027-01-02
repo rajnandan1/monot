@@ -789,7 +789,7 @@ fn check_transcripts(
 }
 
 /// The local day of a time in ms since 1970; None for 0, a turn without a timestamp.
-fn local_day(ms: i64) -> Option<String> {
+pub(crate) fn local_day(ms: i64) -> Option<String> {
     (ms > 0).then(|| sql("SELECT date(?1, 'unixepoch', 'localtime')", ms / 1000).ok()).flatten()
 }
 

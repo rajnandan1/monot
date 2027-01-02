@@ -4048,6 +4048,24 @@ fn wait_for(path: &Path, needle: &str) -> String {
     }
 }
 
+/// 01:00 on 2 January in India, the time zone of each process of a test world, and still 1 January in UTC.
+const PAST_MIDNIGHT: &str = "2026-01-01T19:30:00Z";
+
+#[test]
+fn the_session_date_of_extraction_is_the_local_day() {
+    let w = World::new("local-day");
+    w.branch("feat/x");
+    let p = Provider::start(vec![answer(json!({"facts": []}))]);
+    extraction_on(&w, &p);
+    w.turn("S1", &[user("Ship the walrus export tomorrow."), said("Noted.", None)], "");
+    // PAST_MIDNIGHT as the transcript's last change.
+    let at = UNIX_EPOCH + Duration::from_secs(1_767_295_800);
+    fs::File::options().write(true).open(w.root.join("S1.jsonl")).unwrap().set_modified(at).unwrap();
+    extracted_to_end(&w, "S1");
+    let input = p.requests()[0].1["messages"][1]["content"].as_str().unwrap().to_string();
+    assert!(input.contains("\nSession date: 2026-01-02\n"), "{input}");
+}
+
 #[test]
 fn extraction_writes_dedupes_and_moves_the_cursor() {
     let w = World::new("extract");
@@ -8350,6 +8368,22 @@ fn import(w: &World, sid: &str) -> String {
     let out: Value = serde_json::from_str(&w.hook(&["recall"], sid, json!({"prompt": "thanks, now go on"}))).unwrap();
     assert_eq!(w.hook(&["recall"], sid, json!({"prompt": "thanks, now go on"})), "", "the message shows once");
     out["systemMessage"].as_str().unwrap().to_string()
+}
+
+#[test]
+fn an_import_dates_each_entry_by_the_local_day() {
+    let w = World::new("import-local-day");
+    w.branch("main");
+    old_session(&w, "OLD1", &w.folder, "cli", &[
+        (PAST_MIDNIGHT, user("Ship the walrus export tomorrow.")),
+        (PAST_MIDNIGHT, said("Noted.", None)),
+    ]);
+    let p = Provider::start(vec![answer(json!({"facts": []}))]);
+    p.install(&w);
+    let message = import(&w, "NOW");
+    assert!(message.contains("back to 2026-01-02"), "{message}");
+    let list = p.requests()[0].1["messages"][1]["content"].as_str().unwrap().to_string();
+    assert!(list.contains("from 2026-01-02 back to 2026-01-02\n\nList:\n=== 1 | 2026-01-02 | OLD1 |"), "{list}");
 }
 
 #[test]

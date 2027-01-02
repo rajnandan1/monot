@@ -350,7 +350,7 @@ struct Row {
 
 impl Row {
     fn text(&self, n: usize) -> String {
-        let date = &record::iso((self.at / 1000) as u64)[..10];
+        let date = local_date(self.at);
         let mut text = format!("=== {n} | {date} | {} | {}\n{}\n", self.sid, self.branch, self.asked.join("\n"));
         for closing in [&self.closing, &self.later].into_iter().filter(|c| !c.is_empty()) {
             text += &format!("[closing] {closing}\n");
@@ -527,7 +527,7 @@ fn import(repo: &git::Repo, input: &Value) -> Result<(Value, String), Fail> {
     let mut text = if let (Some(newest), Some(oldest)) = (rows.first(), rows.last()) {
         let entries: String = rows.iter().enumerate().map(|(i, r)| r.text(i + 1)).collect();
         let entries = redacted(&entries, &scanner);
-        let day = |r: &Row| record::iso((r.at / 1000) as u64)[..10].to_string();
+        let day = |r: &Row| local_date(r.at);
         let user = format!(
             "Repository: {identity}\nEntries: {}, from {} back to {}\n\nList:\n{entries}",
             rows.len(),

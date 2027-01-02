@@ -70,6 +70,16 @@ fn an_extraction_call_goes_through_the_plugin_with_the_model_of_the_session() {
 }
 
 #[test]
+fn an_opencode_session_date_is_the_local_day() {
+    let w = world("local-day");
+    // 600 minutes after 10:00 UTC on 5 January: 01:30 on 6 January in India, the time zone of each process here.
+    w.live(S1, 600, ASK, ANSWER);
+    let calls = work(&w, &[facts(&[])]);
+    let sent = prompt_of(&calls[0]);
+    assert!(sent.contains("Session date: 2026-01-06"), "{sent}");
+}
+
+#[test]
 fn every_opencode_system_text_names_opencode_and_no_agents_md_paragraph() {
     let w = world("texts");
     w.memory(&format!("repos/{APP}"), "walrus-flush", "gotcha", "The walrus dump in src/walrus.py needs a flush.", "It needs a flush.");
