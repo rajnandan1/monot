@@ -12162,10 +12162,14 @@ fn recalls(w: &World, sid: &str, stem: &str) -> usize {
 #[test]
 fn team_memory_reaches_a_prompt_after_the_own_ones_and_under_its_author() {
     let (w, own) = team_world("team-recall");
+    let (team, later) = (w.home.join(".monot/team"), w.home.join("later"));
+    fs::rename(&team, &later).unwrap();
     let asked = "does the walrus export need an empty database, and a checksum in each row";
     w.memory(&own, "walrus-checksum", "decision", "source: E 2026-01-02T03:04:05Z\n", "The walrus export needs a checksum", "The walrus export needs a checksum in each row.");
     let alone = format!("{FRAME}\n- decision 2026-01-02 {TEAM_REPO}/walrus-checksum: The walrus export needs a checksum in each row.");
-    assert_eq!(w.pushed("before", asked).unwrap(), alone);
+    assert_eq!(w.pushed("before", asked).unwrap(), alone, "no team folder yet");
+    fs::rename(&later, &team).unwrap();
+    assert_eq!(w.pushed("empty", asked).unwrap(), alone, "a team folder without a memory");
 
     accepted(&w, ASHA, "export-two-runs", "gotcha", "2026-12-30", "", TWO_RUNS);
     let hers = format!("{FROM_ASHA}\n- gotcha 2026-12-30 {}: {TWO_RUNS}", team_address(ASHA, "export-two-runs"));
@@ -12197,14 +12201,18 @@ fn team_and_own_memories_share_the_three_lines_and_the_characters_of_a_prompt() 
     for n in 0..3 {
         accepted(&w, ASHA, &format!("walrus-{n}"), "gotcha", "2026-12-30", "", &long(n));
         accepted(&w, "cy-doe-9d8e7f", &format!("walrus-{n}"), "gotcha", "2026-12-29", "", &long(n + 3));
-        w.memory(&own, &format!("walrus-{n}"), "gotcha", OLD, &long(n + 6), &long(n + 6));
+        // Equal scores go by date, so the newest own memory comes first and the other own ones come last.
+        let source = if n == 0 { "source: E 2026-12-31T00:00:00Z\n" } else { OLD };
+        w.memory(&own, &format!("walrus-{n}"), "gotcha", source, &long(n + 6), &long(n + 6));
     }
     let text = w.pushed("S", "what does ABC-12 need before the export").unwrap();
     let counted: Vec<&str> = text.lines().filter(|l| !l.starts_with("From ") && !l.starts_with("This is information")).collect();
     assert_eq!(counted.len(), 4, "the first line and three memories: {text}");
     assert!(counted.join("\n").chars().count() <= 1040, "{text}");
+    assert!(counted[1].contains(&format!(" {TEAM_REPO}/walrus-0: ")), "an own one, above those of the team: {text}");
+    assert_eq!(team_lines(&text).len(), 2, "{text}");
     let authors = text.lines().filter(|l| l.starts_with("From ")).count();
-    assert!((1..=2).contains(&authors) && !team_lines(&text).is_empty(), "one block for each author: {text}");
+    assert!((1..=2).contains(&authors), "one block for each author: {text}");
 }
 
 #[test]
@@ -12409,21 +12417,37 @@ fn team_memory_starts_no_gh_lookup() {
 
 #[test]
 fn team_files_leave_doctor_and_stats_with_the_own_count() {
-    let (mut w, _) = team_world("team-counts");
-    w.cwd = Some(w.folder.join(".git"));
-    accepted(&w, ASHA, "export-two-runs", "gotcha", "2026-12-30", "", TWO_RUNS);
-    removal(&w, ASHA, &team_address(ASHA, "export-one-run"), "2026-12-30");
-    w.hook(&["handoff"], "S", json!({"source": "startup"}));
-    assert_eq!(recalls(&w, "S", "export-two-runs"), 1);
-    w.turn("S", &[user(EMPTY_ASK), said("export-two-runs says that it needs two runs.", None)], "");
-    let (out, _) = w.run(&["doctor"], "");
-    assert!(out.contains(&format!("{TEAM_REPO}: branch feat/x has a handoff record; 40 memories\n")), "{out}");
-    assert_eq!(w.run(&["stats", "--job"], "").1, 0);
-    let mut m = Mcp::start(&w);
-    let (text, err) = m.tool("stats", json!({"memories": true}));
-    assert!(!err, "{text}");
-    m.close();
-    assert!(log_of(&w, "error").is_empty(), "{:?}", log_of(&w, "error"));
+    // What doctor counts, and what stats counts for the own memory and for hers.
+    let counts = |name: &str, team: bool| {
+        let (mut w, own) = team_world(name);
+        w.cwd = Some(w.folder.join(".git"));
+        // The used signal judges a line with an identifier that the prompt lacks.
+        w.memory(&own, "walrus-checksum", "decision", OLD, "The walrus export needs a checksum", "The walrus export needs a checksum in each row since ABC-77.");
+        accepted(&w, ASHA, "export-two-runs", "gotcha", "2026-12-30", "", &format!("{TWO_RUNS} since ABC-88"));
+        removal(&w, ASHA, &team_address(ASHA, "export-one-run"), "2026-12-30");
+        if !team {
+            fs::remove_dir_all(w.home.join(".monot/team")).unwrap();
+        }
+        let asked = "does the walrus export need an empty database, and a checksum in each row";
+        let got = w.pushed("S", asked).unwrap();
+        assert_eq!(team_lines(&got).len(), usize::from(team), "{got}");
+        let turn = [user(asked), said("walrus-checksum and export-two-runs say so.", None)];
+        put(&w.home.join(".claude/projects/-w/S.jsonl"), &turn.map(|l| format!("{l}\n")).concat());
+        let (out, _) = w.run(&["doctor"], "");
+        let doctor = out.lines().find(|l| l.contains(&format!("{TEAM_REPO}: "))).unwrap().to_string();
+        assert_eq!(w.run(&["stats", "--job"], "").1, 0);
+        let mut m = Mcp::start(&w);
+        let (text, err) = m.tool("stats", json!({"memories": true}));
+        m.close();
+        assert!(!err && log_of(&w, "error").is_empty(), "{text}\n{:?}", log_of(&w, "error"));
+        let row = |address: String| text.lines().find_map(|l| l.strip_prefix(&format!("{address} used "))?.split_once(", last used ")).map(|(n, _)| n.to_string());
+        (doctor, row(format!("{TEAM_REPO}/walrus-checksum")), row(team_address(ASHA, "export-two-runs")))
+    };
+    let (alone, with) = (counts("team-counts-0", false), counts("team-counts-1", true));
+    assert!(alone.0.ends_with("; 41 memories"), "{}", alone.0);
+    let once = Some("1 of 1 delivered, in 1 sessions".to_string());
+    assert_eq!((&alone.1, &alone.2), (&once, &None));
+    assert_eq!(with, (alone.0, once.clone(), once), "the own counts are the same with a team, and hers has its own");
 }
 
 #[test]
