@@ -182,6 +182,14 @@ impl Server {
             .collect()
     }
 
+    /// Does a file of the team memory hide this own memory? An index that does not open hides nothing.
+    fn hidden(&self, address: &str) -> bool {
+        self.home.join("team").is_dir()
+            && index::open_for(&self.home, &self.user_home, self.repo().as_ref())
+                .and_then(|(ix, scopes)| ix.all(&scopes))
+                .is_ok_and(|all| all.iter().any(|c| c.hidden && c.address == address))
+    }
+
     /// The memory that `replaces` names, as its address and file: a fact of the call's scope.
     fn replaceable(&self, given: &str, dir: &Path, scope: &str) -> Result<(String, PathBuf), String> {
         let (path, kind) = own_file_of(given, &self.home, &self.user_home, "; give one, or `none`")?;
@@ -348,6 +356,8 @@ impl Server {
                 && s.memory.kind == p.kind
                 && s.memory.description == unquoted
                 && s.memory.body == text
+                // Last, because it reads the index. Saving a hidden memory again brings it back.
+                && !self.hidden(&s.address)
         });
         if let Some(Stored { address, .. }) = repeat {
             self.log("remember", json!({"outcome": "repeat", "of": address}));

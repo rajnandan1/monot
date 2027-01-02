@@ -12575,3 +12575,30 @@ fn team_removal_with_the_file_name_of_its_target_hides_it() {
     fs::remove_file(file).unwrap();
     assert_eq!(recalls(&w, "c", "export-one-run"), 1);
 }
+
+#[test]
+fn team_hidden_own_memory_comes_back_when_the_user_saves_it_again() {
+    let (w, own) = team_world("team-again");
+    w.memory(&own, "walrus-runs", "gotcha", "source: E 2026-12-20T00:00:00.000Z\n", "Walrus runs", TWO_RUNS);
+    let address = format!("{TEAM_REPO}/walrus-runs");
+    let save = |replaces: Option<&str>| {
+        let mut args = json!({"type": "gotcha", "scope": "repo", "description": "Walrus runs", "text": TWO_RUNS});
+        if let Some(replaces) = replaces {
+            args["replaces"] = json!(replaces);
+        }
+        let mut m = Mcp::start(&w);
+        let said = m.tool("remember", args);
+        m.close();
+        said
+    };
+    let stored = (format!("Already stored as {address}"), false);
+    assert_eq!((save(None), save(Some(&address))), (stored.clone(), stored.clone()), "a memory in sight is a repeat");
+    removal(&w, ASHA, &team_address(BEN, "walrus-runs"), "2026-12-30");
+    assert_eq!(recalls(&w, "a", "walrus-runs"), 0);
+    let (text, err) = save(None);
+    assert!(err && text.contains("not stored yet") && text.contains(&address), "as for a flagged one: {text}");
+    let (text, err) = save(Some(&address));
+    assert!(!err && text.starts_with(&format!("Replaced {address} ")), "{text}");
+    assert_eq!(recalls(&w, "b", "walrus-runs"), 1);
+    assert_eq!(save(Some(&address)), stored, "in sight again");
+}
