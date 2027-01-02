@@ -274,7 +274,7 @@ impl<'a> Sender<'a> {
 
     /// Gives false when a text got no answer because a call failed.
     fn ask(&self, check: &mut Check, done: &mut Done) -> Result<bool, Fail> {
-        let answered = check.choose(&self.waiting()?, || self.goes_on());
+        let answered = check.choose(&self.waiting()?);
         (done.asked, done.calls, done.tokens) = (check.asked, check.calls, (check.usage.tokens_in, check.usage.tokens_out));
         Ok(answered?)
     }
@@ -284,7 +284,7 @@ impl<'a> Sender<'a> {
     }
 
     /// The person can turn team memory or extraction off while a job runs.
-    fn goes_on(&self) -> bool {
+    pub fn goes_on(&self) -> bool {
         self.is_on() && extract::Settings::load(self.home).is_ok_and(|s| s.extract)
     }
 

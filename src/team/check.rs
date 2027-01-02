@@ -161,12 +161,16 @@ enum Ended {
     NoVariant,
     /// The fault of no text: no login, no network, no time.
     Stopped,
+    /// The person turned team memory or extraction off.
+    Off,
 }
 
 /// The model of the session that started the job, with what its calls used.
 pub(super) struct Check<'a> {
     home: &'a Path,
     settings: Settings,
+    /// Whether the person still wants a check. They can turn it off while a job runs.
+    go_on: &'a dyn Fn() -> bool,
     pub asked: usize,
     pub calls: usize,
     pub usage: Usage,
@@ -175,7 +179,7 @@ pub(super) struct Check<'a> {
 impl<'a> Check<'a> {
     /// None when Monot calls no model here: extraction is off, the session gives no model that may read a memory, or a
     /// command in a terminal started the job, which says nothing about the program that the person uses.
-    pub fn of(home: &'a Path, input: &Value) -> Option<Check<'a>> {
+    pub fn of(home: &'a Path, input: &Value, go_on: &'a dyn Fn() -> bool) -> Option<Check<'a>> {
         let mut settings = Settings::load(home).ok().filter(|s| s.extract)?;
         let transcript = input["transcript_path"].as_str().filter(|path| !path.is_empty()).map(Path::new)?;
         if without_model(transcript) {
@@ -185,7 +189,7 @@ impl<'a> Check<'a> {
             settings.model = opencode::model_for(&settings.model, &opencode::model_of(transcript).ok()?);
             settings.variant = EFFORT;
         }
-        let mut check = Check { home, settings, asked: 0, calls: 0, usage: Usage::default() };
+        let mut check = Check { home, settings, go_on, asked: 0, calls: 0, usage: Usage::default() };
         if load(home)["models"][check.model()]["variant"] == false {
             check.settings.variant = "";
         }
@@ -208,23 +212,25 @@ impl<'a> Check<'a> {
         (self.standing() == Standing::Failed).then(|| (self.settings.model.clone(), setting, other))
     }
 
-    /// Asks about each item that has no answer and stores the answers, while `go_on` says so. Items whose reply was not valid
-    /// three times wait until their text, the model or the prompt changes. Gives false when a call ended for another reason.
-    pub fn choose(&mut self, items: &[Item], go_on: impl Fn() -> bool) -> std::io::Result<bool> {
-        let (state, tries) = (load(self.home), self.tries_of());
-        let waiting: Vec<Item> = items.iter().filter(|i| answer(&state, &i.key()).is_none() && state["answers"][i.key()][&tries].as_u64() < Some(STRIKES.into())).cloned().collect();
-        for batch in waiting.chunks(PER_CALL) {
-            if !go_on() {
-                return Ok(true);
-            }
-            match self.batch(batch)? {
-                None => self.asked += batch.len(),
-                Some(Ended::Stopped) => return Ok(false),
-                Some(_) if self.standing() != Standing::Passed => return Ok(true),
-                Some(_) => {}
+    /// Asks about each item that has no answer and stores the answers. Items whose reply was not valid three times wait
+    /// until their text, the model or the prompt changes. Gives false when the next job asks again about an item.
+    pub fn choose(&mut self, items: &[Item]) -> std::io::Result<bool> {
+        let mut answered = true;
+        for batch in self.open(items).chunks(PER_CALL) {
+            match (self.batch(batch)?, self.standing()) {
+                (None, _) => self.asked += batch.len(),
+                (Some(Ended::Off), _) | (_, Standing::Failed) => return Ok(true),
+                (Some(Ended::Stopped), _) | (_, Standing::Unknown) => return Ok(false),
+                (Some(_), Standing::Passed) => answered &= self.open(batch).is_empty(),
             }
         }
-        Ok(true)
+        Ok(answered)
+    }
+
+    /// The items that a call can still bring an answer for.
+    fn open(&self, items: &[Item]) -> Vec<Item> {
+        let (state, tries) = (load(self.home), self.tries_of());
+        items.iter().filter(|i| answer(&state, &i.key()).is_none() && state["answers"][i.key()][&tries].as_u64() < Some(STRIKES.into())).cloned().collect()
     }
 
     /// The key under which a text counts the invalid replies of this model to this prompt.
@@ -313,6 +319,9 @@ impl<'a> Check<'a> {
     }
 
     fn call(&mut self, items: &[Item]) -> Result<Vec<Answer>, Ended> {
+        if !(self.go_on)() {
+            return Err(Ended::Off);
+        }
         self.calls += 1;
         let user: Vec<String> = items.iter().map(Item::text).collect();
         let body = extract::request(&self.settings, PROMPT, &user.join("\n\n"), ("team_check", SCHEMA));

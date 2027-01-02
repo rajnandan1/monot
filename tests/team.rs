@@ -1530,7 +1530,7 @@ fn a_kept_memory_is_never_asked_again_and_a_changed_one_is() {
 /// An answer "send" holds for the prompt that gave it. Until the new answer comes, the team keeps what it has.
 #[test]
 fn a_new_prompt_reads_again_what_an_older_one_let_go() {
-    let town = Town::new("prompt");
+    let town = Town::new("new-prompt");
     let asha = town.asha();
     asha.own("fact-1", "gotcha", "", &alone(1));
     asha.own("fact-2", "gotcha", "", &alone(2));
@@ -1603,8 +1603,10 @@ fn a_reply_that_is_not_valid_sends_nothing() {
         says(reply);
     }
     // After three of them the texts wait for a change.
-    for calls in [1, 1, 1, 0, 0] {
-        assert_eq!(asha.job_line()["calls"], calls);
+    for (calls, failed) in [(1, 1), (1, 1), (1, 0), (0, 0), (0, 0)] {
+        let line = asha.job_line();
+        assert_eq!((&line["calls"], &line["failed"]), (&json!(calls), &json!(failed)), "{line}");
+        assert_eq!(asha.status().contains("The check of your new memories got no answer just now. Monot tries again at your next session."), failed == 1, "only while it does: {}", asha.status());
     }
     asha.model("claude", SAYS);
     asha.own("two", "gotcha", "", &alone(3));
@@ -1621,6 +1623,24 @@ fn a_reply_that_is_not_valid_sends_nothing() {
 fn says_once(p: &Person, answers: &str) {
     let reply = json!({"type": "result", "is_error": false, "result": format!("{{\"answers\":[{answers}]}}")});
     p.model("claude", &format!("cat <<'EOF'\n{reply}\nEOF"));
+}
+
+/// No call starts after the person turned extraction or team memory off, also in the middle of the test of a model.
+#[test]
+fn a_turn_off_during_the_test_of_a_model_starts_no_other_call() {
+    for line in ["extract = false\n", ""] {
+        let town = Town::new("off-during");
+        let asha = town.asha();
+        asha.own("fact", "gotcha", "", &alone(1));
+        put(&asha.monot().join("extract.toml"), "model = \"claude-other\"\n");
+        asha.on();
+        let changed = if line.is_empty() { "model = \"claude-other\"\n".into() } else { asha.toml() + line };
+        put(&asha.root.join("new.toml"), &changed);
+        asha.model("claude", &format!("cp '{}' '{}'\n{SAYS}", asha.root.join("new.toml").display(), asha.monot().join("extract.toml").display()));
+        let event = asha.job_line();
+        assert_eq!((asha.calls().len(), &event["calls"], &event["failed"]), (1, &json!(1), &json!(0)), "{line:?} {event}");
+        assert!(asha.state()["models"].is_null(), "no result of half a test: {}", asha.state()["models"]);
+    }
 }
 
 /// The file is read again for the commit, so what nobody checked never goes.

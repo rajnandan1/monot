@@ -1144,7 +1144,8 @@ fn exchange(home: &Path, repo: &git::Repo, address: &Address, input: &Value, eve
     let Some(sender) = Sender::of(home, repo, address, &clone, &own, &got)? else {
         return Ok(());
     };
-    let (mut check, mut done) = (Check::of(home, input), Done::default());
+    let go_on = || sender.goes_on();
+    let (mut check, mut done) = (Check::of(home, input, &go_on), Done::default());
     let ended = sender.run(tip, check.as_mut(), &mut done);
     for (key, n) in [("asked", done.asked), ("calls", done.calls), ("sent", done.sent), ("withdrawn", done.withdrawn)] {
         event[key] = json!(n);
