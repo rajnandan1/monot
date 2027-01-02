@@ -1618,9 +1618,9 @@ def read(path):
 SAID = set()
 
 
-def live_log(home, codex=None):
-    """The live log of `home`, rotated copies included, oldest file first, without the lines of Codex sessions.
-    Returns the lines and how many Codex lines it left out; `codex`, a list, gets those."""
+def live_log(home, others=None):
+    """The live log of `home`, rotated copies included, oldest file first, without the lines of Codex and OpenCode
+    sessions, which hold a `coding_agent`. Returns the lines and how many it left out; `others`, a list, gets those."""
     folder = os.path.join(home, "log")
     names = [n for n in os.listdir(folder) if n.startswith("monot.jsonl")] if os.path.isdir(folder) else []
     lines, left = [], []
@@ -1632,12 +1632,12 @@ def live_log(home, codex=None):
                 except ValueError:
                     continue
                 if isinstance(e, dict):
-                    (left if e.get("coding_agent") == "codex" else lines).append(e)
+                    (left if e.get("coding_agent") else lines).append(e)
     if left and (home, len(left)) not in SAID:
         SAID.add((home, len(left)))
-        print("%s: left out %d log lines of Codex sessions" % (home, len(left)), file=sys.stderr)
-    if codex is not None:
-        codex += left
+        print("%s: left out %d log lines of Codex and OpenCode sessions" % (home, len(left)), file=sys.stderr)
+    if others is not None:
+        others += left
     return lines, len(left)
 
 
