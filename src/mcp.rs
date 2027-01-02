@@ -549,7 +549,13 @@ impl Server {
         cache.index(&sessions).map_err(fail)?;
         let Some(query) = query else {
             let at = match given(&p.at) {
-                Some(at) => Some(crate::turn::ms_of(&at).ok_or("at must be a time such as 2026-01-10T08:00:01Z")?),
+                // `ms_of` reads no zone, so a time with an offset would name other turns.
+                Some(at) => Some(
+                    at.ends_with('Z')
+                        .then(|| crate::turn::ms_of(&at))
+                        .flatten()
+                        .ok_or("at must be a time in UTC that ends in Z, such as 2026-01-10T08:00:01Z")?,
+                ),
                 None => None,
             };
             let text = cache.read(&sessions[0], p.from, p.to, p.skip, at)?;

@@ -3585,6 +3585,8 @@ fn history_lists_searches_and_reads_past_sessions() {
     for (args, what) in [
         (json!({"session": "nope"}), "no transcript for session nope"),
         (json!({"session": "M", "at": "soon"}), "at must be a time"),
+        (json!({"session": "M", "at": "2026-01-10T13:35:30+05:30"}), "at must be a time in UTC that ends in Z, such as "),
+        (json!({"session": "M", "at": "2026-01-10T08:05:00"}), "at must be a time in UTC that ends in Z, such as "),
         (json!({"session": "M", "from": 7}), "the session has 2 turns"),
     ] {
         let (text, err) = m.tool("history", args);

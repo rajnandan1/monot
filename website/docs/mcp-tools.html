@@ -123,7 +123,7 @@ monot stats --memories 2026-11-01 2026-11-07</code></pre></div>
 <h2 id="history">history</h2>
 <p>Searches and reads your past sessions, from the transcripts that your coding agent keeps. Tool output is left out, and secrets are replaced. With Monot in more than one coding agent, it searches the sessions of each, and a session marked <code>(Codex)</code> or <code>(OpenCode)</code> ran there.</p>
 <p>When a session starts in a git repo, Monot tells the assistant that it can search past sessions.</p>
-<p>A fact from extraction can have a <code>turn</code> line, which names the turn that states it. The assistant gives that session and time to <code>history</code> and reads the turn.</p>
+<p>A fact from extraction can have a <code>turn</code> line, which names the turn that states it. The assistant gives that session and time to <code>history</code> and reads the turn. The time is in UTC and ends in <code>Z</code>, and <code>history</code> refuses one in another form.</p>
 <div class="code code-wrap" data-copy-root><div class="code-bar"><span>example</span><button class="copy" type="button" aria-label="copy this code"><span>Copy</span></button></div><pre><code><span class="c"># you</span>
 how did we fix the flaky upload test?
 <span class="c"># the assistant calls history</span>
