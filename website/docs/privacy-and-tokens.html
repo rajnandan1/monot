@@ -106,6 +106,7 @@
       <ul>
         <li><strong>Claude plan login (Pro, Max, Ultra):</strong> Monot removes <code>ANTHROPIC_API_KEY</code> and cloud-provider env vars when invoking <code>claude -p</code> so your existing <code>claude</code> login pays. Calls count against your plan's usage limits.</li>
         <li><strong>Anthropic Console login:</strong> Calls are billed as standard API usage on your Console account.</li>
+        <li><strong>A gateway address for Claude:</strong> Monot's own calls through <code>claude</code> never use <code>ANTHROPIC_BASE_URL</code> or <code>ANTHROPIC_CUSTOM_HEADERS</code>, also when you set them yourself, because a repo can set them and one call can hold sessions of another repo. If you reach Claude only through such an address, you get no extraction and no picks.</li>
         <li><strong>Codex with a ChatGPT plan:</strong> Calls count against your plan's limits. Monot removes <code>CODEX_API_KEY</code> and <code>CODEX_ACCESS_TOKEN</code> from the call, so your <code>codex</code> login pays.</li>
         <li><strong>Codex with an API key login:</strong> Calls are billed as API usage.</li>
         <li><strong>OpenCode:</strong> The login of the session's model provider pays, as for the session itself. OpenCode does not report the tokens of these calls, so <code>monot stats</code> does not show them.</li>

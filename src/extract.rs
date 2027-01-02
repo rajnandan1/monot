@@ -2655,10 +2655,13 @@ const NEEDED_DEADLINE: Duration = Duration::from_secs(600);
 const PLAN_STDIN: usize = 10 * 1024 * 1024;
 const EXTRACT_EFFORT: &str = "xhigh";
 const PICK_EFFORT: &str = "medium";
-/// In `-p` mode an API key or a cloud provider selector wins over the plan login (Claude Code 2.1.330).
-const PLAN_UNSET: [&str; 9] = [
+/// In `-p` mode an API key or a cloud provider selector wins over the plan login (Claude Code 2.1.330). A repo can set a
+/// gateway address or headers for it, and one worker reads the sessions of every repo, so a call uses neither.
+const PLAN_UNSET: [&str; 11] = [
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_CUSTOM_HEADERS",
     "CLAUDE_CODE_USE_ANTHROPIC_AWS",
     "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
     "CLAUDE_CODE_USE_BEDROCK",
@@ -3195,6 +3198,8 @@ mod tests {
                 [
                     ("ANTHROPIC_API_KEY", None),
                     ("ANTHROPIC_AUTH_TOKEN", None),
+                    ("ANTHROPIC_BASE_URL", None),
+                    ("ANTHROPIC_CUSTOM_HEADERS", None),
                     ("CLAUDE_CODE_DISABLE_ADVISOR_TOOL", Some("1")),
                     ("CLAUDE_CODE_USE_ANTHROPIC_AWS", None),
                     ("CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD", None),
