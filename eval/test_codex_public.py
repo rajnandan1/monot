@@ -80,6 +80,18 @@ class CodexTranscripts(unittest.TestCase):
         lines = lines_of(as_codex(self, sessions[:1])[0]["path"])
         self.assertEqual(next(line["payload"]["model"] for line in lines if line["type"] == "turn_context"), "made-up-model")
 
+    def test_a_prompt_that_only_names_the_notification_tag_stays_a_turn(self):
+        asks = ["which log?", "The log shows a <task-notification> tag twice"]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "made-up.jsonl")
+            with open(path, "w") as fh:
+                fh.writelines(json.dumps(dict(type="user", timestamp="2026-01-05T10:0%d:00Z" % n, message=dict(content=ask)))
+                              + "\n" for n, ask in enumerate(asks))
+            turns = [dict(line=n, ask=ask, branch_start="main", branch_end="main", end="", groups=[], tools=[], results=[])
+                     for n, ask in enumerate(asks)]
+            _, got = public.codex_transcript(dict(sid="made-up", cwd="/w/app", path=path, turns=turns), None)
+        self.assertEqual([t["ask"] for t in got], asks)
+
     def test_a_task_notification_is_left_out_and_its_answer_stays_in_the_turn_before(self):
         _, sessions = public.load()
         codex = {s["sid"]: s for s in as_codex(self, sessions)}

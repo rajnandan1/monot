@@ -501,7 +501,7 @@ impl Server {
     }
 
     #[tool(
-        description = "How Monot performed, as counts per day: prompts, injections, picks, pushes, facts, cost and hook time, then cost per used memory, the tokens of Monot's own model calls, added tokens and a split by model. With memories, also the memories used most and those never used. Use when the user asks how Monot did, helped or cost on a day or over a range of days.",
+        description = "How Monot performed, as counts per day: prompts, injections, picks, pushes, facts and hook time, then the tokens of Monot's own model calls, added tokens and a split by model. With memories, also the memories used most and those never used. Use when the user asks how Monot did, helped or how many tokens it used on a day or over a range of days.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn stats(&self, Parameters(p): Parameters<StatsParams>) -> Result<String, String> {
@@ -549,7 +549,13 @@ impl Server {
         cache.index(&sessions).map_err(fail)?;
         let Some(query) = query else {
             let at = match given(&p.at) {
-                Some(at) => Some(crate::turn::ms_of(&at).ok_or("at must be a time such as 2026-01-10T08:00:01Z")?),
+                // `ms_of` reads no zone, so a time with an offset would name other turns.
+                Some(at) => Some(
+                    at.ends_with('Z')
+                        .then(|| crate::turn::ms_of(&at))
+                        .flatten()
+                        .ok_or("at must be a time in UTC that ends in Z, such as 2026-01-10T08:00:01Z")?,
+                ),
                 None => None,
             };
             let text = cache.read(&sessions[0], p.from, p.to, p.skip, at)?;

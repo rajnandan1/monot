@@ -70,6 +70,16 @@ fn an_extraction_call_goes_through_the_plugin_with_the_model_of_the_session() {
 }
 
 #[test]
+fn an_opencode_session_date_is_the_local_day() {
+    let w = world("local-day");
+    // 600 minutes after 10:00 UTC on 5 January: 01:30 on 6 January in India, the time zone of each process here.
+    w.live(S1, 600, ASK, ANSWER);
+    let calls = work(&w, &[facts(&[])]);
+    let sent = prompt_of(&calls[0]);
+    assert!(sent.contains("Session date: 2026-01-06"), "{sent}");
+}
+
+#[test]
 fn every_opencode_system_text_names_opencode_and_no_agents_md_paragraph() {
     let w = world("texts");
     w.memory(&format!("repos/{APP}"), "walrus-flush", "gotcha", "The walrus dump in src/walrus.py needs a flush.", "It needs a flush.");
@@ -411,6 +421,18 @@ fn a_model_that_fails_does_not_keep_the_sessions_of_another_model_waiting() {
     let done: Vec<bool> = ids.iter().map(|sid| w.entry(sid)["cursor"] != 0).collect();
     assert_eq!(done, [false, false, false, false, true]);
     assert_eq!(w.entry(&ids[0])["strikes"].as_u64().unwrap_or(0), 0);
+}
+
+#[test]
+fn a_session_that_stops_where_the_next_one_of_its_model_works_gets_a_strike() {
+    let w = world("own-stop");
+    w.live(S1, 0, ASK, ANSWER);
+    w.session(S2);
+    w.live(S2, 0, ASK, ANSWER);
+    w.sql("UPDATE session_message SET data = json_set(data, '$.time.completed', ?1) WHERE type = 'assistant' AND session_id = ?2", rusqlite::params![START + 1, S2]);
+    w.sql("UPDATE session_message SET data = json_set(data, '$.time.completed', ?1) WHERE type = 'assistant' AND session_id = ?2", rusqlite::params![START, S1]);
+    assert_eq!(work(&w, &[json!({"error": "made-up refusal"}), facts(&[])]).len(), 2);
+    assert_eq!([S1, S2].map(|sid| w.entry(sid)["strikes"].as_u64().unwrap_or(0)), [1, 0], "{:?}", w.log_of("extract"));
 }
 
 #[test]

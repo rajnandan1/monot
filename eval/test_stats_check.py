@@ -58,6 +58,12 @@ class StatsCheck(unittest.TestCase):
         self.put(os.path.join(self.home, "uses.jsonl"), [dict(address=ADDRESS, **uses_line)])
         return stats_check.run(self.home, self.projects)
 
+    def test_only_a_line_that_starts_with_a_tag_is_a_task_notification(self):
+        summary = "This session is being continued from a previous conversation. It named <task-notification> once."
+        self.assertIsNone(stats_check.prompt_text(user(1, summary)))
+        notice = "<system-reminder>made up</system-reminder>\n<task-notification>done</task-notification>"
+        self.assertEqual(stats_check.prompt_text(user(1, notice)), notice)
+
     def test_a_message_counts_once_and_a_synthetic_model_names_none(self):
         r = self.run_check([user(1, PROMPT), said(2, "m0", "no", model="<synthetic>", read=0, new=0),
                             said(3, "m1", "a"), said(4, "m1", "b"),
@@ -67,6 +73,15 @@ class StatsCheck(unittest.TestCase):
         day = r["per_day"]["2026-01-05"]
         self.assertEqual((day["read"], day["total"], day["models"]), (90, 100, {"model-a": 1}))
         self.assertEqual((r["over"], r["uses_differences"]), ([], []))
+
+    def test_a_day_with_opencode_sessions_compares_claude_code_only(self):
+        row = dict(day="2026-01-05", cached_input=dict(read=120, total=150),
+                   models={"model-a": dict(sessions=3), "model-oc": dict(sessions=1)},
+                   opencode=dict(cached_input=dict(read=30, total=50),
+                                 models={"model-a": dict(sessions=2), "model-oc": dict(sessions=1)}))
+        claude = stats_check.claude_of(row)
+        self.assertEqual((claude["cached_input"], claude["models"]),
+                         (dict(read=90, total=100), {"model-a": dict(sessions=1)}))
 
     def test_an_identifier_inside_a_longer_one_of_the_prompt_is_a_use(self):
         longer = PROMPT.replace("/pull/345", "/pull/3456")

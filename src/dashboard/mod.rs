@@ -841,12 +841,15 @@ impl Dash {
             binary += &format!(" · {to} installed, restart the dashboard");
         }
         let mut update_failed = false;
+        // A run of the update check logs the binary check before the plugin step, and a plugin that is still behind fails
+        // again. So a plugin failure that is older than the newest binary line is repaired.
+        let checked = self.log.updates[0].as_ref().map(|(at, _)| *at);
         for (step, (at, v)) in ["binary", "plugin"]
             .iter()
             .zip(&self.log.updates)
             .filter_map(|(s, u)| Some((s, u.as_ref()?)))
         {
-            if v["result"] == "failed" {
+            if v["result"] == "failed" && (*step == "binary" || Some(*at) >= checked) {
                 update_failed = true;
                 binary += &format!(
                     " · {step} update failed {} ago: {}",

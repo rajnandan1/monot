@@ -27,6 +27,7 @@ import math
 import os
 import random
 import re
+import select
 import shutil
 import sqlite3
 import subprocess
@@ -97,7 +98,7 @@ def prompt_of(o):
         name = re.search(r"<command-name>(.*?)</command-name>", c, re.S)
         args = re.search(r"<command-args>(.*?)</command-args>", c, re.S)
         return ("%s %s" % (name.group(1).strip() if name else "/?", args.group(1).strip() if args else "")).strip()
-    if "<task-notification>" not in c and c.lstrip().startswith(NOT_A_PROMPT):
+    if not is_notification(c) and c.lstrip().startswith(NOT_A_PROMPT):
         return None
     return c
 
@@ -116,10 +117,16 @@ def relayed(o, ask):
 NOTICE = re.compile(r"You have \d+ orchestration messages?\. Run `orca orchestration check[^`\n]*`\.")
 
 
+def is_notification(prompt):
+    """True for a task notification: Claude Code writes it, so it starts with a tag, and it is no paste."""
+    start = prompt.lstrip()
+    return start.startswith("<") and not start.startswith("<pasted_content") and "<task-notification>" in prompt
+
+
 def wake_up(o, ask):
     """True for a prompt that no person typed and that carries no task: a task notification, a scheduled fire or
     Orca's one-line message notice."""
-    return ("<task-notification>" in ask or o.get("turnOrigin") == "scheduled"
+    return (is_notification(ask) or o.get("turnOrigin") == "scheduled"
             or bool(NOTICE.fullmatch(ask.strip())))
 
 
@@ -501,13 +508,14 @@ def run_hook(binary, env, folder, args, payload, check=False):
     or `coding_agent` in a capture job's input, and `turn_id` in place of `prompt_id`. One with an OPENCODE_DB is
     OpenCode's: the line that opencode-plugin/ sends, and the last text of the answer, which is the one of the recall.
     Else it is Claude Code's."""
+    alive = (int(env["REPLAY_ALIVE"]),) if "REPLAY_ALIVE" in env else ()  # `replay`'s pipe, for the detached jobs
     if "OPENCODE_DB" in env:
         line = dict({k: v for k, v in payload.items() if k in ("prompt", "prompt_id")}, version=OPENCODE_VERSION,
                     session_id="ses_" + payload["session_id"])
         if args[0] == "capture":
             line["ended"] = "idle"
         out = subprocess.run((binary, args[0], "--opencode"), input=json.dumps(line).encode() + b"\n", env=env,
-                             capture_output=True, check=check).stdout
+                             capture_output=True, check=check, pass_fds=alive).stdout
         texts = [x["text"] for x in map(json.loads, out.splitlines()) if "text" in x]
         return json.dumps(dict(hookSpecificOutput=dict(additionalContext=texts[-1]))).encode() if texts else b""
     if "CODEX_HOME" not in env:
@@ -519,7 +527,7 @@ def run_hook(binary, env, folder, args, payload, check=False):
         else:
             args += ("--codex",)
     return subprocess.run((binary,) + args, input=json.dumps(dict(payload, cwd=folder)).encode(), env=env,
-                          capture_output=True, check=check).stdout
+                          capture_output=True, check=check, pass_fds=alive).stdout
 
 
 def replay(binary, sessions, snapshot=(), picks=False, before=None, codex=False, contexts=None, opencode=False):
@@ -583,6 +591,9 @@ def replay(binary, sessions, snapshot=(), picks=False, before=None, codex=False,
     events.sort(key=lambda e: e[:3])
     after = {new: old for old, new in snapshot}
     pushes, timings, snaps = defaultdict(list), [], {}
+    # Every job that a hook detaches inherits `alive`, so `ended` reads its end when the last one exits.
+    ended, alive = os.pipe()
+    env["REPLAY_ALIVE"] = str(alive)
     try:
         for at, kind, _, s, i in events:
             sid, st = s["sid"], state[s["sid"]]
@@ -673,6 +684,10 @@ def replay(binary, sessions, snapshot=(), picks=False, before=None, codex=False,
             for x, how in zip(xs, routes[sid]):
                 x["how"] = how
     finally:
+        # A job that still runs would write the scratch home again after it is removed.
+        os.close(alive)
+        select.select([ended], [], [], 5)
+        os.close(ended)
         shutil.rmtree(tmp, ignore_errors=True)
     return pushes, timings, events, snaps
 
@@ -1188,7 +1203,7 @@ def load_labels(path):
 
 def reply_before(s, at):
     """Claude's last text before the prompt at `at`, task notification turns aside, as the pick reads the session."""
-    texts = [x for t in (s["turns"] if s else []) if "<task-notification>" not in t["ask"] and t["at"] < at
+    texts = [x for t in (s["turns"] if s else []) if not is_notification(t["ask"]) and t["at"] < at
              for g in t["groups"] for x in g["text"]]
     return texts[-1] if texts else ""
 
@@ -1618,9 +1633,9 @@ def read(path):
 SAID = set()
 
 
-def live_log(home, codex=None):
-    """The live log of `home`, rotated copies included, oldest file first, without the lines of Codex sessions.
-    Returns the lines and how many Codex lines it left out; `codex`, a list, gets those."""
+def live_log(home, others=None):
+    """The live log of `home`, rotated copies included, oldest file first, without the lines of Codex and OpenCode
+    sessions, which hold a `coding_agent`. Returns the lines and how many it left out; `others`, a list, gets those."""
     folder = os.path.join(home, "log")
     names = [n for n in os.listdir(folder) if n.startswith("monot.jsonl")] if os.path.isdir(folder) else []
     lines, left = [], []
@@ -1632,12 +1647,12 @@ def live_log(home, codex=None):
                 except ValueError:
                     continue
                 if isinstance(e, dict):
-                    (left if e.get("coding_agent") == "codex" else lines).append(e)
+                    (left if e.get("coding_agent") else lines).append(e)
     if left and (home, len(left)) not in SAID:
         SAID.add((home, len(left)))
-        print("%s: left out %d log lines of Codex sessions" % (home, len(left)), file=sys.stderr)
-    if codex is not None:
-        codex += left
+        print("%s: left out %d log lines of Codex and OpenCode sessions" % (home, len(left)), file=sys.stderr)
+    if others is not None:
+        others += left
     return lines, len(left)
 
 
@@ -1698,7 +1713,7 @@ def daily(orhome):
             seen += [e.get("to")] if e.get("step") == "plugin" or e.get("result") == "updated" else []
         versions = list(dict.fromkeys(seen)) or ([last] if last else [])
         last = seen[-1] if seen else last
-        rec, ex = by["recall"], by["extract"]
+        rec, ex = by["recall"], by["extract"] + by["import"] + by["waiting_rules"]
         used, picked, verdicts, late, cached = Counter(), Counter(), Counter(), Counter(), Counter()
         push_used = defaultdict(Counter)
         typed, typed_used, typed_picked, typed_push = Counter(), Counter(), Counter(), defaultdict(Counter)
@@ -1803,9 +1818,10 @@ def daily(orhome):
                             used_signal=dict(yes=c["used"]["yes"], judged=c["used"]["judged"])) for m, c in sorted(models.items())},
             hot_delivered=len(by["hot"]), hot_used=dict(yes=hot["yes"], judged=hot["judged"]),
             grep_delivered=grep["delivered"], grep_used=dict(yes=grep["yes"], judged=grep["judged"]),
-            model_tokens={k: dict(runs=sum((e.get("tokens_in") or 0) + (e.get("tokens_out") or 0) > 0 for e in lines),
+            # OpenCode does not say how many tokens a call used
+            model_tokens={k: dict(runs=sum((e.get("tokens_in") or 0) + (e.get("tokens_out") or 0) > 0 or e.get("provider") == "opencode" for e in lines),
                                   input=total(lines, "tokens_in"), output=total(lines, "tokens_out"))
-                          for k, lines in (("picks", by["pick"]), ("extraction", ex))},
+                          for k, lines in (("picks", by["pick"]), ("extraction", ex + by["habit_check"]))},
             typed=dict(prompts=typed["prompts"], injections=typed["injections"],
                        used_signal=dict(yes=typed_used["yes"], judged=typed_used["judged"]),
                        picks_delivered=typed["picks_delivered"],

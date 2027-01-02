@@ -325,14 +325,11 @@ fn an_extract_lines_reconciles_count_in_the_row_and_in_the_stats_text() {
     assert_eq!(h.row("2026-01-10")["facts"], json!({"new": 3, "replaced": 1, "reconciled": 2, "skipped": 0, "dropped": 0}));
     let lines: Vec<Vec<&str>> = text.lines().skip(1).map(|l| l.split(' ').collect()).collect();
     let (header, row) = (&lines[0], &lines[1]);
-    assert_eq!(header.len(), 21, "{text}");
+    assert_eq!(header.len(), 20, "{text}");
     let at = header.iter().position(|c| *c == "facts_new").unwrap();
     assert_eq!(header[at..at + 3], ["facts_new", "facts_replaced", "facts_reconciled"], "{text}");
     assert_eq!(row[at..at + 3], ["3", "1", "2"], "{text}");
-    assert!(
-        text.contains("\nExtraction cost per used memory: - (0.50 USD of extraction over 0 used-signal yes: 0 injections, 0 picks).\n"),
-        "{text}"
-    );
+    assert!(!text.contains("cost") && !text.contains("USD"), "{text}");
 }
 
 /// The pick and extract lines that called the model, with their tokens; a pick that sent nothing is no run.
@@ -1227,7 +1224,7 @@ fn the_job_drops_a_deleted_transcripts_turns_from_the_history_cache() {
     ]);
     assert!(h.tool_text("history", json!({"query": "walrus", "all": true})).starts_with("S turn 0 "));
     let count = |table: &str| {
-        let db = rusqlite::Connection::open(h.path(".monot/history-3.db")).unwrap();
+        let db = rusqlite::Connection::open(h.path(".monot/history-4.db")).unwrap();
         db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get::<_, i64>(0)).unwrap()
     };
     assert_eq!((count("files"), count("turns")), (1, 1));
@@ -1236,10 +1233,10 @@ fn the_job_drops_a_deleted_transcripts_turns_from_the_history_cache() {
     h.job();
     assert_eq!((count("files"), count("turns")), (0, 0));
 
-    for file in ["history-3.db-wal", "history-3.db-shm"] {
+    for file in ["history-4.db-wal", "history-4.db-shm"] {
         let _ = fs::remove_file(h.path(".monot").join(file));
     }
-    h.put(".monot/history-3.db", "not a database, and long enough to pass for a header");
+    h.put(".monot/history-4.db", "not a database, and long enough to pass for a header");
     h.again();
     h.job();
     let log = fs::read_to_string(h.path(".monot/log/monot.jsonl")).unwrap();

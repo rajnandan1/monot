@@ -653,6 +653,7 @@ fn repo(env: &Env) -> Check {
             repo.identity,
             if n == 1 { "memory" } else { "memories" }
         )),
+        // `open_for` replaces a file that is not a database, so what fails here needs the user.
         Err(e) => fail(format!(
             "cannot open the index: {e}. Fix: close other Claude Code sessions, or move {} away and Monot rebuilds it",
             index_file.display()
@@ -975,11 +976,8 @@ mod tests {
         fs::create_dir_all(folder.join(".git/objects")).unwrap();
         fs::write(folder.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
         fs::create_dir_all(&home).unwrap();
-        fs::write(
-            home.join("index.db"),
-            "this is not a database, and it is long enough to read as a header\n".repeat(80),
-        )
-        .unwrap();
+        // A folder in the file's place: it cannot be opened, and it is no damaged file to replace.
+        fs::create_dir(home.join("index.db")).unwrap();
         let (state, text) = repo(&env(OsStr::new(""), &folder, &home, &folder));
         assert_eq!(state, State::Fail);
         assert!(text.contains("cannot open the index"), "{text}");

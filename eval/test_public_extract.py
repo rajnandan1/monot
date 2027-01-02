@@ -225,7 +225,7 @@ class RunnerTest(Case):
                 self.assertTrue(printed.startswith("FAILED RUN: "), printed)
                 self.assertIn(" app: ", errors)
                 self.assertNotIn(" app: ", printed, "error texts go to stderr only")
-                self.assertEqual(self.calls.count(fail), 1 if fail == "extract" else 2, "a stop line ends the worker")
+                self.assertEqual(self.calls.count(fail), 2, "two stops end the worker")
 
     def test_one_failed_answer_call_is_made_again(self):
         stopped, printed, _ = self.run_tiny(["--binary", BINARY, "--runs", "1"], fail="answer", times=1)

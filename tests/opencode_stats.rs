@@ -92,12 +92,8 @@ fn a_home_with_only_opencode_says_no_word_about_the_others_and_no_cost() {
     let w = World::new("stats-text");
     session(&w);
     let text = w.run(&["stats", DAY, DAY], "");
-    for line in [
-        "Extraction cost per used memory: -, because OpenCode reports no cost.",
-        "Monot's own calls through OpenCode, which does not say how many tokens they use: picks 1 runs; extraction 1 runs.",
-    ] {
-        assert!(text.lines().any(|l| l == line), "{line}\n{text}");
-    }
+    let line = "Monot's own calls through OpenCode, which does not say how many tokens they use: picks 1 runs; extraction 1 runs.";
+    assert!(text.lines().any(|l| l == line) && !text.contains("cost"), "{text}");
     assert!(!text.to_lowercase().contains("claude") && !text.to_lowercase().contains("codex"), "{text}");
 }
 

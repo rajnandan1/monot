@@ -316,10 +316,9 @@ const CODEX_TOKENS: &str = "Model tokens of Monot's own codex calls, cached inpu
 fn claude_text() -> Vec<&'static str> {
     vec![
         "day versions sessions prompts injections used_signal push_used picks_delivered picks_used typed_used pushes \
-         right_pushes late_pushes extraction_runs facts_new facts_replaced facts_reconciled strikes cost_usd hook_ms errors",
-        "2026-01-10 - 1 1 1 1/1 0/0 1 1/1 2/2 0 0/0 0/0 1 0 0 0 0 0.20 40/40 0",
-        "total - - 1 1 1/1 0/0 1 1/1 2/2 0 0/0 0/0 1 0 0 0 0 0.20 - 0",
-        "Extraction cost per used memory: 0.10 USD (0.20 USD of extraction over 2 used-signal yes: 1 injections, 1 picks).",
+         right_pushes late_pushes extraction_runs facts_new facts_replaced facts_reconciled strikes hook_ms errors",
+        "2026-01-10 - 1 1 1 1/1 0/0 1 1/1 2/2 0 0/0 0/0 1 0 0 0 0 40/40 0",
+        "total - - 1 1 1/1 0/0 1 1/1 2/2 0 0/0 0/0 1 0 0 0 0 - 0",
         CLAUDE_TOKENS,
         "Added tokens, estimated as characters / 4: injections 0, picks 0, pushes 0. Cached input share: 900/1000 \
          tokens (90%).",
@@ -362,10 +361,8 @@ fn a_home_with_both_says_each_agents_numbers_and_model_tokens() {
     let text = h.stats();
     let total = text.iter().position(|l| l.starts_with(TOTAL)).unwrap();
     assert_eq!(
-        text[total + 1..total + 5],
+        text[total + 1..total + 4],
         [
-            "Extraction cost per used memory: 0.05 USD (0.20 USD of extraction over 4 used-signal yes: 2 injections, \
-             2 picks). Extraction of Codex sessions is not in it, because codex reports no cost.",
             "By coding agent: Claude Code: sessions 1, prompts 1, injections 1, used_signal 1/1, picks_used 1/1; Codex: \
              sessions 1, prompts 2, injections 1, used_signal 1/1, picks_used 1/1.",
             CLAUDE_TOKENS,
@@ -380,16 +377,11 @@ fn a_home_with_only_codex_says_no_word_about_claude_and_no_cost() {
     h.codex();
     let text = h.stats();
     let day: Vec<&str> = text[1].split(' ').collect();
-    assert_eq!((day[0], day[18]), (DAY, "0.00"));
+    assert_eq!(day[0], DAY);
+    assert!(text.iter().all(|l| !l.contains("cost")), "{text:?}");
     let total = text.iter().position(|l| l.starts_with(TOTAL)).unwrap();
-    assert_eq!(
-        text[total + 1..total + 3],
-        [
-            "Extraction cost per used memory: -, because codex reports no cost.",
-            CODEX_TOKENS
-        ]
-    );
-    assert!(text[total + 3].starts_with("Added tokens"), "{text:?}");
+    assert_eq!(text[total + 1], CODEX_TOKENS);
+    assert!(text[total + 2].starts_with("Added tokens"), "{text:?}");
     assert!(!text.join("\n").contains("Claude"));
     assert!(!text.join("\n").contains("claude"));
 }

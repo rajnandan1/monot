@@ -67,7 +67,7 @@ Recalled memories from earlier sessions (Monot). They reflect what was true when
 <p>A fact is a memory that Monot writes. It has one of five types:</p>
 <div class="table"><table><thead><tr><th>Type</th><th>What it holds</th></tr></thead><tbody><tr><td><code>decision</code></td><td>What someone decided, and why.</td></tr><tr><td><code>preference</code></td><td>How you want the work done.</td></tr><tr><td><code>pointer</code></td><td>Where something lives: a path and a symbol.</td></tr><tr><td><code>state</code></td><td>The status or next step of a ticket, PR or branch. Expires after 14 days.</td></tr><tr><td><code>gotcha</code></td><td>Surprising behavior that someone found.</td></tr></tbody></table></div>
 <h2 id="the-index">The index</h2>
-<p>Recall searches <code>~/.monot/index.db</code>, a cache of the Markdown files. You can delete it at any time; Monot rebuilds it.</p>
+<p>Recall searches <code>~/.monot/index.db</code>, a cache of the Markdown files. You can delete it at any time; Monot rebuilds it. When the file is damaged so that it is not a database, Monot moves it to <code>index-damaged.db</code> and builds it again by itself.</p>
 <h2 id="the-gate">The gate</h2>
 <p>The gate decides which matches Monot injects:</p>
 <ul><li>At most 3 memories, about 400 tokens in all.</li><li>A score of 1.50 or more, the threshold.</li><li>Or a lower score when the memory shares a ticket ID, PR number or path with the prompt: the identifier rule.</li><li>Nothing while the index holds fewer than 10 memories, across all repos.</li></ul>

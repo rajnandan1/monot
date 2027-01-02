@@ -10,7 +10,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 /// Bumped when the cache's tables or what its rows hold change. It is in the file's name, so that every version of
 /// Monot reads and writes only its own cache.
-const SCHEMA: i64 = 3;
+const SCHEMA: i64 = 4;
 pub const READ_CHARS: usize = 8000;
 const NOTE_CHARS: usize = 300;
 const SNIPPET_CHARS: usize = 240;
@@ -164,20 +164,23 @@ fn cache_file(home: &Path) -> PathBuf {
     home.join(format!("history-{SCHEMA}.db"))
 }
 
-/// The cache of 0.36.0 and before holds readable text of past sessions, and a session that still runs such a version
-/// uses it. So it goes only after a day with no change.
+/// The cache of an earlier version holds readable text of past sessions, and a session that still runs such a version
+/// uses it. So each one goes only after a day with no change. `history` is the cache of 0.36.0 and before, and
+/// `history-3` can hold a part of a secret.
 fn drop_old_cache(home: &Path) {
-    let files = ["history.db", "history.db-wal", "history.db-shm"].map(|name| home.join(name));
     let day = Duration::from_secs(24 * 60 * 60);
     let recent = |file: &PathBuf| fs::metadata(file).and_then(|m| m.modified()).is_ok_and(|at| at.elapsed().map_or(true, |age| age < day));
-    if files.iter().any(recent) {
-        return;
-    }
-    for file in files {
-        if let Err(e) = fs::remove_file(file)
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            crate::log(json!({"event": "error", "cmd": "history", "error": e.to_string()}));
+    for stem in ["history", "history-3"] {
+        let files = [".db", ".db-wal", ".db-shm"].map(|end| home.join(format!("{stem}{end}")));
+        if files.iter().any(recent) {
+            continue;
+        }
+        for file in files {
+            if let Err(e) = fs::remove_file(file)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                crate::log(json!({"event": "error", "cmd": "history", "error": e.to_string()}));
+            }
         }
     }
 }
@@ -278,7 +281,7 @@ impl Cache {
                     .iter()
                     .zip(*done..)
                     .map(|((t, _), turn)| {
-                        let (text, mut closing) = extract::lines(t, false);
+                        let (text, mut closing) = extract::lines(t, false, &scanner);
                         let text = scanner.redact_range(&text, closing.as_mut()).0;
                         Row { turn, at: t.at, branch: t.branch.clone(), text, closing }
                     })
@@ -650,6 +653,25 @@ mod tests {
     }
 
     #[test]
+    fn a_secret_that_a_cut_tool_call_holds_in_part_reaches_no_cache() {
+        let w = world("cut-secret");
+        let body = "Zq8Xw3Kp9Lm2Nv7B".repeat(18);
+        let pem = format!("-----BEGIN {0} KEY-----\n{body}\n-----END {0} KEY-----", "PRIVATE");
+        w.transcript("-w-app", "A", &[
+            ask("2026-01-10T08:00:00Z", "main", "Sign the walrus build."),
+            call("Bash", json!({"command": format!("printf '%s' '{pem}' | walrus-sign")})),
+        ]);
+        let (cache, sessions) = w.cache(None);
+        let read = cache.read(&sessions[0], None, None, None, None).unwrap();
+        assert!(read.contains("[tool] Bash printf '%s' '[REDACTED:private-key]' | walrus-sign") && !read.contains("Zq8Xw3Kp"), "{read}");
+        for file in [cache_file(&w.home), w.home.join(format!("history-{SCHEMA}.db-wal"))] {
+            let bytes = fs::read(&file).unwrap_or_default();
+            assert!(!bytes.windows(8).any(|b| b == b"Zq8Xw3Kp"), "{file:?} holds the key");
+        }
+        fs::remove_dir_all(w.tmp).unwrap();
+    }
+
+    #[test]
     fn a_read_is_a_window_inside_the_cap() {
         let w = world("read");
         let long = "walrus ".repeat(700);
@@ -866,32 +888,37 @@ mod tests {
         cache.index(&sessions).unwrap();
         drop(cache);
 
-        let old = ["history.db", "history.db-wal", "history.db-shm"].map(|f| w.home.join(f));
         let changed = |file: &Path, hours: u64| {
             let then = std::time::SystemTime::now() - Duration::from_secs(hours * 3600);
             fs::File::options().write(true).open(file).unwrap().set_modified(then).unwrap();
         };
-        for file in &old {
-            fs::write(file, "").unwrap();
-        }
-        for newer in &old {
+        // The cache of 0.36.0 and before, and the cache of schema 3.
+        let both = ["history", "history-3"].map(|stem| [".db", ".db-wal", ".db-shm"].map(|end| w.home.join(format!("{stem}{end}"))));
+        for old in &both {
+            for file in old {
+                fs::write(file, "").unwrap();
+            }
+            for newer in old {
+                old.iter().for_each(|file| changed(file, 25));
+                changed(newer, 23);
+                prune(&w.home).unwrap();
+                assert!(old.iter().all(|file| file.exists()), "one of the three changed within a day: {newer:?}");
+            }
             old.iter().for_each(|file| changed(file, 25));
-            changed(newer, 23);
+            changed(&cache_file(&w.home), 25);
             prune(&w.home).unwrap();
-            assert!(old.iter().all(|file| file.exists()), "one of the three changed within a day: {newer:?}");
+            assert!(old.iter().all(|file| !file.exists()), "{old:?}");
+            assert_eq!(Cache::open(&w.home).unwrap().search("heron", None, None, None, 5).unwrap().len(), 1, "the new cache stays");
         }
-        old.iter().for_each(|file| changed(file, 25));
-        changed(&cache_file(&w.home), 25);
-        prune(&w.home).unwrap();
-        assert!(old.iter().all(|file| !file.exists()), "{old:?}");
-        assert_eq!(Cache::open(&w.home).unwrap().search("heron", None, None, None, 5).unwrap().len(), 1, "the new cache stays");
 
         // With no new cache too, and none is made.
         fs::remove_file(cache_file(&w.home)).unwrap();
-        fs::write(&old[0], "").unwrap();
-        changed(&old[0], 25);
+        for old in &both {
+            fs::write(&old[0], "").unwrap();
+            changed(&old[0], 25);
+        }
         prune(&w.home).unwrap();
-        assert!(!old[0].exists() && !cache_file(&w.home).exists());
+        assert!(both.iter().all(|old| !old[0].exists()) && !cache_file(&w.home).exists());
         fs::remove_dir_all(w.tmp).unwrap();
     }
 

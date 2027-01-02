@@ -119,31 +119,6 @@ def says(question, texts):
     return out
 
 
-GOAL = {
-    "task": "it states the feature, fix, question or ticket that most of `asks` and `next_prompts` work on",
-    "step": "it is one step, follow-up, answer, side question or status check inside or beside that work",
-    "other": "it is about different work than most of `asks` and `next_prompts`",
-}
-
-
-def goal_check(goals, asks, last_answer, next_prompts):
-    """Build step 7: what each candidate Goal of one handoff record is: the task, a step of it, or other work.
-    `asks` are the prompts the record's sessions got, oldest first; `next_prompts` open the session that took over.
-    Returns {key: (choice, probabilities)}."""
-    state = dict(goals={k: g[:CONTEXT_CHARS] for k, g in goals.items()}, asks=[a[:CONTEXT_CHARS] for a in asks],
-                 last_answer=last_answer[:MEMORY_CHARS], next_prompts=[p[:CONTEXT_CHARS] for p in next_prompts])
-    answers = ask(state, {k: dict(type="choice", criteria=GOAL,
-                                  instructions="`asks` are the prompts one task got, oldest first. `last_answer` is the last "
-                                               "reply on it. `next_prompts` are the first prompts of the next session on the "
-                                               "task. A new session reads `goals.%s` as the goal of the task. What is it?" % k)
-                          for k in goals})
-    out = {}
-    for k, a in answers.items():
-        probs = a.get("probabilities") or {}
-        out[k] = (a.get("choice") if a.get("choice") in GOAL else max(GOAL, key=lambda c: probs.get(c, 0)), probs)
-    return out
-
-
 def openviking_block(session, at):
     """The digest lines OpenViking injected after the prompt at `at`, from the transcript."""
     for path in glob.glob(os.path.join(harness.PROJECTS, "*", session + ".jsonl")):

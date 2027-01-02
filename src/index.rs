@@ -1,4 +1,4 @@
-use crate::{git, github, record, turn};
+use crate::{git, github, record, scan, turn};
 use regex::Regex;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::HashMap;
@@ -39,7 +39,7 @@ const BODY_BYTES: usize = 4096;
 /// bm25 weights for name, description, body and identifiers (ticket 06).
 const WEIGHTS: &str = "2.0, 2.0, 1.0, 4.0";
 /// Bumped when the cache's tables or what its rows hold change; an older `index.db` is rebuilt.
-const SCHEMA: i64 = 3;
+const SCHEMA: i64 = 4;
 pub const KINDS: [&str; 5] = ["decision", "preference", "pointer", "state", "gotcha"];
 /// The types of the memories that Claude Code writes itself.
 pub const BUILTIN_KINDS: [&str; 4] = ["project", "reference", "feedback", "user"];
@@ -359,7 +359,17 @@ fn own_address(path: &Path, given: &str) -> String {
 /// `Candidate::text` as the row of `file` gives it, so a read by address looks for a GitHub reference where a search does.
 pub(crate) fn reference_text(file: &str) -> String {
     let m = parse(file);
-    format!("{}\n{}", m.description, head(&m.body, BODY_BYTES))
+    format!("{}\n{}", m.description, indexed(&m.body))
+}
+
+/// The start of a body, as the index holds it. The secret scan finds no secret that a cut splits, so a longer body is
+/// redacted first. A shorter one is whole, and needs no scanner here.
+fn indexed(body: &str) -> String {
+    static SCANNER: LazyLock<scan::Scanner> = LazyLock::new(scan::Scanner::new);
+    match body.len() > BODY_BYTES {
+        true => head(&SCANNER.redact(body).0, BODY_BYTES).into(),
+        false => body.into(),
+    }
 }
 
 pub struct Index {
@@ -474,7 +484,7 @@ impl Index {
                 let name = if m.name.is_empty() { stem.to_string() } else { m.name };
                 tx.execute(
                     "INSERT INTO ft (rowid, name, description, body, idents) VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![id, name, m.description, head(&m.body, BODY_BYTES), idents(&m.body).join(" ")],
+                    params![id, name, m.description, indexed(&m.body), idents(&m.body).join(" ")],
                 )?;
             }
             for (id, _, _) in known.values() {
@@ -636,11 +646,49 @@ impl Index {
     }
 }
 
-/// The index file's connection, in WAL mode.
+/// The index file's connection, in WAL mode. A file that is not a database is moved aside and a new one is made.
 fn connect(home: &Path) -> rusqlite::Result<Connection> {
     let _ = crate::create_private_dir(home);
+    match open_file(home) {
+        Err(e) if not_a_database(&e) => repair(home, e),
+        opened => opened,
+    }
+}
+
+fn open_file(home: &Path) -> rusqlite::Result<Connection> {
     let conn = Connection::open(home.join("index.db"))?;
     to_wal(&conn, wait())?;
+    Ok(conn)
+}
+
+fn not_a_database(e: &rusqlite::Error) -> bool {
+    e.sqlite_error_code() == Some(rusqlite::ErrorCode::NotADatabase)
+}
+
+/// Moves `index.db` and its logs to `index-damaged.db*` and opens a new file. One process repairs at a time, and it looks
+/// again under the lock, so a file that another one just made stays. `damaged` comes back when the lock is not free in time.
+fn repair(home: &Path, damaged: rusqlite::Error) -> rusqlite::Result<Connection> {
+    let Ok(lock) = fs::File::create(home.join("index.lock")) else { return Err(damaged) };
+    let (started, limit) = (Instant::now(), wait());
+    while lock.try_lock().is_err() {
+        if started.elapsed() >= limit {
+            return Err(damaged);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    match open_file(home) {
+        Err(e) if not_a_database(&e) => {}
+        opened => return opened,
+    }
+    // The logs go first, so that a new `index.db` never meets an old one. Only the newest damaged copy is kept.
+    for end in ["-wal", "-shm", ""] {
+        let kept = home.join(format!("index-damaged.db{end}"));
+        let _ = fs::remove_file(&kept);
+        let _ = fs::rename(home.join(format!("index.db{end}")), kept);
+    }
+    let conn = open_file(home)?;
+    let what = "index.db was not a database: moved it to index-damaged.db and made a new one";
+    crate::log(serde_json::json!({"event": "error", "cmd": "index", "error": what}));
     Ok(conn)
 }
 
