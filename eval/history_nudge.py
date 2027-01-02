@@ -13,8 +13,8 @@
 4. misses: replays Claude's own history queries, and the task prompt's words, for each test prompt without the fact.
 5. report: the table per arm.
 
-Data and runs live under ~/.monot/eval/history-nudge/. ledger.jsonl holds the cost of every claude call, and no call
-starts once the total passes --max-usd.
+Data and runs live under ~/.monot/eval/history-nudge/. ledger.jsonl holds the cost of every claude call. Each session in
+flight holds --reserve against --max-usd, and none starts when that would pass it.
 """
 import argparse
 import glob
@@ -422,6 +422,26 @@ class Ledger:
             fh.write(json.dumps(row) + "\n")
 
 
+BUDGET = threading.Lock()
+IN_FLIGHT = [0]
+
+
+def within_cap(args, spent, name, call):
+    """`call`, unless it could take spend past --max-usd: each call in flight holds --reserve against the cap until it
+    returns, when its cost is in the ledger."""
+    with BUDGET:
+        usd = spent()
+        if usd + args.reserve * (IN_FLIGHT[0] + 1) > args.max_usd:
+            print("skip %s: $%.2f spent, %d in flight, cap %.2f" % (name, usd, IN_FLIGHT[0], args.max_usd), flush=True)
+            return
+        IN_FLIGHT[0] += 1
+    try:
+        call()
+    finally:
+        with BUDGET:
+            IN_FLIGHT[0] -= 1
+
+
 def usage_cost(transcript):
     """List-price dollars of the assistant lines of a transcript, for a call that was killed."""
     usd, seen = 0.0, set()
@@ -575,8 +595,6 @@ def seed(args, ledger):
     lock = threading.Lock()
 
     def one(f):
-        if ledger.spent() > args.max_usd:
-            return
         sid = str(uuid.uuid4())
         r = claude(base_args(args.seed_model, SEED_TOOLS), f["seed"], folder, env, sid, home)
         ledger.add(kind="seed", id=f["id"], session=sid, usd=r["usd"], estimated=r.get("estimated", False))
@@ -587,7 +605,7 @@ def seed(args, ledger):
         print("seed %s $%.3f %s" % (f["id"], r["usd"], r.get("error") or ""), flush=True)
 
     with ThreadPoolExecutor(args.workers) as pool:
-        list(pool.map(one, todo))
+        list(pool.map(lambda f: within_cap(args, ledger.spent, f["id"], lambda: one(f)), todo))
 
 
 def leaks(home=None, folder=None):
@@ -662,10 +680,9 @@ def run(args, ledger):
     chosen = [i for i in items(args.set) if not args.only or i["id"] in args.only.split(",")]
 
     def one(item):
-        if ledger.spent() + args.reserve > args.max_usd:
-            print("skip %s: $%.2f spent, cap %.2f" % (item["id"], ledger.spent(), args.max_usd), flush=True)
-            return
-        session(args, ledger, args.arm, item, plugin)
+        # A saved row costs nothing, so it holds no reserve.
+        if not os.path.exists(os.path.join(run_dir(args.arm, args.pass_), item["id"], "row.json")):
+            within_cap(args, ledger.spent, item["id"], lambda: session(args, ledger, args.arm, item, plugin))
 
     with ThreadPoolExecutor(args.workers) as pool:
         list(pool.map(one, chosen))
@@ -812,6 +829,7 @@ def main(argv=None):
     s = sub.add_parser("seed")
     s.add_argument("--seed-model", default=MODEL)
     s.add_argument("--limit", type=int, default=None)
+    s.add_argument("--reserve", type=float, default=0.5, help="no session starts within this of --max-usd")
     sub.add_parser("check")
     r = sub.add_parser("run")
     r.add_argument("--arm", choices="ABC", required=True)

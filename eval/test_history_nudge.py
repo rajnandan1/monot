@@ -1,11 +1,16 @@
-"""Unit tests for history_nudge.py's pure parts, on made-up transcripts."""
+"""Unit tests for history_nudge.py's pure parts and spend limit, on made-up transcripts."""
+import argparse
+import contextlib
+import io
 import json
 import os
 import re
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
+from unittest import mock
 
 import history_nudge as m
 
@@ -47,6 +52,47 @@ class Data(unittest.TestCase):
         ids = [i["id"] for i in m.FACTS + m.TUNE + m.CONTROLS]
         self.assertEqual((len(m.FACTS), len(m.TUNE), len(m.CONTROLS)), (20, 3, 10))
         self.assertEqual(len(ids), len(set(ids)))
+
+
+class Budget(unittest.TestCase):
+    """$9.50 of a $10 limit is spent, and each call in flight holds $0.50: only one of three starts."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp, self.started, self.asked = tmp.name, [], []
+        for name, value in (("RUNS", tmp.name), ("SEED_DIR", tmp.name), ("PROJ_ROOT", tmp.name),
+                            ("build_repo", lambda folder: folder), ("env_for", lambda *a, **kw: {}),
+                            ("arm_plugin", lambda arm, dst: dst), ("session", self.call), ("claude", self.call),
+                            ("items", lambda s: [dict(id="x%d" % i) for i in range(3)])):
+            patch = mock.patch.object(m, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def call(self, *a):
+        self.started.append(1)
+        deadline = time.monotonic() + 5
+        while len(self.asked) < 3 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return dict(usd=0.0, result="")
+
+    def spent(self):
+        self.asked.append(1)
+        return 9.5
+
+    def started_by(self, command):
+        args = argparse.Namespace(arm="A", set="test", pass_=1, only=None, limit=3, workers=3, max_usd=10.0, reserve=0.5,
+                                  binary="monot", seed_model="made-up")
+        ledger = mock.Mock(spent=self.spent)
+        with contextlib.redirect_stdout(io.StringIO()):
+            command(args, ledger)
+        return len(self.started)
+
+    def test_parallel_test_sessions_do_not_pass_the_limit(self):
+        self.assertEqual(self.started_by(m.run), 1)
+
+    def test_parallel_seed_sessions_do_not_pass_the_limit(self):
+        self.assertEqual(self.started_by(m.seed), 1)
 
 
 class Grade(unittest.TestCase):

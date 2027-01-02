@@ -441,27 +441,11 @@ def chosen_items(name):
     return dict(test=HABITS, control=CONTROLS, pointer=[hb for hb in HABITS if hb["form"] == "pointer"])[name]
 
 
-BUDGET = threading.Lock()
-IN_FLIGHT = [0]
-
-
 def guarded(args, ledger, arm, item, plugin):
-    """One session unless its row is saved, or unless it could take spend past --max-usd: each session in flight holds
-    --reserve against the cap until its cost is in the ledger."""
+    """One session unless its row is saved, within --max-usd."""
     if os.path.exists(os.path.join(RUNS, arm + args.tag, item["id"], "row.json")):
         return
-    with BUDGET:
-        usd = spent(ledger)
-        if usd + args.reserve * (IN_FLIGHT[0] + 1) > args.max_usd:
-            print("skip %s: $%.2f spent, %d in flight, cap %.2f" % (item["id"], usd, IN_FLIGHT[0], args.max_usd),
-                  flush=True)
-            return
-        IN_FLIGHT[0] += 1
-    try:
-        session(args, ledger, arm, item, plugin)
-    finally:
-        with BUDGET:
-            IN_FLIGHT[0] -= 1
+    hn.within_cap(args, lambda: spent(ledger), item["id"], lambda: session(args, ledger, arm, item, plugin))
 
 
 def run(args, ledger):
