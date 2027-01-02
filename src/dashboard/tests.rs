@@ -1363,6 +1363,22 @@ fn the_updates_warning() {
 }
 
 #[test]
+fn a_plugin_failure_older_than_the_newest_binary_check_does_not_warn() {
+    let mut d = state();
+    let plugin = || json!({"event": "update", "step": "plugin", "result": "failed", "reason": "exit status 1"});
+    let binary = |result: &str| json!({"event": "update", "step": "binary", "result": result, "reason": "no network"});
+    add(&mut d, "09:00:00", "", plugin());
+    add(&mut d, "10:00:00", "", binary("current"));
+    assert_eq!(d.health()[2], ("updates", false, "binary 0.21.0".to_string()));
+    add(&mut d, "10:00:00", "", plugin());
+    assert!(d.health()[2].1, "the plugin step of the same run failed");
+    add(&mut d, "11:00:00", "", binary("failed"));
+    assert_eq!(d.health()[2], ("updates", true, "binary 0.21.0 · binary update failed 3 h ago: no network".to_string()));
+    add(&mut d, "11:00:05", "", plugin());
+    assert!(d.health()[2].2.contains("plugin update failed"), "{}", d.health()[2].2);
+}
+
+#[test]
 fn extraction_turned_off_does_not_warn_on_waiting_sessions() {
     let mut d = state();
     d.due = vec![now() - 3 * HOUR_MS];
