@@ -1,4 +1,4 @@
-use crate::mcp::{Kind, copy_name, file_of, replaced_copies};
+use crate::mcp::{Kind, copy_name, own_file_of, replaced_copies};
 use crate::{codex, git, index, opencode};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -95,8 +95,7 @@ pub fn restore(
     user_home: &Path,
     secs: u64,
 ) -> Result<String, String> {
-    let (path, kind) = file_of(address, home, user_home)
-        .ok_or_else(|| format!("{address} is not a memory address"))?;
+    let (path, kind) = own_file_of(address, home, user_home, "")?;
     match kind {
         Kind::Builtin => {
             return Err(format!(
@@ -108,12 +107,7 @@ pub fn restore(
                 "{address} is a handoff record: it has no replaced copies"
             ));
         }
-        Kind::Team => {
-            return Err(format!(
-                "{address} is a teammate's memory: Monot never rewrites it, so it has no replaced copies"
-            ));
-        }
-        Kind::Fact => {}
+        Kind::Fact | Kind::Team => {}
     }
     // Only a restore writes, and it holds the lock from its read of the copies to its write.
     let _lock = to.map(|_| crate::extract::memory_lock(home)).transpose().map_err(|e| format!("not restored: {e}"))?;

@@ -184,8 +184,7 @@ impl Server {
 
     /// The memory that `replaces` names, as its address and file: a fact of the call's scope.
     fn replaceable(&self, given: &str, dir: &Path, scope: &str) -> Result<(String, PathBuf), String> {
-        let (path, kind) = file_of(given, &self.home, &self.user_home)
-            .ok_or_else(|| format!("{given} is not a memory address; give one, or `none`"))?;
+        let (path, kind) = own_file_of(given, &self.home, &self.user_home, "; give one, or `none`")?;
         match kind {
             Kind::Builtin => {
                 return Err(format!(
@@ -199,8 +198,7 @@ impl Server {
                     path.display()
                 ));
             }
-            Kind::Team => return Err(format!("{given} is a teammate's memory: a new one cannot take its place")),
-            Kind::Fact => {}
+            Kind::Fact | Kind::Team => {}
         }
         if !path.is_file() {
             return Err(format!("no memory at {given}"));
@@ -415,8 +413,7 @@ impl Server {
     )]
     fn forget(&self, Parameters(p): Parameters<ForgetParams>) -> Result<String, String> {
         let address = p.id.trim();
-        let (path, kind) = file_of(address, &self.home, &self.user_home)
-            .ok_or_else(|| format!("{address} is not a memory address"))?;
+        let (path, kind) = own_file_of(address, &self.home, &self.user_home, "")?;
         match kind {
             Kind::Builtin => {
                 return Err(format!(
@@ -430,8 +427,7 @@ impl Server {
                     path.display()
                 ));
             }
-            Kind::Team => return Err(format!("{address} is a teammate's memory: Monot does not delete it")),
-            Kind::Fact => {}
+            Kind::Fact | Kind::Team => {}
         }
         if !path.is_file() {
             return Err(format!("no memory at {address}"));
@@ -914,6 +910,15 @@ pub(crate) fn file_of(address: &str, home: &Path, user_home: &Path) -> Option<(P
             Some((home.join("repos").join(format!("{address}.md")), kind))
         }
         _ => None,
+    }
+}
+
+/// `file_of` for a write, which takes no teammate's memory. `hint` ends the answer to a text that is no address.
+pub(crate) fn own_file_of(address: &str, home: &Path, user_home: &Path, hint: &str) -> Result<(PathBuf, Kind), String> {
+    match file_of(address, home, user_home) {
+        None => Err(format!("{address} is not a memory address{hint}")),
+        Some((_, Kind::Team)) => Err(format!("{address} is a teammate's memory: Monot never changes or deletes it")),
+        Some(found) => Ok(found),
     }
 }
 

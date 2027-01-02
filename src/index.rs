@@ -563,17 +563,21 @@ impl Index {
         drop_gone_folders(&tx)?;
         let hiding = if team { hiding(&tx, scopes)? } else { vec![] };
         tx.commit()?;
-        self.own = if team { own_folder(&self.home) } else { String::new() };
         self.authors = scopes.iter().filter(|s| s.holds == Holds::Team).map(|s| (s.prefix.clone(), Author::of(&s.dir))).collect();
+        self.own = if team { own_folder(&self.home) } else { String::new() };
+        self.hide(hiding);
+        Ok(())
+    }
+
+    /// Keeps the latest time at which a file hides each address. A file never hides itself.
+    fn hide(&mut self, hiding: Vec<(String, String, i64)>) {
         self.hides.clear();
-        for (by, address, at) in hiding {
-            // A file never hides itself.
-            if address != by && Some(&address) != self.sent_as(&by).as_ref() {
-                let latest = self.hides.entry(address).or_insert(at);
+        for (source, target, at) in hiding {
+            if target != source && Some(&target) != self.sent_as(&source).as_ref() {
+                let latest = self.hides.entry(target).or_insert(at);
                 *latest = at.max(*latest);
             }
         }
-        Ok(())
     }
 
     /// The address in the team memory that an own memory of a repo has once it is sent.
@@ -860,63 +864,77 @@ fn dirs(scopes: &[Scope]) -> String {
 
 /// Brings the rows of one scope up to its files. With `team`, each file also gets its row of the hides table.
 fn sync_scope(db: &Connection, scope: &Scope, team: bool) -> rusqlite::Result<()> {
-    let dir = scope.dir.to_string_lossy().into_owned();
-    let mut known: HashMap<String, (i64, i64)> = db
-        .prepare(match scope.holds {
-            Holds::Removals => "SELECT path, mtime, size FROM hides WHERE dir = ?1",
-            _ if !team => "SELECT path, mtime, size FROM files WHERE dir = ?1",
-            // An older version that runs beside this one leaves the hides table alone, so both rows must agree.
-            _ => "SELECT path, IIF(count(*) = 2 AND min(mtime) = max(mtime) AND min(size) = max(size), mtime, -1), size
-                  FROM (SELECT path, mtime, size FROM files WHERE dir = ?1 UNION ALL SELECT path, mtime, size FROM hides WHERE dir = ?1)
-                  GROUP BY path",
-        })?
-        .query_map([&dir], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
-        .collect::<Result<_, _>>()?;
+    let mut known = known_files(db, scope, team)?;
     for (path, mtime, size) in files(&scope.dir, scope.holds == Holds::Builtin) {
-        let key = path.to_string_lossy().into_owned();
-        if known.remove(&key) == Some((mtime, size)) {
+        if known.remove(&*path.to_string_lossy()) == Some((mtime, size)) {
             continue;
         }
         let Ok(text) = fs::read_to_string(&path) else {
             continue;
         };
         let m = parse(&text);
-        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
-        let address = format!("{}{stem}", scope.prefix);
         if team {
-            let target = if m.replaces.is_empty() { &m.removes } else { &m.replaces };
-            db.execute(
-                "INSERT OR REPLACE INTO hides (path, dir, mtime, size, source, target, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![key, dir, mtime, size, address, target, own_time(&m.source, &m.updated, mtime / 1_000_000)],
-            )?;
+            put_hides(db, scope, &path, (mtime, size), &m)?;
         }
         if scope.holds != Holds::Removals {
-            let date = match scope.holds {
-                Holds::Builtin => record::iso((mtime / 1_000_000_000) as u64)[..10].to_string(),
-                _ => date_of(&m.updated).or_else(|| date_of(&m.source)).unwrap_or_default(),
-            };
-            let kind = if m.kind.is_empty() { "memory" } else { &m.kind };
-            let id: i64 = db.query_row(
-                "INSERT INTO files (path, dir, mtime, size, address, kind, date, source, updated, expires, hash)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-                 ON CONFLICT(path) DO UPDATE SET mtime = excluded.mtime, size = excluded.size,
-                     address = excluded.address, kind = excluded.kind, date = excluded.date,
-                     source = excluded.source, updated = excluded.updated, expires = excluded.expires,
-                     hash = excluded.hash
-                 RETURNING id",
-                params![key, dir, mtime, size, address, kind, date, m.source, m.updated, m.expires, crate::fnv(&text)],
-                |r| r.get(0),
-            )?;
-            put_text(db, id, &stem, &m)?;
+            put_memory(db, scope, &path, (mtime, size), &text, &m)?;
         }
     }
     drop_rows(db, "path", known.keys())
 }
 
-/// Writes the searched text of the row `id`.
-fn put_text(db: &Connection, id: i64, stem: &str, m: &Memory) -> rusqlite::Result<()> {
+/// The files of a scope that the tables hold, each with its mtime and size, or with -1 when it has to be read again.
+fn known_files(db: &Connection, scope: &Scope, team: bool) -> rusqlite::Result<HashMap<String, (i64, i64)>> {
+    db.prepare(match scope.holds {
+        Holds::Removals => "SELECT path, mtime, size FROM hides WHERE dir = ?1",
+        _ if !team => "SELECT path, mtime, size FROM files WHERE dir = ?1",
+        // An older version that runs beside this one leaves the hides table alone, so both rows must agree.
+        _ => "SELECT path, IIF(count(*) = 2 AND min(mtime) = max(mtime) AND min(size) = max(size), mtime, -1), size
+              FROM (SELECT path, mtime, size FROM files WHERE dir = ?1 UNION ALL SELECT path, mtime, size FROM hides WHERE dir = ?1)
+              GROUP BY path",
+    })?
+    .query_map([scope.dir.to_string_lossy()], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
+    .collect()
+}
+
+/// The path and the folder of a scope's file as the tables hold them, and its address.
+fn row_names(scope: &Scope, path: &Path) -> [String; 3] {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    [path.to_string_lossy().into(), scope.dir.to_string_lossy().into(), format!("{}{stem}", scope.prefix)]
+}
+
+/// Writes which team address the file hides, or that it hides none.
+fn put_hides(db: &Connection, scope: &Scope, path: &Path, (mtime, size): (i64, i64), m: &Memory) -> rusqlite::Result<()> {
+    let [path, dir, address] = row_names(scope, path);
+    let target = if m.replaces.is_empty() { &m.removes } else { &m.replaces };
+    db.execute(
+        "INSERT OR REPLACE INTO hides (path, dir, mtime, size, source, target, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![path, dir, mtime, size, address, target, own_time(&m.source, &m.updated, mtime / 1_000_000)],
+    )
+    .map(drop)
+}
+
+/// Writes the rows of a memory file.
+fn put_memory(db: &Connection, scope: &Scope, path: &Path, (mtime, size): (i64, i64), text: &str, m: &Memory) -> rusqlite::Result<()> {
+    let [path, dir, address] = row_names(scope, path);
+    let date = match scope.holds {
+        Holds::Builtin => record::iso((mtime / 1_000_000_000) as u64)[..10].to_string(),
+        _ => date_of(&m.updated).or_else(|| date_of(&m.source)).unwrap_or_default(),
+    };
+    let kind = if m.kind.is_empty() { "memory" } else { &m.kind };
+    let id: i64 = db.query_row(
+        "INSERT INTO files (path, dir, mtime, size, address, kind, date, source, updated, expires, hash)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+         ON CONFLICT(path) DO UPDATE SET mtime = excluded.mtime, size = excluded.size,
+             address = excluded.address, kind = excluded.kind, date = excluded.date,
+             source = excluded.source, updated = excluded.updated, expires = excluded.expires,
+             hash = excluded.hash
+         RETURNING id",
+        params![path, dir, mtime, size, address, kind, date, m.source, m.updated, m.expires, crate::fnv(text)],
+        |r| r.get(0),
+    )?;
     db.execute("DELETE FROM ft WHERE rowid = ?1", [id])?;
-    let name = if m.name.is_empty() { stem } else { &m.name };
+    let name = if m.name.is_empty() { &address[scope.prefix.len()..] } else { &m.name };
     db.execute(
         "INSERT INTO ft (rowid, name, description, body, idents) VALUES (?1, ?2, ?3, ?4, ?5)",
         params![id, name, m.description, head(&m.body, BODY_BYTES), idents(&m.body).join(" ")],
