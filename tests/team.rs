@@ -2515,6 +2515,28 @@ fn a_removal_is_sent_once() {
     assert_eq!((town.tip(), ben.sees()), (tip, vec![four]));
 }
 
+#[test]
+fn the_job_of_a_tool_waits_for_a_running_one_and_forget_names_no_file_that_is_gone() {
+    let (town, asha, ben) = pair_of("tool-job");
+    asha.own("two-runs", "gotcha", "", TWO);
+    asha.job();
+    ben.job();
+    let running = fs::File::options().write(true).open(ben.team().join("lock")).unwrap();
+    running.lock().unwrap();
+    let before = ben.events().len();
+    assert!(!ben.tool("forget", json!({"id": asha.address("two-runs")})).1);
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!((ben.events().len(), ben.removals(&town).len()), (before, 0));
+    drop(running);
+    ben.settle(before);
+    assert_eq!(ben.removals(&town).len(), 1);
+
+    town.remove(&format!("{WEB}/{}/two-runs.md", asha.folder()));
+    asha.job();
+    let text = asha.forgets(&mine("two-runs"));
+    assert!(text.starts_with("Forgot ") && !text.contains("memory repo"), "{text}");
+}
+
 /// A removal holds no text of a memory, so it needs no model, no session and no extraction. Into a public repo nothing goes.
 #[test]
 fn a_removal_goes_without_extraction_and_never_into_a_public_repo() {

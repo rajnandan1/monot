@@ -2227,6 +2227,16 @@ mod tests {
         assert_eq!(t.hidden().1, hers, "a new file gives the folder a new time");
         fs::remove_dir_all(&folder).unwrap();
         assert_eq!(t.hidden().1, none);
+
+        // The folder of a person's removals is read each time.
+        t.put("team/r/web/asha-rao-3f9a1c/removed/x.md", "---\nremoves: team/r/web/asha-rao-3f9a1c/nothing\nsource: team 2026-12-20T00:00:00Z\n---\n");
+        let removed = t.0.join("team/r/web/asha-rao-3f9a1c/removed");
+        let time = || fs::File::open(&removed).unwrap().set_modified(UNIX_EPOCH + std::time::Duration::from_secs(1_798_700_000)).unwrap();
+        time();
+        assert_eq!(t.hidden().1, none);
+        t.put("team/r/web/asha-rao-3f9a1c/removed/x.md", "---\nremoves: team/r/web/asha-rao-3f9a1c/hers\nsource: team 2026-12-20T00:00:00Z\n---\n");
+        time();
+        assert_eq!(t.hidden().1, hers);
         fs::remove_dir_all(t.0).unwrap();
     }
 

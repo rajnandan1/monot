@@ -843,8 +843,8 @@ mod tests {
         let record = json!({"oid": "5f0c", "text": "k"});
         assert!(is_sent(&record, true, "k") && !is_sent(&record, false, "k") && !is_sent(&record, true, "older"));
         assert!(!is_sent(&json!({"oid": "5f0c", "text": "k", "out": true}), true, "k") && !is_sent(&json!({"text": "k"}), true, "k") && !is_sent(&Value::Null, true, "k"));
-        let server = ["fact", "removed/5c1d9e02"].map(|name| (name.to_string(), String::new()));
-        assert_eq!(memories(&server.into()), 1, "a removal is no memory");
+        let server = ["fact", "other", "removed/5c1d9e02"].map(|name| (name.to_string(), String::new()));
+        assert_eq!(memories(&server.into()), 2, "a removal is no memory");
     }
 
     #[test]
