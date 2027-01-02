@@ -203,9 +203,9 @@ fn team_scopes(home: &Path, identity: &str) -> Vec<Scope> {
     }
     ids.sort();
     let own = own_folder(home);
-    let scope = |id: &String, dir: PathBuf, holds| Scope { dir, prefix: format!("team/{identity}/{id}/"), holds };
-    let memories = ids.iter().filter(|id| **id != own).map(|id| scope(id, root.join(id), Holds::Team));
-    memories.chain(ids.iter().map(|id| scope(id, root.join(id).join("removed"), Holds::Removals))).collect()
+    let scope = |folder: String, holds| Scope { dir: root.join(&folder), prefix: format!("team/{identity}/{folder}/"), holds };
+    let memories = ids.iter().filter(|id| **id != own).map(|id| scope(id.clone(), Holds::Team));
+    memories.chain(ids.iter().map(|id| scope(format!("{id}/removed"), Holds::Removals))).collect()
 }
 
 /// The id of this install's folder in the team memory, or empty.

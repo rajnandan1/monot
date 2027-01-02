@@ -12563,3 +12563,15 @@ fn team_removal_is_no_memory_to_read_flag_or_forget() {
     m.close();
     assert_eq!(fs::read_to_string(&file).unwrap(), text);
 }
+
+#[test]
+fn team_removal_with_the_file_name_of_its_target_hides_it() {
+    let (w, _) = team_world("team-stem");
+    accepted(&w, ASHA, "export-one-run", "gotcha", "2026-12-20", "", TWO_RUNS);
+    assert_eq!(recalls(&w, "a", "export-one-run"), 1);
+    let file = team_folder(&w, ASHA).join("removed/export-one-run.md");
+    put(&file, &format!("---\nremoves: {}\nsource: team 2026-12-30T09:12:44Z\n---\n", team_address(ASHA, "export-one-run")));
+    assert_eq!(recalls(&w, "b", "export-one-run"), 0);
+    fs::remove_file(file).unwrap();
+    assert_eq!(recalls(&w, "c", "export-one-run"), 1);
+}
