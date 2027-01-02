@@ -366,11 +366,9 @@ impl Server {
                 && !self.hidden(&s.address)
         });
         let private = p.private == Some(true);
-        if let Some(Stored { address, memory, .. }) = repeat {
-            if private && memory.team.is_empty() {
-                let path = dir.join(format!("{}.md", address.rsplit('/').next().unwrap_or(address)));
-                let marked = fs::read_to_string(&path).and_then(|text| crate::write_atomic(&path, &index::kept_private(&text)));
-                marked.map_err(|e| format!("not stored: {e}"))?;
+        if let Some(Stored { address, .. }) = repeat {
+            if private {
+                mark_private(&dir, address).map_err(|e| format!("not stored: {e}"))?;
             }
             self.log("remember", json!({"outcome": "repeat", "of": address}));
             return Ok(format!("Already stored as {address}"));
@@ -873,6 +871,14 @@ pub(crate) fn overlap(a: &[BTreeSet<String>; 2], b: &[BTreeSet<String>; 2]) -> f
         both as f64 / (a.len() + b.len() - both).max(1) as f64
     };
     share(&a[0], &b[0]).max(share(&a[1], &b[1]))
+}
+
+/// Gives a stored memory the line that keeps it out of the team memory.
+fn mark_private(dir: &Path, address: &str) -> std::io::Result<()> {
+    let path = dir.join(format!("{}.md", address.rsplit('/').next().unwrap_or(address)));
+    let text = fs::read_to_string(&path)?;
+    let marked = index::kept_private(&text);
+    if marked == text { Ok(()) } else { crate::write_atomic(&path, &marked) }
 }
 
 /// The answer of `remember` when it wrote nothing because of the look-alikes, best first.

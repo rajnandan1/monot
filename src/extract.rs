@@ -296,6 +296,16 @@ impl Entry {
         if Path::new(&self.folder).is_dir() { &self.folder } else { &self.main }
     }
 
+    /// Starts the team job for the memories that the session gave.
+    fn start_team(&self) {
+        if self.off() {
+            return;
+        }
+        if let Err(err) = crate::team::start(&json!({"cwd": self.place(), "coding_agent": self.coding_agent, "transcript_path": self.transcript})) {
+            crate::log(json!({"event": "error", "cmd": "team", "error": err.to_string()}));
+        }
+    }
+
     /// The user turned Monot off in the OpenCode session, or nothing can say that they did not.
     fn off(&self) -> bool {
         self.opencode() && opencode::off(Path::new(&self.transcript)).unwrap_or(true)
@@ -622,11 +632,7 @@ pub fn work() -> crate::Result<()> {
                 }
             }
             one_run.unlock()?;
-            if !e.off()
-                && let Err(err) = crate::team::start(&json!({"cwd": e.place(), "coding_agent": e.coding_agent, "transcript_path": e.transcript}))
-            {
-                crate::log(json!({"event": "error", "cmd": "team", "error": err.to_string()}));
-            }
+            e.start_team();
         }
     }
     Ok(())

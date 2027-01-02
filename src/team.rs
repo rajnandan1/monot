@@ -674,8 +674,7 @@ impl Bare {
             if before(&commit).and_then(|()| self.push(&commit))? {
                 return Ok(true);
             }
-            std::thread::sleep(Duration::from_millis(50 + random()? % (100 * tried)));
-            let now = self.fetch()?;
+            let now = self.fetch_later(tried)?;
             refused = if now == tip { refused + 1 } else { 0 };
             if refused == REFUSALS {
                 return Err(Fail::Refused);
@@ -683,6 +682,12 @@ impl Bare {
             tip = now;
         }
         Err(Fail::Busy)
+    }
+
+    /// Waits a random time first, so that machines that push at once do not meet again.
+    fn fetch_later(&self, tried: u64) -> Result<Option<String>, Fail> {
+        std::thread::sleep(Duration::from_millis(50 + random()? % (100 * tried)));
+        self.fetch()
     }
 
     /// Gives false when the server answered and did not take the commit.

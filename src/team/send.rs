@@ -210,14 +210,18 @@ impl<'a> Sender<'a> {
         let answered = check.map_or(Ok(true), |check| self.ask(check, done))?;
         if self.clone.send(tip, &self.folder(), &self.signer, &|tip| self.plan(tip), &|commit| self.journal(commit))? {
             (done.sent, done.withdrawn) = self.planned.get();
-            self.change(apply)?;
-            note(self.home, &self.repo.identity, json!({"sent": self.draft.borrow()["total"]}))?;
+            self.arrived()?;
         }
         match (self.seen.get(), answered) {
             (Some(Seen::Public), _) => Err(Fail::Public),
             (_, false) => Err(Fail::NoAnswer),
             _ => Ok(()),
         }
+    }
+
+    fn arrived(&self) -> Result<(), Fail> {
+        self.change(apply)?;
+        Ok(note(self.home, &self.repo.identity, json!({"sent": self.draft.borrow()["total"]}))?)
     }
 
     /// Gives false when a text got no answer because a call failed.
@@ -267,14 +271,26 @@ impl<'a> Sender<'a> {
     /// What goes over the commit `tip`. Runs again for each commit, right before it is made, so the bytes that go are the
     /// bytes that the checks read.
     fn plan(&self, tip: Option<&str>) -> Result<Change, Fail> {
-        let mut change = Change::default();
         if !self.is_on() {
-            return Ok(change);
+            return Ok(Change::default());
         }
+        let (change, files) = self.changes(tip)?;
+        if !change.files.is_empty() && self.seen.get().is_none() {
+            self.seen.set(Some(visibility(&self.repo.folder, self.address)));
+            // The answer can take seconds, so the files are read again.
+            return self.plan(tip);
+        }
+        self.planned.set((change.files.len(), change.gone.len()));
+        *self.draft.borrow_mut() = json!({"files": files, "gone": change.gone});
+        Ok(change)
+    }
+
+    /// What differs between this machine and the server, with what the state has to say about each file that goes.
+    fn changes(&self, tip: Option<&str>) -> Result<(Change, Value), Fail> {
         let (server, records) = (self.server(tip)?, self.state()["files"].clone());
         // What goes out of a public memory repo may still go out of it.
         let (sends, now) = (self.goes_on() && self.seen.get() != Some(Seen::Public), crate::now_ms() as u64);
-        let (mut files, mut marked) = (json!({}), vec![]);
+        let (mut change, mut files, mut marked) = (Change::default(), json!({}), vec![]);
         for (name, verdict) in self.survey_with_gone(&records)? {
             let path = format!("{name}.md");
             match (step(&verdict, &records[&name], server.get(&name).map(String::as_str)), verdict) {
@@ -288,14 +304,7 @@ impl<'a> Sender<'a> {
             }
         }
         self.mark(&marked)?;
-        if !change.files.is_empty() && self.seen.get().is_none() {
-            self.seen.set(Some(visibility(&self.repo.folder, self.address)));
-            // The answer can take seconds, so the files are read again.
-            return self.plan(tip);
-        }
-        self.planned.set((change.files.len(), change.gone.len()));
-        *self.draft.borrow_mut() = json!({"files": files, "gone": change.gone});
-        Ok(change)
+        Ok((change, files))
     }
 
     /// `survey` with each sent memory that is gone from its folder. A folder that does not open says nothing about them.
