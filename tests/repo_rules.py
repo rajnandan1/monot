@@ -66,6 +66,7 @@ NUMBERS = [
     ("src/update.rs", "DAY", "install", "once every %d hours", 3600),
     ("src/github.rs", "FRESH_MS", "configuration", "expires after %d hour", 3600 * 1000),
     ("src/github.rs", "WAIT_MS", "configuration", "waits %d minutes", 60 * 1000),
+    ("src/index.rs", "MIN_ROWS", "team-memory", "fewer than %d memories", 1),
     ("src/team.rs", "SHOWN", "team-memory", "up to %d memories that you sent", 1),
     ("src/team.rs", "RECENT_MS", "team-memory", "in the last %d days", DAY * 1000),
     ("src/index.rs", "FLAG_MS", "team-memory", "for %d days or until its author changes it", DAY * 1000),
