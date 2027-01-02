@@ -133,6 +133,20 @@ impl Near {
         let pair = if newer { Pair::of(&other.item, &own.item) } else { Pair::of(&own.item, &other.item) }?;
         Some(Near { address: other.address.clone(), at: other.at, newer, relation: pair.relation(state), pair })
     }
+
+    /// Whether X takes T out of sight here.
+    pub fn hides(&self) -> bool {
+        effect(self.relation, false, self.newer).1 == Hidden::Theirs
+    }
+}
+
+/// Whether the server has the text of X.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Sent {
+    No,
+    Once,
+    /// It is there again after an answer took it out.
+    Again,
 }
 
 /// What X may do. The first one that a pair asks for wins.
@@ -171,9 +185,14 @@ fn effect(relation: Option<Relation>, sent: bool, newer: bool) -> (Fate, Hidden)
     }
 }
 
-/// What all pairs of X let it do, and the address that it takes the place of. `near` has the most alike one first.
-pub(super) fn fate(near: &[Near], sent: bool) -> (Fate, Option<&str>) {
-    let of = |n: &Near| effect(n.relation, sent, n.newer).0;
+/// What all pairs of X let it do, and the address that it takes the place of. `near` has the most alike one first. An answer
+/// takes a text out only once: two machines with other answers could send and take out the same texts for ever, and a copy
+/// too many is better.
+pub(super) fn fate(near: &[Near], sent: Sent) -> (Fate, Option<&str>) {
+    let of = |n: &Near| match effect(n.relation, sent != Sent::No, n.newer).0 {
+        Fate::Out if sent == Sent::Again => Fate::Goes,
+        fate => fate,
+    };
     let fate = near.iter().map(of).min().unwrap_or(Fate::Goes);
     (fate, near.iter().find(|n| fate == Fate::Replaces && of(n) == fate).map(|n| n.address.as_str()))
 }
@@ -289,11 +308,15 @@ mod tests {
     fn a_memory_goes_only_when_no_pair_holds_it_back() {
         let (own, old, older, new) = (placed("team/m", 5), placed("team/a", 4), placed("team/b", 3), placed("team/c", 6));
         let all = |relations: &[(&Placed, Option<Relation>)]| -> Vec<Near> { relations.iter().map(|(other, relation)| near(&own, other, *relation)).collect() };
-        assert_eq!(fate(&[], false), (Fate::Goes, None));
-        assert_eq!(fate(&all(&[(&older, Some(Other)), (&old, Some(Outdated)), (&older, Some(Outdated))]), false), (Fate::Replaces, Some("team/a")), "the most alike one");
-        assert_eq!(fate(&all(&[(&old, Some(Outdated)), (&new, Some(Outdated))]), false), (Fate::Stays, None));
-        assert_eq!(fate(&all(&[(&old, Some(Outdated)), (&older, None)]), true), (Fate::Stays, None));
-        assert_eq!(fate(&all(&[(&new, None), (&old, Some(Same))]), true), (Fate::Out, None));
+        assert_eq!(fate(&[], Sent::No), (Fate::Goes, None));
+        assert_eq!(fate(&all(&[(&older, Some(Other)), (&old, Some(Outdated)), (&older, Some(Outdated))]), Sent::No), (Fate::Replaces, Some("team/a")), "the most alike one");
+        assert_eq!(fate(&all(&[(&old, Some(Outdated)), (&new, Some(Outdated))]), Sent::No), (Fate::Stays, None));
+        assert_eq!(fate(&all(&[(&old, Some(Outdated)), (&older, None)]), Sent::Once), (Fate::Stays, None));
+        assert_eq!(fate(&all(&[(&new, None), (&old, Some(Same))]), Sent::Once), (Fate::Out, None));
+        // The same text leaves only once because of an answer, and its other pairs still count.
+        assert_eq!(fate(&all(&[(&old, Some(Same)), (&new, Some(Outdated))]), Sent::Again), (Fate::Goes, None));
+        assert_eq!(fate(&all(&[(&old, Some(Same)), (&older, Some(Outdated))]), Sent::Again), (Fate::Replaces, Some("team/b")));
+        assert_eq!(fate(&all(&[(&old, Some(Same)), (&new, None)]), Sent::Again), (Fate::Stays, None));
     }
 
     #[test]

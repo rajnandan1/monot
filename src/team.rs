@@ -904,6 +904,8 @@ impl Folder {
 /// The accepted files of a code repo by folder id, without the memories of the own folder.
 #[derive(Default)]
 struct Received {
+    /// The commit of the server that has them.
+    tip: Option<String>,
     folders: BTreeMap<String, Folder>,
     /// The memories of the own folder on the server.
     sent: usize,
@@ -1014,7 +1016,7 @@ fn number<'a>(same: &mut Vec<&'a str>, email: &'a str) -> String {
 /// Reads and checks the files of a code repo at a commit. It writes nothing outside the clone.
 // ken: reads and scans every file each time; compare with the files on the disk first when a team has thousands.
 fn receive(clone: &Bare, tip: Option<&str>, repo: &str, own: &str) -> Result<Received, Fail> {
-    let mut got = Received::default();
+    let mut got = Received { tip: tip.map(String::from), ..Received::default() };
     let Some(tip) = tip else {
         return Ok(got);
     };
@@ -1240,7 +1242,7 @@ fn exchange(home: &Path, repo: &git::Repo, address: &Address, input: &Value, eve
     };
     let go_on = || sender.goes_on();
     let (mut check, mut done) = (Check::of(home, input, &go_on), Done::default());
-    let ended = sender.run(tip, check.as_mut(), &mut done);
+    let ended = sender.run(check.as_mut(), &mut done);
     let [pairs, same, outdated] = done.pairs;
     for (key, n) in [("asked", done.asked), ("pairs", pairs), ("same", same), ("outdated", outdated), ("calls", done.calls), ("sent", done.sent), ("withdrawn", done.withdrawn)] {
         event[key] = json!(n);

@@ -2710,6 +2710,94 @@ fn rest(town: &Town, people: &[&Person]) -> usize {
     rounds
 }
 
+/// Two machines give other answers, so that each memory has a reason to leave as soon as the one before it is back.
+#[test]
+fn answers_that_go_round_in_a_circle_come_to_rest() {
+    let (town, asha, ben) = pair_of("circle");
+    let answers = |rules: &[(&str, &str, &str)]| {
+        let rules: String = rules.iter().map(|(a, b, answer)| format!("if grep -q {a} \"$c/$id\" && grep -q {b} \"$c/$id\"; then r={answer}; fi; ")).collect();
+        let usual = "for w in same outdated; do [ -s \"$R/$w\" ] && grep -qFf \"$R/$w\" \"$c/$id\" && r=$w; done";
+        assert!(SAYS.contains(usual));
+        SAYS.replace(usual, rules.trim_end_matches("; "))
+    };
+    asha.model("claude", &answers(&[("amber", "blue", "outdated"), ("copper", "denim", "outdated")]));
+    ben.model("claude", &answers(&[("blue", "copper", "outdated"), ("denim", "amber", "same")]));
+    let add = |p: &Person, stem: &str, hour: u32| {
+        p.own(stem, "gotcha", &format!("updated: {SID} 2026-12-31T0{hour}:00:00Z\n"), &format!("{TWO} on {stem}"));
+    };
+    add(&asha, "amber", 1);
+    asha.job();
+    add(&ben, "blue", 2);
+    add(&ben, "denim", 4);
+    ben.job();
+    add(&asha, "copper", 3);
+    rest(&town, &[&asha, &ben]);
+    // A text that came back stays, so nothing is lost, and a new text can leave once again.
+    let marks = |p: &Person| p.state()["repos"][WEB]["sent_to"]["github.com/acme/monot-memory"]["files"].as_object().unwrap().values().filter(|file| file["taken"].is_string()).count();
+    assert!(marks(&asha) + marks(&ben) > 0 && town.sent(&asha).len() + town.sent(&ben).len() >= 2, "{:?} {:?}", town.sent(&asha), town.sent(&ben));
+}
+
+/// The list of the teammates' memories is from the first get, so a later try cannot know that one of them is still there.
+#[test]
+fn a_try_after_a_refused_push_takes_out_only_what_its_owner_deleted() {
+    let (town, asha, ben) = pair_of("both-out");
+    let carla = cy(&town);
+    carla.on();
+    let paused = |p: &Person| p.model("claude", &format!("touch \"$R/started\"; while [ ! -e \"$R/go\" ]; do sleep 0.05; done\n{SAYS}"));
+    let meanwhile = |p: &Person, act: &dyn Fn()| {
+        paused(p);
+        for file in ["started", "go"] {
+            let _ = fs::remove_file(p.root.join(file));
+        }
+        std::thread::scope(|s| {
+            s.spawn(|| p.job());
+            wait_for("the call", || p.root.join("started").exists());
+            act();
+            put(&p.root.join("go"), "");
+        });
+    };
+    asha.own("gone", "gotcha", "", &alone(7));
+    asha.job();
+    asha.own("two-runs", "gotcha", "", TWO);
+    ben.own("runs-twice", "gotcha", "", "The walrus export requires two runs on an empty database");
+    asha.says("outdated", "walrus");
+    ben.says("same", "walrus");
+    meanwhile(&ben, &|| asha.job());
+    assert_eq!((town.sent(&asha), town.sent(&ben)), (vec!["gone".to_string(), "two-runs".into()], vec!["runs-twice".to_string()]), "both went");
+    // Asha's job has the list with his copy, and his own job takes that one out before her push.
+    fs::remove_file(asha.monot().join("repos").join(WEB).join("gone.md")).unwrap();
+    meanwhile(&asha, &|| {
+        ben.job();
+        assert!(town.sent(&ben).is_empty());
+    });
+    carla.job();
+    assert_eq!((town.sent(&asha), carla.sees()), (vec!["two-runs".to_string()], vec![asha.address("two-runs")]));
+    assert_eq!(asha.events().last().unwrap()["withdrawn"], 1, "the one that she deleted");
+    rest(&town, &[&asha, &ben, &carla]);
+    assert_eq!(carla.sees(), [asha.address("two-runs")]);
+}
+
+#[test]
+fn an_answer_takes_no_text_out_that_somebody_else_wrote() {
+    let (town, asha, ben) = pair_of("changed");
+    ben.own("three-runs", "gotcha", "", THREE);
+    ben.job();
+    let (his, hers) = (format!("{WEB}/{}/three-runs.md", ben.folder()), format!("{WEB}/{}/two-runs.md", asha.folder()));
+    let changed = memory("three-runs", "gotcha", WEB, &format!("team {TIME}"), "The seal importer needs a second pass.");
+    let alike = memory("two-runs", "gotcha", WEB, &format!("team {TIME}"), TWO);
+    town.commit(&[(&his, "100644", changed.as_bytes()), (&hers, "100644", alike.as_bytes())], ASHA_MAIL);
+    let tip = town.tip();
+    for (answer, text) in [("same", THREE.to_string()), ("same", format!("{THREE} now")), ("outdated", format!("{THREE} then"))] {
+        ben.says(answer, "walrus");
+        ben.own("three-runs", "gotcha", "updated: S 2026-12-01T00:00:00Z\n", &text);
+        ben.job();
+        if answer == "same" {
+            assert_eq!((town.tip(), town.show(&his)), (tip.clone(), changed.trim_end().to_string()), "{answer} {text}");
+        }
+        assert!(town.paths().contains(&his), "{answer} {text}");
+    }
+}
+
 /// Asha's memory a, Ben's newer b with the line for a, and a third person.
 fn replaced(name: &str) -> (Town, Person, Person, Person) {
     let (town, asha, ben) = pair_of(name);
@@ -2740,6 +2828,28 @@ fn a_removed_or_flagged_memory_gives_the_one_back_that_it_replaced() {
     assert_eq!((asha.sees(), ben.sees(), carla.sees()), (vec![mine("a")], vec![a.clone()], vec![a.clone()]));
     rest(&town, &[&asha, &ben, &carla]);
     assert_eq!((asha.sees(), ben.sees(), carla.sees()), (vec![mine("a")], vec![a.clone()], vec![a]));
+}
+
+#[test]
+fn a_replaced_memory_still_hides_the_one_that_it_replaced() {
+    let (town, asha, ben, carla) = replaced("chain");
+    let four = "The walrus export needs four runs on an empty database";
+    let (text, err, _) = carla.tool("remember", json!({"name": "c", "type": "gotcha", "scope": "repo", "description": four, "text": four, "replaces": ben.address("b")}));
+    assert!(!err, "{text}");
+    let c = {
+        carla.job();
+        carla.address("c")
+    };
+    for _ in 0..2 {
+        rest(&town, &[&asha, &ben, &carla]);
+        assert_eq!((asha.sees(), ben.sees(), carla.sees()), (vec![c.clone()], vec![c.clone()], vec![mine("c")]));
+    }
+    assert!(town.paths().contains(&format!("{WEB}/{}/b.md", ben.folder())));
+    // With b gone for everybody, nothing says that a is outdated.
+    asha.forgets(&ben.address("b"));
+    rest(&town, &[&asha, &ben, &carla]);
+    let (a, both) = (asha.address("a"), |x: String, y: String| { let mut all = vec![x, y]; all.sort(); all });
+    assert_eq!((asha.sees(), ben.sees(), carla.sees()), (both(mine("a"), c.clone()), both(a.clone(), c), both(a, mine("c"))));
 }
 
 #[test]
@@ -2823,6 +2933,22 @@ fn a_planted_file_never_takes_the_place_of_a_removal_that_waits() {
     assert!(ben.sees().is_empty() && asha.sees().is_empty());
     rest(&town, &[&asha, &ben]);
     assert!(!ben.files()[&path].contains("waits") && ben.sees().is_empty());
+}
+
+/// A file that names many things is no reason to ask about each memory of this machine.
+#[test]
+fn a_memory_of_a_teammate_is_in_at_most_three_pairs() {
+    let (town, _asha, ben) = pair_of("three-pairs");
+    let path = |n: usize| format!("src/part{n}/export.rs");
+    for n in 0..5 {
+        ben.own(&format!("own-{n}"), "gotcha", "", &format!("{} in {}", alone(n), path(n)));
+    }
+    let all: Vec<String> = (0..5).map(path).collect();
+    let list = memory("list", "pointer", WEB, &format!("team {TIME}"), &format!("Files of the walrus: {}", all.join(" ")));
+    town.commit(&[(&format!("{WEB}/dev-malik-a1b2c3/list.md"), "100644", list.as_bytes())], ASHA_MAIL);
+    let line = ben.job_line();
+    assert_eq!((&line["pairs"], &line["calls"], town.sent(&ben).len()), (&json!(3), &json!(2), 5), "{line}");
+    assert_eq!(ben.job_line()["calls"], 0);
 }
 
 /// A fake claude that leaves the first id of each call out.
