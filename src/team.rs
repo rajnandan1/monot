@@ -165,24 +165,19 @@ fn with_entry(old: &str, repo: &str, address: Option<&Address>) -> String {
 /// The settings with the changed line. Each other line stays as it is, and a line with no entry goes.
 fn edited(toml: &str, repo: &str, address: Option<&Address>) -> String {
     let value = with_entry(&extract::setting(toml, "team").unwrap_or_default(), repo, address);
-    let line = if value.is_empty() { String::new() } else { format!("team = \"{value}\"") };
-    let is_team = |line: &str| line.split_once('=').is_some_and(|(key, _)| key.trim() == "team");
-    let (mut out, mut written) = (String::new(), false);
-    for each in toml.split_inclusive('\n') {
-        if written || !is_team(each) {
-            out += each;
-            continue;
-        }
-        written = true;
-        if !line.is_empty() {
-            out += &format!("{line}{}\n", comment_of(each));
+    let mut lines: Vec<String> = toml.split_inclusive('\n').map(String::from).collect();
+    match lines.iter().position(|l| l.split_once('=').is_some_and(|(key, _)| key.trim() == "team")) {
+        Some(at) if value.is_empty() => drop(lines.remove(at)),
+        Some(at) => lines[at] = format!("team = \"{value}\"{}\n", comment_of(&lines[at])),
+        None if value.is_empty() => {}
+        None => {
+            if lines.last().is_some_and(|l| !l.ends_with('\n')) {
+                lines.push("\n".into());
+            }
+            lines.push(format!("team = \"{value}\"\n"));
         }
     }
-    if !written && !line.is_empty() {
-        let end = if out.is_empty() || out.ends_with('\n') { "" } else { "\n" };
-        out += &format!("{end}{line}\n");
-    }
-    out
+    lines.concat()
 }
 
 /// The comment after the value of a line, with the space before it.
@@ -600,13 +595,8 @@ impl Bare {
             let Some(commit) = self.commit(tip.as_deref(), own, files, signer)? else {
                 return Ok(false);
             };
-            let to = format!("{commit}:{MAIN}");
-            let (done, out, said) = self.run(&["push", "--porcelain", "--no-verify", "--", &self.address.0, &to], b"", None, NETWORK)?;
-            if done {
+            if self.push(&commit)? {
                 return Ok(true);
-            }
-            if !rejected(&out) {
-                return Err(Fail::of(&said));
             }
             std::thread::sleep(Duration::from_millis(50 + random()? % (100 * tried)));
             let now = self.fetch()?;
@@ -617,6 +607,13 @@ impl Bare {
             tip = now;
         }
         Err(Fail::Busy)
+    }
+
+    /// Gives false when the server answered and did not take the commit.
+    fn push(&self, commit: &str) -> Result<bool, Fail> {
+        let to = format!("{commit}:{MAIN}");
+        let (done, out, said) = self.run(&["push", "--porcelain", "--no-verify", "--", &self.address.0, &to], b"", None, NETWORK)?;
+        if done || rejected(&out) { Ok(done) } else { Err(Fail::of(&said)) }
     }
 
     /// A commit with the files over the tip, or None when the tip holds them.
@@ -1270,6 +1267,7 @@ mod tests {
             ("acme/memory", "https://token@git.example.com:8443/acme/web", "https://git.example.com:8443/acme/memory.git"),
             ("acme/ui/memory", "ssh://git@gitlab.example.com:22/acme/web", "ssh://git@gitlab.example.com:22/acme/ui/memory.git"),
             ("github.com/acme/memory", "git@github.com:acme/web", "git@github.com:acme/memory.git"),
+            ("acme.io/memory", "git@github.com:acme/web", "git@github.com:acme.io/memory.git"),
             ("git@gitlab.com:acme/memory", "https://github.com/acme/web", "git@gitlab.com:acme/memory"),
         ] {
             assert_eq!(Address::typed(typed, origin).map(|a| a.0).as_deref(), Some(full), "{typed} {origin}");
@@ -1426,6 +1424,7 @@ mod tests {
         assert_eq!((all.len(), all[1].size, all[2].path.as_str()), (3, None, "x\ty\u{fffd}"));
         assert_eq!(contents(b"aa blob 3\na\nb\nbb blob 0\n\ncc blob 2\n\xff\n\n"), [&b"a\nb"[..], b"", b"\xff\n"]);
         assert_eq!((contents(b"").len(), contents(b"aa missing\n").len(), contents(b"aa blob 9\nshort\n").len()), (0, 0, 0));
+        assert!(rejected(b"To x\n!\taa:refs/heads/main\t[rejected] (fetch first)\nDone\n") && !rejected(b"To x\n") && !rejected(b""));
     }
 
     #[test]
@@ -1446,6 +1445,7 @@ mod tests {
         let asha = || folder("Asha Rao", "");
         let emails = [("c", "one"), ("b", "two"), ("a", "one"), ("d", "three")];
         assert_eq!(shown("d", vec![("a", asha()), ("b", asha()), ("c", asha()), ("d", folder("Ben Ito", ""))], &emails), ["Asha Rao", "Asha Rao 2", "Asha Rao", "Ben Ito, you"]);
+        assert_eq!(shown("d", vec![("a", asha()), ("b", asha()), ("c", asha())], &[("c", "one"), ("b", "two"), ("a", "three")]), ["Asha Rao 3", "Asha Rao 2", "Asha Rao"], "the first one to come keeps the name");
         assert_eq!(shown("a", vec![("a", folder("Asha", "asha-rao")), ("b", folder("Asha", "asha-rao")), ("c", folder("Asha", "other")), ("d", folder("Asha", ""))], &emails),
             ["Asha (asha-rao), you", "Asha (asha-rao), you", "Asha (other)", "Asha"]);
         assert_eq!(shown("x", vec![("a", asha()), ("b", folder("", "ben-ito")), ("c", Folder::default())], &[]), ["Asha Rao", "ben-ito (ben-ito)", "c"], "an unknown email is nobody's");
@@ -1460,6 +1460,9 @@ mod tests {
         assert_eq!((kept.len(), kept[0].1, kept[999].1, got.left_out), (1000, 1001, 2, 2));
         got.folders.get_mut("a").unwrap().files.push(("removed/x.md".into(), 1, String::new()));
         assert_eq!((got.memories("b"), got.memories("a")), ((1000, 1), (0, 0)));
+        got.folders.insert("one".into(), Folder { files: vec![("x.md".into(), 1, String::new())], ..Folder::default() });
+        got.folders.insert("none".into(), Folder::default());
+        assert_eq!(got.memories("b"), (1001, 2), "a folder without a memory is no person who sent one");
     }
 
     #[test]
