@@ -125,6 +125,11 @@ fn short(identity: &str) -> &str {
     identity.strip_prefix("github.com/").unwrap_or(identity)
 }
 
+/// An identity that can stand in the `team` line and name a folder below `team/`.
+fn is_code_repo(identity: &str) -> bool {
+    CODE_REPO.is_match(identity) && !identity.split('/').any(|part| part == "." || part == "..")
+}
+
 fn dir(home: &Path) -> PathBuf {
     home.join("team")
 }
@@ -136,7 +141,7 @@ fn entries(toml: &str) -> Vec<(String, Address)> {
     let line = extract::setting(toml, "team").unwrap_or_default();
     line.split(',')
         .filter_map(|entry| match entry.split_whitespace().collect::<Vec<_>>()[..] {
-            [repo, address] if CODE_REPO.is_match(repo) => Some((repo.to_string(), Address::parse(address)?)),
+            [repo, address] if is_code_repo(repo) => Some((repo.to_string(), Address::parse(address)?)),
             _ => None,
         })
         .collect()
@@ -146,18 +151,22 @@ fn memory_repo(home: &Path, repo: &str) -> Option<Address> {
     entries(&extract::settings_text(home)).into_iter().find(|(r, _)| r == repo).map(|(_, address)| address)
 }
 
-/// The settings with another entry for a code repo, or without one. The other entries and each other line stay as they
-/// are, and a line with no entry goes.
-fn edited(toml: &str, repo: &str, address: Option<&Address>) -> String {
-    let old = extract::setting(toml, "team").unwrap_or_default();
+/// The value of the line with another entry for a code repo, or without one. The other entries stay as they are.
+fn with_entry(old: &str, repo: &str, address: Option<&Address>) -> String {
     let new = address.map(|a| format!("{repo} {}", a.0));
     let mut all: Vec<String> = old.split(',').map(|e| e.trim().to_string()).filter(|e| !e.is_empty()).collect();
     match all.iter().position(|e| e.split_whitespace().next() == Some(repo)) {
         Some(at) => drop(all.splice(at..=at, new)),
         None => all.extend(new),
     }
+    all.join(", ")
+}
+
+/// The settings with the changed line. Each other line stays as it is, and a line with no entry goes.
+fn edited(toml: &str, repo: &str, address: Option<&Address>) -> String {
+    let value = with_entry(&extract::setting(toml, "team").unwrap_or_default(), repo, address);
+    let line = if value.is_empty() { String::new() } else { format!("team = \"{value}\"") };
     let is_team = |line: &str| line.split_once('=').is_some_and(|(key, _)| key.trim() == "team");
-    let line = if all.is_empty() { String::new() } else { format!("team = \"{}\"", all.join(", ")) };
     let (mut out, mut written) = (String::new(), false);
     for each in toml.split_inclusive('\n') {
         if written || !is_team(each) {
@@ -313,8 +322,7 @@ impl Fail {
             Fail::Offline => format!("Could not reach {host}"),
             Fail::Login => format!("Git could not log in to {host}"),
             Fail::Missing => format!("{name} did not exist, or you had no access to it"),
-            Fail::Refused => format!("{host} refused a push to {name}"),
-            Fail::Busy => format!("Other people wrote to {name} at the same time"),
+            Fail::Refused | Fail::Busy => format!("{name} did not take a push"),
             Fail::Newer => format!("{name} needs a newer Monot"),
             Fail::Format => format!("Monot could not read monot.json of {name}"),
             Fail::Git => format!("Git could not read {name}"),
@@ -479,8 +487,8 @@ impl Bare {
         Bare { dir: address.clone_dir(home), address: address.clone(), ssh: ssh_command(own) }
     }
 
-    /// Runs Git in the clone with an index of its own, and gives the exit, stdout and stderr.
-    fn run(&self, args: &[&str], stdin: &[u8], signer: Option<&Signer>, limit: Duration) -> Result<(bool, Vec<u8>, String), Fail> {
+    /// A Git call in the clone, with an index of its own.
+    fn command(&self, args: &[&str], signer: Option<&Signer>) -> Command {
         let mut cmd = git_command(&self.dir);
         if std::env::var_os("GIT_SSH").is_none() {
             cmd.env("GIT_SSH_COMMAND", &self.ssh);
@@ -488,11 +496,18 @@ impl Bare {
         if let Some(s) = signer {
             cmd.envs([("GIT_AUTHOR_NAME", &s.name), ("GIT_COMMITTER_NAME", &s.name), ("GIT_AUTHOR_EMAIL", &s.email), ("GIT_COMMITTER_EMAIL", &s.email)]);
         }
+        cmd.arg("--git-dir").arg(&self.dir).args(args).env("GIT_INDEX_FILE", self.dir.join("own.index"));
+        cmd
+    }
+
+    /// Runs Git in the clone, and gives if it worked, stdout and stderr.
+    fn run(&self, args: &[&str], stdin: &[u8], signer: Option<&Signer>, limit: Duration) -> Result<(bool, Vec<u8>, String), Fail> {
         // A file and no pipe: an ssh that stays for the next call keeps stderr open.
         let errors = self.dir.join("stderr");
         let mut file = fs::File::options().create(true).truncate(true).read(true).write(true).open(&errors)?;
         fs::remove_file(&errors)?;
-        cmd.arg("--git-dir").arg(&self.dir).args(args).env("GIT_INDEX_FILE", self.dir.join("own.index")).stderr(Stdio::from(file.try_clone()?));
+        let mut cmd = self.command(args, signer);
+        cmd.stderr(Stdio::from(file.try_clone()?));
         let (status, out) = update::run_bytes(&mut cmd, Some(stdin), limit).map_err(|e| match e {
             RunError::Late(..) => Fail::Offline,
             RunError::Start(..) => Fail::Git,
@@ -590,7 +605,7 @@ impl Bare {
             if done {
                 return Ok(true);
             }
-            if !out.split(|b| *b == b'\n').any(|line| line.starts_with(b"!")) {
+            if !rejected(&out) {
                 return Err(Fail::of(&said));
             }
             std::thread::sleep(Duration::from_millis(50 + random()? % (100 * tried)));
@@ -606,25 +621,7 @@ impl Bare {
 
     /// A commit with the files over the tip, or None when the tip holds them.
     fn commit(&self, tip: Option<&str>, own: &str, files: &BTreeMap<String, String>, signer: &Signer) -> Result<Option<String>, Fail> {
-        for left in ["own.index", "own.index.lock"] {
-            let _ = fs::remove_file(self.dir.join(left));
-        }
-        let mut lines = String::new();
-        let mut add = |path: &str, text: &str| -> Result<(), Fail> {
-            lines += &format!("100644 {} 0\t{path}\0", self.line(&["hash-object", "-w", "--stdin"], text.as_bytes())?);
-            Ok(())
-        };
-        if !tip.map_or(Ok(false), |tip| self.has_format(tip))? {
-            add("monot.json", &format!("{{\"format\": {FORMAT}}}\n"))?;
-        }
-        for (name, text) in files {
-            add(&format!("{own}/{name}"), text)?;
-        }
-        if let Some(tip) = tip {
-            self.step(&["read-tree", tip], b"")?;
-        }
-        self.step(&["update-index", "-z", "--index-info"], lines.as_bytes())?;
-        let tree = self.line(&["write-tree"], b"")?;
+        let tree = self.tree(tip, own, files)?;
         let mut args = vec!["commit-tree", &tree, "-m", "Update a folder of Monot"];
         if let Some(tip) = tip {
             if self.line(&["rev-parse", &format!("{tip}^{{tree}}")], b"")? == tree {
@@ -635,6 +632,31 @@ impl Bare {
         let commit = self.signed(&args, b"", Some(signer))?;
         Ok(Some(String::from_utf8_lossy(&commit).trim().to_string()))
     }
+
+    /// The tree of the tip with the files in the own folder, and with `monot.json` when it is missing.
+    fn tree(&self, tip: Option<&str>, own: &str, files: &BTreeMap<String, String>) -> Result<String, Fail> {
+        for left in ["own.index", "own.index.lock"] {
+            let _ = fs::remove_file(self.dir.join(left));
+        }
+        let mut all: Vec<(String, String)> = files.iter().map(|(name, text)| (format!("{own}/{name}"), text.clone())).collect();
+        if let Some(tip) = tip {
+            self.step(&["read-tree", tip], b"")?;
+        }
+        if !tip.map_or(Ok(false), |tip| self.has_format(tip))? {
+            all.push(("monot.json".into(), format!("{{\"format\": {FORMAT}}}\n")));
+        }
+        let mut lines = String::new();
+        for (path, text) in all {
+            lines += &format!("100644 {} 0\t{path}\0", self.line(&["hash-object", "-w", "--stdin"], text.as_bytes())?);
+        }
+        self.step(&["update-index", "-z", "--index-info"], lines.as_bytes())?;
+        self.line(&["write-tree"], b"")
+    }
+}
+
+/// Whether the server answered a push and refused the ref. Without an answer the reason is in stderr.
+fn rejected(porcelain: &[u8]) -> bool {
+    porcelain.split(|b| *b == b'\n').any(|line| line.starts_with(b"!"))
 }
 
 /// The folder ids in a log of newest commits first, turned round, each with the email of its newest commit.
@@ -778,11 +800,16 @@ struct Received {
 }
 
 impl Received {
-    /// Takes one file that is small enough, or counts it as left out.
-    fn take(&mut self, repo: &str, path: &str, bytes: &[u8], scanner: &Scanner) {
-        if self.accept(repo, path, bytes, scanner).is_none() {
-            self.left_out += 1;
+    /// Reads and checks files that are small enough, and counts each one that a check refuses.
+    fn take_all(&mut self, clone: &Bare, repo: &str, wanted: &[&Item]) -> Result<(), Fail> {
+        let scanner = Scanner::new();
+        for batch in wanted.chunks(BATCH) {
+            for (item, bytes) in batch.iter().zip(clone.read(batch)?) {
+                self.left_out += usize::from(self.accept(repo, &item.path, &bytes, &scanner).is_none());
+            }
+            self.trim();
         }
+        Ok(())
     }
 
     fn accept(&mut self, repo: &str, path: &str, bytes: &[u8], scanner: &Scanner) -> Option<()> {
@@ -826,14 +853,7 @@ impl Received {
             let mail = email(id);
             folder.you = author.username == me.username && (!me.username.is_empty() || !mail.is_empty() && mail == email(own));
             if author.username.is_empty() {
-                let same = names.entry(author.name.to_lowercase()).or_default();
-                let at = same.iter().position(|known| *known == mail).unwrap_or(same.len());
-                if at == same.len() {
-                    same.push(mail);
-                }
-                if at > 0 {
-                    author.name += &format!(" {}", at + 1);
-                }
+                author.name += &number(names.entry(author.name.to_lowercase()).or_default(), mail);
             }
             folder.author = Some(author);
         }
@@ -844,6 +864,15 @@ impl Received {
         let counts = self.folders.iter().filter(|(id, _)| *id != own).map(|(_, f)| f.memories()).filter(|n| *n > 0);
         counts.fold((0, 0), |(all, people), n| (all + n, people + 1))
     }
+}
+
+/// What follows a name: nothing for the first email that has it, ` 2` for the second one.
+fn number<'a>(same: &mut Vec<&'a str>, email: &'a str) -> String {
+    let at = same.iter().position(|known| *known == email).unwrap_or_else(|| {
+        same.push(email);
+        same.len() - 1
+    });
+    if at == 0 { String::new() } else { format!(" {}", at + 1) }
 }
 
 /// Reads and checks the files of a code repo at a commit. It writes nothing outside the clone.
@@ -862,13 +891,7 @@ fn receive(clone: &Bare, tip: Option<&str>, repo: &str, own: &str) -> Result<Rec
             None => got.left_out += 1,
         }
     }
-    let scanner = Scanner::new();
-    for batch in wanted.chunks(BATCH) {
-        for (item, bytes) in batch.iter().zip(clone.read(batch)?) {
-            got.take(repo, &item.path, &bytes, &scanner);
-        }
-        got.trim();
-    }
+    got.take_all(clone, repo, &wanted)?;
     got.name(own, &clone.emails(tip, repo)?);
     Ok(got)
 }
@@ -888,34 +911,44 @@ fn prune(dir: &Path) {
     let _ = fs::remove_dir(dir);
 }
 
-/// Makes `team/<code repo>/` hold the received files and nothing else, and gives how many it wrote and deleted. The caller
-/// holds `memory_lock`. A file that has its text and its time stays untouched, so a run after a kill ends in the same state.
-fn store(base: &Path, own: &str, got: &Received) -> std::io::Result<(usize, usize)> {
-    let mut wanted: BTreeMap<PathBuf, (String, Option<SystemTime>)> = BTreeMap::new();
+/// The files that `team/<code repo>/` holds after a get, each with its text and its time.
+fn wanted(base: &Path, own: &str, got: &Received) -> BTreeMap<PathBuf, (String, Option<SystemTime>)> {
+    let mut all = BTreeMap::new();
     for (id, folder) in &got.folders {
         if let Some(author) = folder.author.as_ref().filter(|_| id != own) {
             let text = json!({"name": author.name, "username": author.username, "you": folder.you}).to_string();
-            wanted.insert(base.join(id).join("author.json"), (text, None));
+            all.insert(base.join(id).join("author.json"), (text, None));
         }
         for (path, ms, text) in &folder.files {
-            wanted.insert(base.join(id).join(path), (text.clone(), Some(UNIX_EPOCH + Duration::from_millis(*ms))));
+            all.insert(base.join(id).join(path), (text.clone(), Some(UNIX_EPOCH + Duration::from_millis(*ms))));
         }
     }
-    let (mut new, mut gone) = (0, 0);
+    all
+}
+
+/// Writes a file with its time, or gives false when it has both.
+fn write_if_new(path: &Path, text: &str, time: Option<SystemTime>) -> std::io::Result<bool> {
+    let timed = || time.is_none() || fs::metadata(path).and_then(|m| m.modified()).ok() == time;
+    if fs::read(path).is_ok_and(|old| old == text.as_bytes()) && timed() {
+        return Ok(false);
+    }
+    crate::write_atomic(path, text)?;
+    if let Some(time) = time {
+        fs::File::options().write(true).open(path)?.set_modified(time)?;
+    }
+    Ok(true)
+}
+
+/// Makes `team/<code repo>/` hold the received files and nothing else, and gives how many it wrote and deleted. The caller
+/// holds `memory_lock`. A run after a kill ends in the same state.
+fn store(base: &Path, own: &str, got: &Received) -> std::io::Result<(usize, usize)> {
+    let (wanted, mut new, mut gone) = (wanted(base, own, got), 0, 0);
     for path in files_below(base).iter().filter(|p| !wanted.contains_key(*p)) {
         fs::remove_file(path)?;
         gone += 1;
     }
     for (path, (text, time)) in &wanted {
-        let timed = || time.is_none() || fs::metadata(path).and_then(|m| m.modified()).ok() == *time;
-        if fs::read(path).is_ok_and(|old| old == text.as_bytes()) && timed() {
-            continue;
-        }
-        crate::write_atomic(path, text)?;
-        if let Some(time) = time {
-            fs::File::options().write(true).open(path)?.set_modified(*time)?;
-        }
-        new += 1;
+        new += usize::from(write_if_new(path, text, *time)?);
     }
     prune(base);
     Ok((new, gone))
@@ -986,7 +1019,7 @@ fn code_repo(cwd: &Path) -> Result<(git::Repo, String), String> {
     let origin = repo.origin().ok_or(
         "this repo has no remote named origin, so its name is different on each machine.\nAdd one with this command, then run this command again:\n  git remote add origin <address>",
     )?;
-    if !CODE_REPO.is_match(&repo.identity) {
+    if !is_code_repo(&repo.identity) {
         return Err("Monot cannot use the address of this repo's origin.\nGive origin an https or ssh address, then run this command again.".into());
     }
     Ok((repo, origin))
@@ -1046,29 +1079,30 @@ fn prepare(home: &Path, cwd: &Path, typed: &str) -> Result<On, String> {
     Ok(On { repo, address, private: seen == Seen::Private, author, team })
 }
 
-/// Puts the own name on the server, which is also the test of the write access, and counts what the team has there.
-fn register(home: &Path, repo: &git::Repo, address: &Address, signer: &Signer, mut author: Author) -> Result<(Author, (usize, usize)), String> {
-    let stop = |fail: Fail| fail.stop(address);
-    let disk = |_| stop(Fail::Disk);
-    let _lock = lock(home, LOCK_WAIT).map_err(disk)?.ok_or("another job of Monot is running.\nWait a minute, then run this command again.")?;
-    let sent = || -> Result<(Author, (usize, usize)), Fail> {
-        let own = own_folder(home, &author)?;
-        let clone = Bare::new(home, address, &repo.folder);
-        let tip = clone.fetch()?;
-        let got = receive(&clone, tip.as_deref(), &repo.identity, &own)?;
-        // gh can be away or logged out today.
-        if let Some(known) = got.folders.get(&own).and_then(|f| f.author.as_ref()).filter(|_| author.username.is_empty()) {
-            author.username = known.username.clone();
-        }
-        clone.send(tip, &format!("{}/{own}", repo.identity), &BTreeMap::from([("author.json".into(), author.json())]), signer)?;
-        note(home, &repo.identity, json!({"name": author.name, "username": author.username, "error": ""}))?;
-        Ok((author, got.memories(&own)))
-    };
-    let done = sent();
-    if done.is_err() {
+/// `introduce` under the lock, with what to do next when it fails.
+fn register(home: &Path, repo: &git::Repo, address: &Address, signer: &Signer, author: Author) -> Result<(Author, (usize, usize)), String> {
+    let _lock = lock(home, LOCK_WAIT)
+        .map_err(|e| Fail::from(e).stop(address))?
+        .ok_or("another job of Monot is running.\nWait a minute, then run this command again.")?;
+    introduce(home, repo, address, signer, author).map_err(|fail| {
         tidy(home);
+        fail.stop(address)
+    })
+}
+
+/// Puts the own name on the server, which is also the test of the write access, and counts what the team has there.
+fn introduce(home: &Path, repo: &git::Repo, address: &Address, signer: &Signer, mut author: Author) -> Result<(Author, (usize, usize)), Fail> {
+    let own = own_folder(home, &author)?;
+    let clone = Bare::new(home, address, &repo.folder);
+    let tip = clone.fetch()?;
+    let got = receive(&clone, tip.as_deref(), &repo.identity, &own)?;
+    // gh can be away or logged out today.
+    if let Some(known) = got.folders.get(&own).and_then(|f| f.author.as_ref()).filter(|_| author.username.is_empty()) {
+        author.username = known.username.clone();
     }
-    done.map_err(stop)
+    clone.send(tip, &format!("{}/{own}", repo.identity), &BTreeMap::from([("author.json".into(), author.json())]), signer)?;
+    note(home, &repo.identity, json!({"name": author.name, "username": author.username, "error": ""}))?;
+    Ok((author, got.memories(&own)))
 }
 
 /// `1 memory`, `2 memories`.
@@ -1160,30 +1194,33 @@ fn table(rows: &[(String, usize)]) -> String {
     rows.iter().map(|(who, n)| format!("{who:<name$}   {n:>count$} {}\n", if *n == 1 { "memory" } else { "memories" })).collect()
 }
 
-/// `monot team off`. The line goes first, so no job writes the files again, and a second run ends what a kill left.
+/// Takes out the entry and then the files of a code repo. The line goes first, so no job writes the files again, and a
+/// second run ends what a kill left.
+fn forget(home: &Path, identity: &str) -> crate::Result<()> {
+    if home.join("extract.toml").exists() {
+        set_entry(home, identity, None)?;
+    }
+    let (memory, base) = (extract::memory_lock(home)?, dir(home).join(identity));
+    store(&base, "", &Received::default())?;
+    // The folders of the host and the owner go too when no other code repo is in them.
+    for parent in base.ancestors().skip(1).take_while(|p| *p != dir(home)) {
+        let _ = fs::remove_dir(parent);
+    }
+    drop(memory);
+    if let Some(_lock) = lock(home, LOCK_WAIT)? {
+        tidy(home);
+    }
+    Ok(())
+}
+
+/// `monot team off`.
 pub fn turn_off(home: &Path, cwd: &Path) -> Result<String, String> {
     let (repo, _) = code_repo(cwd).map_err(|why| format!("no team memory here: {why}"))?;
-    let (web, base) = (short(&repo.identity), dir(home).join(&repo.identity));
-    if memory_repo(home, &repo.identity).is_none() && !base.exists() {
+    let web = short(&repo.identity);
+    if memory_repo(home, &repo.identity).is_none() && !dir(home).join(&repo.identity).exists() {
         return Ok(format!("Team memory was not on for {web}.\n"));
     }
-    let off = || -> crate::Result<()> {
-        if home.join("extract.toml").exists() {
-            set_entry(home, &repo.identity, None)?;
-        }
-        let memory = extract::memory_lock(home)?;
-        store(&base, "", &Received::default())?;
-        // The folders of the host and the owner go too when no other code repo is in them.
-        for parent in base.ancestors().skip(1).take_while(|p| *p != dir(home)) {
-            let _ = fs::remove_dir(parent);
-        }
-        drop(memory);
-        if let Some(_lock) = lock(home, LOCK_WAIT)? {
-            tidy(home);
-        }
-        Ok(())
-    };
-    off().map_err(|e| format!("Monot could not turn team memory off for {web}: {e}"))?;
+    forget(home, &repo.identity).map_err(|e| format!("Monot could not turn team memory off for {web}: {e}"))?;
     let kept = match index::files(&home.join("repos").join(&repo.identity), false).len() {
         0 => String::new(),
         n => format!(" and kept your own {n}"),
@@ -1200,6 +1237,16 @@ mod tests {
 
     fn address(text: &str) -> Address {
         Address::parse(text).unwrap()
+    }
+
+    #[test]
+    fn a_code_repo_names_a_folder_below_team() {
+        for good in [WEB, "gitlab.com/acme/ui/web", "git.example.com/web", "github-work/acme/a_b.c"] {
+            assert!(is_code_repo(good), "{good}");
+        }
+        for bad in ["", "web", "github.com/../web", "github.com/./web", "../a/b", "/a/b", "a//b", "a/b/", "a b/c", "a/b,c", "GitHub.com/a/b", "a/b\n"] {
+            assert!(!is_code_repo(bad), "{bad:?}");
+        }
     }
 
     #[test]

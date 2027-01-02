@@ -764,11 +764,64 @@ fn the_next_run_after_a_kill_ends_in_the_right_state() {
     ben.job();
     assert_eq!(ben.files().len(), files.len() + 1, "half a clone and no files");
 
-    // Killed in the turn off after the line went.
+    // Killed in the turn off after the line went, and then the settings went too.
     put(&ben.monot().join("extract.toml"), "pick = true\n");
-    ben.job();
-    assert_eq!(ben.run(&["team", "off"]).0, 0);
-    assert_eq!(ben.files().len(), 0);
+    assert!(ben.run(&["team", "off"]).1.starts_with("Team memory is off for acme/web.\n"));
+    assert_eq!((ben.files().len(), ben.toml().as_str()), (0, "pick = true\n"));
+    assert_eq!(ben.run(&["team", "off"]).1, "Team memory was not on for acme/web.\n");
+    put(&ben.team().join(WEB).join("a-1/note.md"), "left");
+    fs::remove_file(ben.monot().join("extract.toml")).unwrap();
+    assert_eq!((ben.run(&["team", "off"]).0, ben.files().len()), (0, 0));
+}
+
+/// A git that kills Monot at call number n, for each n until a run gets to its end.
+#[test]
+fn a_kill_at_any_git_call_leaves_a_state_that_the_next_run_ends() {
+    let town = Town::new("kills");
+    let ben = town.ben();
+    let (real, count) = (std::env::var("PATH").unwrap(), ben.root.join("count"));
+    let killed = |n: usize, run: &dyn Fn()| {
+        put(&count, "");
+        program(&ben.root.join("bin/git"), &format!("#!/bin/sh\necho x >> '{c}'\n[ $(wc -l < '{c}') -eq {n} ] && kill -9 $PPID && exit 1\nPATH='{real}' exec git \"$@\"\n", c = count.display()));
+        run();
+        fs::remove_file(ben.root.join("bin/git")).unwrap();
+        read(&count).lines().count() >= n
+    };
+    // Its job finds no git, so only the command itself is counted.
+    let on = || drop(ben.command(&["team", "acme/monot-memory"]).stdin(Stdio::null()).output().unwrap());
+    let mut kills = 0;
+    for n in 1.. {
+        let _ = fs::remove_dir_all(ben.monot());
+        if !town.tip().is_empty() {
+            git(&town.server(), &["update-ref", "-d", "refs/heads/main"], b"");
+        }
+        if !killed(n, &on) || ben.toml().contains("team") {
+            break;
+        }
+        kills = n;
+        assert_eq!(ben.run(&["team", "acme/monot-memory"]).0, 0, "killed at call {n}");
+        ben.settle();
+        assert_eq!(town.paths(), [format!("{WEB}/{}/author.json", ben.folder()), "monot.json".into()], "killed at call {n}");
+        assert_eq!(ben.toml().matches("team").count(), 1);
+    }
+    assert!(kills > 10, "{kills} kills of a turn on");
+
+    let _ = fs::remove_dir_all(ben.monot());
+    git(&town.server(), &["update-ref", "-d", "refs/heads/main"], b"");
+    ben.on();
+    let mut kills = 0;
+    for n in 1.. {
+        let text = memory("note", "gotcha", WEB, &format!("team {TIME}"), &format!("Version {n}."));
+        town.commit(&[(&format!("{WEB}/asha-rao-3f9a1c/note.md"), "100644", text.as_bytes())], ASHA_MAIL);
+        if !killed(n, &|| ben.job()) {
+            break;
+        }
+        kills = n;
+        ben.job();
+        assert_eq!(ben.files()["acme/web/asha-rao-3f9a1c/note.md"], text, "killed at call {n}");
+        assert_eq!(ben.files().len(), 2);
+    }
+    assert!(kills > 5, "{kills} kills of a job");
 }
 
 #[test]
