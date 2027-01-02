@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
+#[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
@@ -632,9 +633,17 @@ pub(crate) fn kept_back(transcript: &Path, codex_home: &Path) -> Option<&'static
 }
 
 /// The update job and install.sh swap in a new binary by rename, so the file at this path gets a new inode.
+#[cfg(unix)]
 fn file_id(path: &Path) -> Option<(u64, i64)> {
     use std::os::unix::fs::MetadataExt;
     fs::metadata(path).ok().map(|m| (m.ino(), m.mtime()))
+}
+
+/// No inode in std on Windows; the modified time still changes when a new binary is moved in.
+#[cfg(not(unix))]
+fn file_id(path: &Path) -> Option<(u64, i64)> {
+    let modified = fs::metadata(path).ok()?.modified().ok()?;
+    Some((0, modified.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos() as i64))
 }
 
 /// The due session (ended or quiet) with the oldest quiet clock, and whether one can still become due: not failed,
@@ -2871,9 +2880,19 @@ fn codex_stop(status: ExitStatus, error: &str) -> String {
 
 fn exit_of(status: ExitStatus) -> String {
     status.code().map_or_else(
-        || format!("signal {}", status.signal().unwrap_or(0)),
+        || format!("signal {}", signal(status).unwrap_or(0)),
         |c| c.to_string(),
     )
+}
+
+#[cfg(unix)]
+fn signal(status: ExitStatus) -> Option<i32> {
+    status.signal()
+}
+
+#[cfg(not(unix))]
+fn signal(_: ExitStatus) -> Option<i32> {
+    None
 }
 
 /// "Not logged in" and an API timeout both exit 1 with `terminal_reason` "api_error"; only `result` tells them apart.

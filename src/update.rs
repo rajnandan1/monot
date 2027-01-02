@@ -5,6 +5,7 @@ use sha2::{Digest, Sha256};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
@@ -351,7 +352,7 @@ fn binary_step(releases: &str, target: &Path) -> Attempt {
     let name = target.file_name().unwrap_or_default().to_string_lossy();
     let tmp = target.with_file_name(format!("{name}.tmp{}", std::process::id()));
     let swapped = fetch(releases, version, &tmp)
-        .and_then(|()| fs::rename(&tmp, target).map_err(|e| format!("swap: {e}")));
+        .and_then(|()| swap(&tmp, target).map_err(|e| format!("swap: {e}")));
     match swapped {
         Ok(()) => Attempt::Swapped(version.to_string()),
         Err(why) => {
@@ -359,6 +360,22 @@ fn binary_step(releases: &str, target: &Path) -> Attempt {
             Attempt::Failed(why)
         }
     }
+}
+
+#[cfg(unix)]
+fn swap(tmp: &Path, target: &Path) -> std::io::Result<()> {
+    fs::rename(tmp, target)
+}
+
+/// Windows cannot replace a running exe, but it can rename one, so the old binary steps aside first.
+#[cfg(windows)]
+fn swap(tmp: &Path, target: &Path) -> std::io::Result<()> {
+    let old = target.with_extension("old");
+    let _ = fs::remove_file(&old);
+    fs::rename(target, &old)?;
+    fs::rename(tmp, target).inspect_err(|_| {
+        let _ = fs::rename(&old, target);
+    })
 }
 
 /// The hash file and the binary of one tag, so both come from one release; the binary lands in `tmp`, executable,
@@ -376,11 +393,11 @@ fn fetch(releases: &str, version: &str, tmp: &Path) -> Result<(), String> {
         .filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))
         .ok_or_else(|| "the hash file holds no hash".to_string())?
         .to_ascii_lowercase();
-    let file = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o755)
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    options.mode(0o755);
+    let file = options
         .open(tmp)
         .map_err(|e| format!("temporary file: {e}"))?;
     curl(releases, 120, &["-fL", &url], file.into())?;

@@ -25,8 +25,12 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, Read, Write};
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -518,6 +522,13 @@ fn import_notice() -> Result<Option<String>> {
     }
 }
 
+/// Windows has no mode bits; the profile folder is already private to its user.
+#[cfg(not(unix))]
+fn close_home(_: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+#[cfg(unix)]
 fn close_home(home: &Path) -> std::io::Result<()> {
     let mut permissions = match fs::metadata(home) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -1352,8 +1363,12 @@ fn detach(args: &[&str], input: Option<&Value>) -> Result<()> {
     cmd.args(args)
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .process_group(0);
+        .stderr(Stdio::null());
+    #[cfg(unix)]
+    cmd.process_group(0);
+    // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    #[cfg(windows)]
+    cmd.creation_flags(0x0000_0008 | 0x0000_0200);
     if !claude_code() {
         for (key, _) in
             std::env::vars_os().filter(|(k, _)| k.to_string_lossy().starts_with("CLAUDE_"))
@@ -1881,7 +1896,11 @@ fn home() -> PathBuf {
 }
 
 fn user_home() -> PathBuf {
-    PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+    #[cfg(unix)]
+    let home = std::env::var_os("HOME");
+    #[cfg(not(unix))]
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    PathBuf::from(home.unwrap_or_default())
 }
 
 /// The hook's input, read once. A hook of Codex or OpenCode adds `coding_agent`, so the jobs that get the input learn it.
@@ -1997,7 +2016,11 @@ fn log(mut event: Value) {
 }
 
 pub fn create_private_dir(path: &Path) -> std::io::Result<()> {
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(path)
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    builder.mode(0o700);
+    builder.create(path)
 }
 
 /// Temp file, then rename: two detached writers can race on one record.

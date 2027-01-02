@@ -18,7 +18,6 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
 use std::io::{self, IsTerminal, Read, Seek, SeekFrom};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -209,9 +208,9 @@ impl Log {
 
     fn read(&mut self, path: &Path) -> io::Result<Vec<u8>> {
         let meta = fs::metadata(path)?;
-        if meta.len() < self.offset || meta.ino() != self.inode {
+        if meta.len() < self.offset || inode(&meta) != self.inode {
             self.reset();
-            self.inode = meta.ino();
+            self.inode = inode(&meta);
         }
         let mut data = vec![];
         if meta.len() > self.offset {
@@ -1031,4 +1030,16 @@ fn draw(frame: &mut Frame, dash: &Dash) {
             (cell.fg, cell.bg) = (Color::Reset, Color::Reset);
         }
     }
+}
+
+#[cfg(unix)]
+fn inode(meta: &fs::Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    meta.ino()
+}
+
+/// shortcut: no inode in std on Windows, so a replaced file is only noticed when it shrinks; use GetFileInformationByHandle if that matters.
+#[cfg(not(unix))]
+fn inode(_: &fs::Metadata) -> u64 {
+    0
 }

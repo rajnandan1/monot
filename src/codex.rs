@@ -7,7 +7,6 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::io::{self, BufRead, Read};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::OnceLock;
 
 /// The desktop app puts its own context above this heading, so only the text after the last one was typed.
@@ -383,6 +382,7 @@ pub(crate) fn program() -> Option<std::ffi::OsString> {
         .clone()
 }
 
+#[cfg(unix)]
 fn parent_codex() -> Option<PathBuf> {
     let mut pid = std::os::unix::process::parent_id();
     while pid > 1 {
@@ -392,6 +392,12 @@ fn parent_codex() -> Option<PathBuf> {
         }
         pid = parent;
     }
+    None
+}
+
+/// No parent lookup on Windows: the path comes from ~/.monot/codex-path or MONOT_CODEX.
+#[cfg(not(unix))]
+fn parent_codex() -> Option<PathBuf> {
     None
 }
 
@@ -412,9 +418,9 @@ fn process(pid: u32) -> Option<(u32, PathBuf)> {
     ))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(unix, not(target_os = "linux")))]
 fn process(pid: u32) -> Option<(u32, PathBuf)> {
-    let out = Command::new("/bin/ps")
+    let out = std::process::Command::new("/bin/ps")
         .args(["-o", "ppid=,comm=", "-p", &pid.to_string()])
         .output()
         .ok()?;

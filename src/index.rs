@@ -3,6 +3,7 @@ use regex::Regex;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::HashMap;
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, OnceLock};
@@ -319,8 +320,18 @@ pub fn repo_rules(home: &Path, memories: Vec<Candidate>, own: &str, now: i64) ->
 }
 
 /// The device and inode, so that two paths of one file compare equal.
+#[cfg(unix)]
 fn file_id(path: &Path) -> Option<(u64, u64)> {
     fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+}
+
+/// No inode in std on Windows: the canonical path names one file, in its on-disk case.
+#[cfg(not(unix))]
+fn file_id(path: &Path) -> Option<(u64, u64)> {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    fs::canonicalize(path).ok()?.hash(&mut hasher);
+    Some((0, hasher.finish()))
 }
 
 /// The name that the path's folder lists, which on macOS can differ in case from the name that opened it.
