@@ -1,4 +1,4 @@
-use crate::{git, github, record, turn};
+use crate::{git, github, record, team, turn};
 use regex::Regex;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::Deserialize;
@@ -45,7 +45,7 @@ pub const KINDS: [&str; 5] = ["decision", "preference", "pointer", "state", "got
 /// The types of the memories that Claude Code writes itself.
 pub const BUILTIN_KINDS: [&str; 4] = ["project", "reference", "feedback", "user"];
 /// The types that can go to the team memory.
-const SENT_KINDS: [&str; 3] = ["decision", "gotcha", "pointer"];
+pub(crate) const SENT_KINDS: [&str; 3] = ["decision", "gotcha", "pointer"];
 const NAME_CHARS: usize = 64;
 const EXPIRES_SECS: u64 = 14 * 86400;
 const FLAG_MS: i64 = 14 * 86_400_000;
@@ -180,7 +180,8 @@ pub fn scopes(home: &Path, user_home: &Path, identity: Option<&str>, main: Optio
     out
 }
 
-/// The folders of the repo's team memory: the memories of each but the own one, and the removal files of all.
+/// The folders of the repo's team memory: the memories of each but the own one, and the removal files of all. None
+/// without the entry of the repo in `extract.toml`, because a turn off can leave files behind.
 fn team_scopes(home: &Path, identity: &str) -> Vec<Scope> {
     let root = home.join("team").join(identity);
     let mut ids: Vec<String> = fs::read_dir(&root)
@@ -191,7 +192,7 @@ fn team_scopes(home: &Path, identity: &str) -> Vec<Scope> {
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && e.file_name() != "removed")
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
-    if ids.is_empty() {
+    if ids.is_empty() || !team::is_on(home, identity) {
         return vec![];
     }
     ids.sort();
@@ -215,10 +216,18 @@ pub(crate) fn is_team(address: &str, home: &Path) -> bool {
     let Some(folder) = file.parent().filter(|_| address.starts_with("team/")) else {
         return false;
     };
+    let repo = address.strip_prefix("team/").and_then(|path| path.rsplitn(3, '/').nth(2));
     // Some disks take every case of a name. The folder of a repo holds only folders.
     !folder.file_name().is_some_and(|name| name.eq_ignore_ascii_case("removed"))
         && folder.symlink_metadata().is_ok_and(|m| m.is_dir())
         && (folder.join("author.json").is_file() || file.is_file())
+        && repo.is_some_and(|repo| team::is_on(home, repo))
+}
+
+/// The name that an own memory has in the team memory. The checks of the others take only ASCII names, so a name with
+/// another character goes out as its hash.
+pub(crate) fn sent_stem(stem: &str) -> String {
+    if stem.is_ascii() && name_of(stem) == stem { stem.into() } else { format!("memory-{}", crate::fnv(stem)) }
 }
 
 /// The index, synced to the scopes of the repo a session works in, and those scopes.
@@ -582,7 +591,7 @@ impl Index {
     /// The address in the team memory that an own memory of a repo has once it is sent.
     fn sent_as(&self, address: &str) -> Option<String> {
         let (repo, stem) = address.rsplit_once('/')?;
-        (!self.own.is_empty() && repo != "global" && !repo.starts_with("builtin/")).then(|| format!("team/{repo}/{}/{stem}", self.own))
+        (!self.own.is_empty() && repo != "global" && !repo.starts_with("builtin/")).then(|| format!("team/{repo}/{}/{}", self.own, sent_stem(stem)))
     }
 
     /// Does another file take this memory's place, or take it away, at the memory's own time or later? An own memory of
@@ -2000,6 +2009,7 @@ mod tests {
             let _ = fs::remove_dir_all(&home);
             let t = Team(home);
             t.put("team/state.json", r#"{"folder": "ben-ito-77b02e"}"#);
+            t.put("extract.toml", "team = \"r/web git@h:a/b\"\n");
             t.memory("repos/r/web/mine", "2026-12-20", "");
             t.memory("team/r/web/asha-rao-3f9a1c/hers", "2026-12-20", "");
             t
@@ -2040,6 +2050,31 @@ mod tests {
         assert_eq!(team, ["team/r/web/asha-rao-3f9a1c", "team/r/web/asha-rao-3f9a1c/removed", "team/r/web/ben-ito-77b02e/removed"]);
         assert_eq!(scopes(&t.0, &t.0, Some("r/other"), None).len(), 2);
         assert_eq!(t.hidden(), (2, vec![]), "a removal file is no row");
+        fs::remove_dir_all(t.0).unwrap();
+    }
+
+    /// The files of a code repo whose entry is gone can be there until the next turn off.
+    #[test]
+    fn team_files_of_a_repo_without_its_entry_are_not_read() {
+        let t = Team::new("team-entry");
+        assert!(is_team("team/r/web/asha-rao-3f9a1c/hers", &t.0) && t.scopes().len() > 2);
+        for line in ["", "team = \"r/other git@h:a/b\"\n", "# team = \"r/web git@h:a/b\"\n"] {
+            t.put("extract.toml", line);
+            assert_eq!((t.scopes().len(), is_team("team/r/web/asha-rao-3f9a1c/hers", &t.0)), (2, false), "{line}");
+        }
+        fs::remove_dir_all(t.0).unwrap();
+    }
+
+    /// The receiving checks take only ASCII names, so a name with another letter goes out as its hash.
+    #[test]
+    fn team_files_hide_an_own_memory_by_the_name_that_it_has_there() {
+        let t = Team::new("team-stems");
+        let sent = sent_stem("zo\u{eb}-runs");
+        assert_eq!(sent, format!("memory-{}", crate::fnv("zo\u{eb}-runs")));
+        assert_eq!((name_of(&sent), sent_stem("export-two-runs"), sent_stem("Export")), (sent.clone(), "export-two-runs".into(), format!("memory-{}", crate::fnv("Export"))));
+        t.memory("repos/r/web/zo\u{eb}-runs", "2026-12-20", "");
+        t.memory("team/r/web/asha-rao-3f9a1c/newer", "2026-12-30", &format!("replaces: team/r/web/ben-ito-77b02e/{sent}\n"));
+        assert_eq!(t.hidden().1, ["r/web/zo\u{eb}-runs"]);
         fs::remove_dir_all(t.0).unwrap();
     }
 

@@ -110,6 +110,9 @@ impl Town {
         let p = Person { root, web, server };
         p.git_settings(&format!("[user]\n\tname = {name}\n\temail = {email}\n"));
         p.gh("exit 4");
+        // No test reaches the real programs, also when a job asks a model that the test did not expect.
+        p.model("claude", SAYS);
+        p.model("codex", "exit 1");
         p
     }
 
@@ -194,6 +197,13 @@ impl Town {
     }
 }
 
+/// The answer of the fake claude: "send" for each item, or "keep" for the names in the file `keep`. `$c` is the folder of the call.
+const SAYS: &str = r#"all=$(sed -n 's/^<item id="\([^"]*\)" .*/\1/p' "$c/stdin" | while read -r id; do
+  if grep -qx "$id" "$R/keep" 2>/dev/null; then a='false,"why":"habit"'; else a='true,"why":"code"'; fi
+  printf '%s{"id":"%s","send":%s}' "$comma" "$id" "$a"; comma=,
+done | sed 's/"/\\"/g')
+printf '{"type":"result","is_error":false,"usage":{"input_tokens":11,"output_tokens":7},"result":"{\\"answers\\":[%s]}"}' "$all""#;
+
 fn memory(stem: &str, kind: &str, scope: &str, source: &str, body: &str) -> String {
     format!("---\nname: {stem}\ndescription: The export test needs two runs\nmetadata:\n  type: {kind}\nscope: {scope}\nsource: {source}\n---\n\n{body}\n")
 }
@@ -219,6 +229,19 @@ impl Person {
 
     fn gh(&self, script: &str) {
         program(&self.root.join("bin/gh"), &format!("#!/bin/sh\necho \"$*\" >> '{}'\n{script}\n", self.root.join("gh-calls").display()));
+    }
+
+    /// A model program that writes down what it gets and then does this.
+    fn model(&self, name: &str, script: &str) {
+        let root = self.root.display();
+        fs::create_dir_all(self.root.join("calls")).unwrap();
+        program(&self.root.join("bin").join(name), &format!("#!/bin/sh\nR='{root}'\ni=1; while ! mkdir \"$R/calls/$i\" 2>/dev/null; do i=$((i+1)); done\nc=\"$R/calls/$i\"\n\
+            printf '%s\\n' '{name}' \"$@\" > \"$c/args\"; cat > \"$c/stdin\"\n{script}\n"));
+    }
+
+    /// What each model call got on its stdin, in the order of the calls.
+    fn calls(&self) -> Vec<String> {
+        (1..).map(|n| self.root.join(format!("calls/{n}"))).take_while(|call| call.exists()).map(|call| read(&call.join("stdin"))).collect()
     }
 
     /// A gh that is logged in as a user and sees the memory repo with this visibility.

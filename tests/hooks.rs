@@ -12121,7 +12121,15 @@ fn team_in(w: World) -> (World, PathBuf) {
     w.fillers(&own);
     put(&w.home.join(".monot/team/state.json"), &json!({"folder": BEN, "sent": {"x": 1}}).to_string());
     author(&w, ASHA, json!({"name": "Asha Rao", "username": "asha-rao"}));
+    team_entry(&w);
     (w, own)
+}
+
+/// Turns team memory on for the repo. Its memory repo is a port of this machine that nobody listens on.
+fn team_entry(w: &World) {
+    let toml = w.home.join(".monot/extract.toml");
+    let old = fs::read_to_string(&toml).unwrap_or_else(|_| "extract = false\n".into());
+    put(&toml, &format!("{old}team = \"{TEAM_REPO} https://127.0.0.1:1/acme/monot-memory\"\n"));
 }
 
 fn team_folder(w: &World, id: &str) -> PathBuf {
@@ -12302,6 +12310,7 @@ fn team_memory_in_a_pick_names_its_author_and_a_hidden_one_is_not_listed() {
     accepted(&w, "ben-ito-11aa22", "export-laptop", "gotcha", "2026-12-30", "", "The walrus export is slow on the laptop");
     let p = Provider::start((0..2).map(|_| answer(json!({"ids": ["m2"]}))).collect());
     picks_on(&w, &p);
+    team_entry(&w);
     let ask = "please continue with the next thing on the list for today";
     let deliver = |sid: &str| w.hook(&["deliver"], sid, json!({"prompt_id": sid}));
     transcript(&w, "S", &[]);
@@ -12377,6 +12386,7 @@ fn team_files_never_become_a_habit_a_rule_a_suggestion_or_a_hot_memory() {
     w.cwd = Some(w.folder.join(".git"));
     assert_eq!(w.run(&["suggestions"], ""), ("1. Use tabs\n".into(), 0));
     put(&w.home.join(".monot/extract.toml"), "provider = \"claude-code\"\nextract = false\nhot = true\n");
+    team_entry(&w);
     let hot = hot_of(&w.hook(&["handoff"], "S", json!({"source": "startup"}))).unwrap();
     assert!(hot.lines().count() == 2 && hot.contains(&mine), "{hot}");
 }
@@ -12392,6 +12402,7 @@ fn team_memory_stays_out_of_dedupe_and_an_own_hidden_memory_stays_in() {
         answer(json!({"decisions": [{"fact": 0, "action": "skip", "address": "", "description": "", "body": ""}]})),
     ]);
     extraction_on(&w, &p);
+    team_entry(&w);
     w.turn("S1", &[user("Why does the walrus export fail?"), said("It needs an empty database.", None)], "");
     extracted_to_end(&w, "S1");
     assert_eq!(p.requests().len(), 2);
@@ -12405,6 +12416,7 @@ fn team_memory_stays_out_of_dedupe_and_an_own_hidden_memory_stays_in() {
 fn team_memory_starts_no_gh_lookup() {
     let (w, own) = team_in(github_world("team-gh").0);
     put(&w.home.join(".monot/extract.toml"), &format!("provider = \"claude-code\"\nextract = false\ngithub = \"{TEAM_REPO}\"\n"));
+    team_entry(&w);
     w.memory(&own, "walrus-order", "decision", OLD, "The walrus export order", "Do #165 first.");
     accepted(&w, ASHA, "walrus-next", "decision", "2026-12-30", "", &format!("Do #166 next, and https://{TEAM_REPO}/pull/167 last"));
     for n in [165, 166, 167] {

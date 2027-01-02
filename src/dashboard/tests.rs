@@ -1152,6 +1152,7 @@ fn a_teammates_memory_has_its_name_and_its_text() {
     d.tab = Tab::Live;
     assert!(screen(&mut d, 120, 36).contains("memory  recall two-runs "));
     let r = Reader::new("team");
+    r.put("extract.toml", &format!("team = \"{APP} git@h:a/b\"\n"));
     r.put(&format!("{address}.md"), "---\nname: two-runs\ndescription: The export needs two runs\n---\n\nBody.\n");
     assert_eq!(says(&address, &r.path("")).as_deref(), Some("The export needs two runs"));
 }

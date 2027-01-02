@@ -161,6 +161,11 @@ fn memory_repo(home: &Path, repo: &str) -> Option<Address> {
     entries(&extract::settings_text(home)).into_iter().find(|(r, _)| r == repo).map(|(_, address)| address)
 }
 
+/// Whether team memory is on for a code repo.
+pub(crate) fn is_on(home: &Path, repo: &str) -> bool {
+    memory_repo(home, repo).is_some()
+}
+
 /// Whether an entry of the line is for a code repo, also one that `entries` leaves out.
 fn is_entry_of(repo: &str, entry: &str) -> bool {
     entry.split_whitespace().next().is_some_and(|first| first.eq_ignore_ascii_case(repo))
