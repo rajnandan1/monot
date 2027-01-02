@@ -1426,8 +1426,10 @@ fn a_job_without_a_session_checks_nothing() {
         assert_eq!((&line["failed"], &line["calls"]), (&json!(0), &json!(0)), "{line}");
     }
     assert_eq!((asha.calls(), town.sent(&asha)), (vec![], vec![]));
-    asha.job();
-    assert_eq!((asha.calls().len(), town.sent(&asha)), (1, vec!["fact".to_string()]), "the next session checks it");
+    let before = asha.events().len();
+    asha.feed(&["handoff"], &json!({"session_id": SID, "cwd": asha.web, "source": "startup", "transcript_path": asha.root.join("session.jsonl")}));
+    asha.settle(before);
+    assert_eq!((asha.calls().len(), town.sent(&asha)), (1, vec!["fact".to_string()]), "the start of the next session checks it");
 }
 
 /// The rules of what stays at home, each with the same memory that goes without it.
