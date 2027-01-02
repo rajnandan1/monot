@@ -224,10 +224,14 @@ impl<'a> Sender<'a> {
         Ok(note(self.home, &self.repo.identity, json!({"sent": self.draft.borrow()["total"]}))?)
     }
 
+    /// The memories that wait for an answer.
+    pub fn waiting(&self) -> Result<Vec<Item>, Fail> {
+        Ok(self.survey()?.into_values().filter_map(|v| if let Verdict::Ask(out) = v { Some(out.item) } else { None }).collect())
+    }
+
     /// Gives false when a text got no answer because a call failed.
     fn ask(&self, check: &mut Check, done: &mut Done) -> Result<bool, Fail> {
-        let items: Vec<Item> = self.survey()?.into_values().filter_map(|v| if let Verdict::Ask(out) = v { Some(out.item) } else { None }).collect();
-        let answered = check.choose(&items, || self.goes_on());
+        let answered = check.choose(&self.waiting()?, || self.goes_on());
         (done.asked, done.calls, done.tokens) = (check.asked, check.calls, (check.usage.tokens_in, check.usage.tokens_out));
         Ok(answered?)
     }

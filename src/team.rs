@@ -1215,6 +1215,8 @@ struct On {
     author: Author,
     /// The memories of the others, and the people who sent them.
     team: (usize, usize),
+    /// The own memories that the next session has to check.
+    waiting: usize,
 }
 
 fn prepare(home: &Path, repo: git::Repo, address: Address) -> Result<On, String> {
@@ -1235,17 +1237,17 @@ fn prepare(home: &Path, repo: git::Repo, address: Address) -> Result<On, String>
     }
     let author = own_author(&toml, &signer, clean_username(ask_gh(&repo.folder, &address, "user")["login"].as_str().unwrap_or("")));
     let before = dir(home).exists();
-    let (author, team) = register(home, &repo, &address, &signer, author).inspect_err(|_| {
+    let (author, team, waiting) = register(home, &repo, &address, &signer, author).inspect_err(|_| {
         // After a push that can have reached the server, the next run needs the folder id.
         if !before && tried(home, &repo.identity).is_empty() {
             let _ = fs::remove_dir_all(dir(home));
         }
     })?;
-    Ok(On { repo, address, private: seen == Seen::Private, author, team })
+    Ok(On { repo, address, private: seen == Seen::Private, author, team, waiting })
 }
 
 /// `introduce` under the lock, with what to do next when it fails.
-fn register(home: &Path, repo: &git::Repo, address: &Address, signer: &Signer, author: Author) -> Result<(Author, (usize, usize)), String> {
+fn register(home: &Path, repo: &git::Repo, address: &Address, signer: &Signer, author: Author) -> Result<(Author, (usize, usize), usize), String> {
     let _lock = lock(home, LOCK_WAIT)
         .map_err(|e| Fail::from(e).stop(address))?
         .ok_or("another job of Monot is running.\nWait a minute, then run this command again.")?;
@@ -1264,8 +1266,9 @@ fn with_username(home: &Path, repo: &str, mut author: Author) -> Author {
     author
 }
 
-/// Puts the own name on the server, which is also the test of the write access, and counts what the team has there.
-fn introduce(home: &Path, repo: &git::Repo, address: &Address, signer: &Signer, author: Author) -> Result<(Author, (usize, usize)), Fail> {
+/// Puts the own name on the server, which is also the test of the write access, and counts what the team has there and what
+/// waits for a check here.
+fn introduce(home: &Path, repo: &git::Repo, address: &Address, signer: &Signer, author: Author) -> Result<(Author, (usize, usize), usize), Fail> {
     let author = with_username(home, &repo.identity, author);
     let own = own_folder(home, &author)?;
     let clone = Bare::new(home, address, &repo.folder);
@@ -1282,7 +1285,9 @@ fn introduce(home: &Path, repo: &git::Repo, address: &Address, signer: &Signer, 
     }
     sent?;
     note(home, &repo.identity, json!({"name": author.name, "username": author.username, "error": ""}))?;
-    Ok((author, got.memories(&own)))
+    // The count is only for the screen, and the name is on the server already.
+    let waiting = Sender::of(home, repo, address, &clone, &own, &got).ok().flatten().and_then(|sender| sender.waiting().ok()).map_or(0, |all| all.len());
+    Ok((author, got.memories(&own), waiting))
 }
 
 /// `1 memory`, `2 memories`.
@@ -1325,9 +1330,8 @@ impl On {
         }
         let text = "After each session, Monot sends clear decisions, gotchas and pointers about this code.\n\
                     Your habits, rules and global memories stay on this machine, and so does anything Monot is not sure about.";
-        let own = own_memories(&home, &self.repo.identity).iter().filter(|(_, m)| index::SENT_KINDS.contains(&m.kind.as_str()) && m.team.is_empty()).count();
-        let check = format!("At your next session, Monot checks your {} of this repo in the background. This uses the plan of that session's program.", counted(own, "memory", "memories"));
-        if own == 0 { text.into() } else { format!("{text}\n{check}") }
+        let check = format!("At your next session, Monot checks your {} of this repo in the background. This uses the plan of that session's program.", counted(self.waiting, "memory", "memories"));
+        if self.waiting == 0 { text.into() } else { format!("{text}\n{check}") }
     }
 }
 

@@ -1393,6 +1393,26 @@ fn a_memory_goes_to_the_team_and_reaches_the_other_person_under_its_name() {
     assert!(asha.run(&["team", "off"]).1.ends_with("The memories that you sent stay with the team.\n"));
 }
 
+/// The screen of the turn on counts what the next session has to check, and nothing else.
+#[test]
+fn the_turn_on_counts_only_what_a_model_has_to_read() {
+    let town = Town::new("count");
+    let asha = town.asha();
+    asha.own("expired", "gotcha", "expires: 2026-01-01\n", &alone(1));
+    asha.own("marked", "gotcha", "team: no\n", &alone(2));
+    asha.own("path", "gotcha", "", &format!("{} {}", alone(3), asha.root.display()));
+    let text = asha.joins();
+    assert!(text.contains("anything Monot is not sure about.\n\nSee what you sent:") && !text.contains("At your next session"), "{text}");
+    for n in 4..=6 {
+        asha.own(&format!("fact-{n}"), "gotcha", "", &alone(n));
+    }
+    let text = asha.joins();
+    assert!(text.contains("Monot checks your 3 memories of this repo in the background."), "{text}");
+    asha.own("fact-7", "gotcha", "", &alone(7));
+    let text = asha.on();
+    assert!(text.contains("Monot checks your 1 memory of this repo in the background."), "the others have an answer: {text}");
+}
+
 /// A command in a terminal has no session, so it says nothing about the program that may read a memory.
 #[test]
 fn a_job_without_a_session_checks_nothing() {
