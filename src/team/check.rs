@@ -1,5 +1,6 @@
-//! The check of each memory before it goes to the team: one model call for up to 20 memories, and the test of a model that
-//! nobody tested yet. Whatever goes wrong here leaves a memory without an answer, and a memory without an answer stays at home.
+//! The questions to a model: whether a memory may go to the team, and how two memories relate. One call holds up to 20 of
+//! them, and a model that nobody tested yet gets a test first. Whatever goes wrong here leaves a memory without an answer,
+//! and a memory without an answer stays at home.
 
 use super::{load, save, object};
 use crate::extract::{self, Fail, STRIKES, Settings, Usage};
@@ -33,6 +34,30 @@ const EFFORT: &str = "xhigh";
 
 /// What a model could take for the start or the end of an item.
 static FRAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<[\s/]*item\b").unwrap());
+
+/// What a job asks a model about, with the prompt and the form of the reply.
+pub(super) trait Question: Clone {
+    const PROMPT: &str;
+    /// The name and the schema of the reply.
+    const REPLY: (&str, &str);
+    /// The prompt as the invalid replies to it are counted.
+    fn version() -> String;
+    /// The text in the call at a place of it.
+    fn asked(&self, at: usize) -> String;
+    /// The name of the stored answer, which holds for exactly this text.
+    fn key(&self) -> String;
+    fn has_answer(&self, state: &Value) -> bool;
+    /// What to store for each item, or None when the reply does not hold exactly one valid answer for each.
+    fn answers(reply: &str, items: &[Self]) -> Option<Vec<Value>>;
+}
+
+/// What a reply says of each id, in the order of `ids`. None when an id is missing, stands twice or is not one of them.
+pub(super) fn in_order<T>(said: Vec<(String, T)>, ids: impl Iterator<Item = String>) -> Option<Vec<T>> {
+    let n = said.len();
+    let mut found: BTreeMap<String, T> = said.into_iter().collect();
+    let all: Option<Vec<T>> = ids.map(|id| found.remove(&id)).collect();
+    all.filter(|all| all.len() == n)
+}
 
 /// A memory as the model of the check reads it. Its name is the one that it has in the team memory.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -68,6 +93,32 @@ pub(super) fn seen(text: &str) -> String {
     text.chars().filter(|c| c.is_ascii() || c.is_alphanumeric()).collect()
 }
 
+impl Question for Item {
+    const PROMPT: &str = PROMPT;
+    const REPLY: (&str, &str) = ("team_check", SCHEMA);
+
+    fn version() -> String {
+        test_id()
+    }
+
+    fn asked(&self, _: usize) -> String {
+        self.text()
+    }
+
+    fn key(&self) -> String {
+        self.key()
+    }
+
+    fn has_answer(&self, state: &Value) -> bool {
+        answer(state, &self.key()).is_some()
+    }
+
+    fn answers(reply: &str, items: &[Item]) -> Option<Vec<Value>> {
+        let all = answers(reply, items)?;
+        Some(all.iter().map(|answer| json!({"send": answer.send, "why": answer.why, "prompt": prompt_id()})).collect())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 struct Answer {
     send: bool,
@@ -92,17 +143,12 @@ struct Said {
 /// The answers in the order of the items, or None when the reply does not hold exactly one valid answer for each.
 fn answers(reply: &str, items: &[Item]) -> Option<Vec<Answer>> {
     let reply: Reply = serde_json::from_str(reply).ok()?;
-    let mut found = BTreeMap::new();
-    for said in reply.answers {
+    let read = |said: Said| {
         let why = WHY.into_iter().find(|why| said.why == *why)?;
         // An answer that says "send" and gives a reason to keep is no clear "send".
-        let send = said.send && why == "code";
-        if found.insert(said.id, Answer { send, why }).is_some() {
-            return None;
-        }
-    }
-    let all: Option<Vec<Answer>> = items.iter().map(|item| found.remove(item.name.as_str())).collect();
-    all.filter(|_| found.is_empty())
+        Some((said.id, Answer { send: said.send && why == "code", why }))
+    };
+    in_order(reply.answers.into_iter().map(read).collect::<Option<_>>()?, items.iter().map(|item| item.name.clone()))
 }
 
 /// The examples, each with whether it can go, in an order that mixes them.
@@ -216,9 +262,9 @@ impl<'a> Check<'a> {
         (self.standing() == Standing::Failed).then(|| json!({"model": model, "setting": helps.map(|_| setting), "other": helps.or(tested.first())}))
     }
 
-    /// Asks about each item that has no answer and stores the answers. Items whose reply was not valid three times wait
+    /// Asks about each item that has no answer and stores the answers, and counts in `asked` those that got one. Items whose reply was not valid three times wait
     /// until their text, the model or the prompt changes. Gives false when the next job asks again about an item.
-    pub fn choose(&mut self, items: &[Item]) -> std::io::Result<bool> {
+    pub fn choose<Q: Question>(&mut self, items: &[Q]) -> std::io::Result<bool> {
         let mut answered = true;
         for batch in self.open(items).chunks(PER_CALL) {
             match (self.batch(batch)?, self.standing()) {
@@ -232,18 +278,18 @@ impl<'a> Check<'a> {
     }
 
     /// The items that a call can still bring an answer for.
-    fn open(&self, items: &[Item]) -> Vec<Item> {
-        let (state, tries) = (load(self.home), self.tries_of());
-        items.iter().filter(|i| answer(&state, &i.key()).is_none() && state["answers"][i.key()][&tries].as_u64() < Some(STRIKES.into())).cloned().collect()
+    fn open<Q: Question>(&self, items: &[Q]) -> Vec<Q> {
+        let (state, tries) = (load(self.home), self.tries_of::<Q>());
+        items.iter().filter(|i| !i.has_answer(&state) && state["answers"][i.key()][&tries].as_u64() < Some(STRIKES.into())).cloned().collect()
     }
 
     /// The key under which a text counts the invalid replies of this model to this prompt.
-    fn tries_of(&self) -> String {
-        format!("{} {}", self.model(), test_id())
+    fn tries_of<Q: Question>(&self) -> String {
+        format!("{} {}", self.model(), Q::version())
     }
 
     /// One batch. Gives why it got no answers.
-    fn batch(&mut self, items: &[Item]) -> std::io::Result<Option<Ended>> {
+    fn batch<Q: Question>(&mut self, items: &[Q]) -> std::io::Result<Option<Ended>> {
         let ended = self.attempt(items)?;
         if ended != Some(Ended::NoVariant) {
             return Ok(ended);
@@ -255,7 +301,7 @@ impl<'a> Check<'a> {
     }
 
     /// The call for a batch, after the test of the model when it has none.
-    fn attempt(&mut self, items: &[Item]) -> std::io::Result<Option<Ended>> {
+    fn attempt<Q: Question>(&mut self, items: &[Q]) -> std::io::Result<Option<Ended>> {
         if self.standing() == Standing::Unknown
             && let Some(ended) = self.test()?
         {
@@ -278,16 +324,16 @@ impl<'a> Check<'a> {
         standing(&load(self.home), &self.model())
     }
 
-    fn store(&self, items: &[Item], answers: &[Answer]) -> std::io::Result<()> {
+    fn store<Q: Question>(&self, items: &[Q], answers: &[Value]) -> std::io::Result<()> {
         save(self.home, |state| {
             for (item, answer) in items.iter().zip(answers) {
-                object(state, "answers")[item.key()] = json!({"send": answer.send, "why": answer.why, "prompt": prompt_id()});
+                object(state, "answers")[item.key()] = answer.clone();
             }
         })
     }
 
-    fn strike(&self, items: &[Item]) -> std::io::Result<()> {
-        let tries = self.tries_of();
+    fn strike<Q: Question>(&self, items: &[Q]) -> std::io::Result<()> {
+        let tries = self.tries_of::<Q>();
         save(self.home, |state| {
             for item in items {
                 let answer = object(object(state, "answers"), &item.key());
@@ -304,7 +350,7 @@ impl<'a> Check<'a> {
             match self.call(&items) {
                 Ok(answers) => {
                     for ((clean, _), answer) in batch.iter().zip(answers) {
-                        sent[usize::from(*clean)] += u64::from(answer.send);
+                        sent[usize::from(*clean)] += u64::from(answer["send"] == true);
                     }
                 }
                 Err(Ended::Invalid) => {
@@ -322,15 +368,15 @@ impl<'a> Check<'a> {
         Ok(None)
     }
 
-    fn call(&mut self, items: &[Item]) -> Result<Vec<Answer>, Ended> {
+    fn call<Q: Question>(&mut self, items: &[Q]) -> Result<Vec<Value>, Ended> {
         if !(self.go_on)() {
             return Err(Ended::Off);
         }
         self.calls += 1;
-        let user: Vec<String> = items.iter().map(Item::text).collect();
-        let body = extract::request(&self.settings, PROMPT, &user.join("\n\n"), ("team_check", SCHEMA));
+        let user: Vec<String> = items.iter().enumerate().map(|(at, item)| item.asked(at)).collect();
+        let body = extract::request(&self.settings, Q::PROMPT, &user.join("\n\n"), Q::REPLY);
         match extract::post(&self.settings, &body, &mut self.usage) {
-            Ok(reply) => answers(&reply, items).ok_or(Ended::Invalid),
+            Ok(reply) => Q::answers(&reply, items).ok_or(Ended::Invalid),
             Err(fail) => Err(ended(&fail, self.settings.variant)),
         }
     }
