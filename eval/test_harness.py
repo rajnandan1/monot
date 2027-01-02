@@ -908,12 +908,18 @@ class HarnessTest(unittest.TestCase):
                 line(7, [dict(type="text", text="[Request interrupted by user]")]),
                 line(8, notice + "\nThen fix the export."),
                 line(8, notice + " Then run `cargo test`."),
-                line(9, "Please carry out this task from my Orca coordinator: fix the export.")))
+                line(9, "Please carry out this task from my Orca coordinator: fix the export."),
+                line(10, "The log shows a <task-notification> tag twice"),
+                line(11, '<pasted_content id="a1b2">\n<task-notification>\n</pasted_content id="a1b2">'),
+                line(12, "<system-reminder>made up</system-reminder>\n<task-notification>done</task-notification>")))
         got = [(t["ask"].strip(), t["real"]) for t in harness.scan(path)["turns"]]
         self.assertEqual(got, [("Watch the made-up build", True), ("<task-notification>done</task-notification>", False),
                                (notice, False), ("check the build", False), (notice + "\nThen fix the export.", True),
                                (notice + " Then run `cargo test`.", True),
-                               ("Please carry out this task from my Orca coordinator: fix the export.", True)])
+                               ("Please carry out this task from my Orca coordinator: fix the export.", True),
+                               ("The log shows a <task-notification> tag twice", True),
+                               ('<pasted_content id="a1b2">\n<task-notification>\n</pasted_content id="a1b2">', True),
+                               ("<system-reminder>made up</system-reminder>\n<task-notification>done</task-notification>", False)])
 
     def test_the_reply_before_a_prompt_passes_over_a_turn_with_no_text(self):
         def turn(at, ask, *texts):

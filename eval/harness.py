@@ -97,7 +97,7 @@ def prompt_of(o):
         name = re.search(r"<command-name>(.*?)</command-name>", c, re.S)
         args = re.search(r"<command-args>(.*?)</command-args>", c, re.S)
         return ("%s %s" % (name.group(1).strip() if name else "/?", args.group(1).strip() if args else "")).strip()
-    if "<task-notification>" not in c and c.lstrip().startswith(NOT_A_PROMPT):
+    if not is_notification(c) and c.lstrip().startswith(NOT_A_PROMPT):
         return None
     return c
 
@@ -116,10 +116,16 @@ def relayed(o, ask):
 NOTICE = re.compile(r"You have \d+ orchestration messages?\. Run `orca orchestration check[^`\n]*`\.")
 
 
+def is_notification(prompt):
+    """True for a task notification: Claude Code writes it, so it starts with a tag, and it is no paste."""
+    start = prompt.lstrip()
+    return start.startswith("<") and not start.startswith("<pasted_content") and "<task-notification>" in prompt
+
+
 def wake_up(o, ask):
     """True for a prompt that no person typed and that carries no task: a task notification, a scheduled fire or
     Orca's one-line message notice."""
-    return ("<task-notification>" in ask or o.get("turnOrigin") == "scheduled"
+    return (is_notification(ask) or o.get("turnOrigin") == "scheduled"
             or bool(NOTICE.fullmatch(ask.strip())))
 
 

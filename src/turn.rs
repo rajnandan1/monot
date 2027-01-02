@@ -86,8 +86,11 @@ pub(crate) static LINE_SUFFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r":
 static AT_FILE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^@[\w.-]*[A-Za-z][\w.-]*\.[A-Za-z]\w{0,7}(?::\d+(?:-\d+)?)?$").unwrap());
 
+/// A prompt that Claude Code writes starts with a tag. One that names this tag further on, or a paste that holds it, is the
+/// person's.
 pub fn is_notification(prompt: &str) -> bool {
-    prompt.contains("<task-notification>")
+    let start = prompt.trim_start();
+    start.starts_with('<') && !start.starts_with("<pasted_content") && prompt.contains("<task-notification>")
 }
 
 /// The first words of the prompts that Orca types into a session: a coordinator's brief and a hand-over.
@@ -725,7 +728,11 @@ mod tests {
         assert!(wake_up(&json!({"turnOrigin": "scheduled"}), "check the made-up build"));
         assert!(wake_up(&json!({"source": "loop_wakeup"}), "check the made-up build"));
         assert!(wake_up(&json!({"source": "schedule_wakeup"}), "check the made-up build"));
+        // A prompt that Claude Code writes starts with a tag. One that only names the tag is the person's, or a paste.
+        assert!(wake_up(&none, "<system-reminder>made up</system-reminder>\n<task-notification>done</task-notification>"));
         for ask in [
+            "The log shows a <task-notification> tag twice",
+            "<pasted_content id=\"a1b2\">\n<task-notification>done</task-notification>\n</pasted_content id=\"a1b2\">\nWhy twice?",
             "Please carry out this task from my Orca coordinator by following the brief I pasted below.",
             "Continue work from the prior Orca session using the context below.",
             "You have two options here",
