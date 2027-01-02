@@ -174,7 +174,7 @@ A real prompt that no program typed. A program-typed prompt is one whose transcr
 _Avoid_: human prompt, manual prompt
 
 **Own words**:
-The parts of a real prompt that the person typed. Text pasted into the prompt is not part of them (Claude Code wraps a paste in `<pasted_content>`; Codex marks no paste, so a Codex prompt of 1,000 characters or more has no own words), and neither is a prompt that a tool typed, such as an Orca coordinator's brief, hand-over or mail notice, a prompt whose `origin` is not the person, the prompt that Codex writes for `/review`, or the follow-up prompt of the Codex app's handoff tool. The sentence after `/goal` in Codex is part of them. Extraction keeps a preference global only when its reply quotes at least three of these words in a row.
+The parts of a real prompt that the person typed. Text pasted into the prompt is not part of them (Claude Code wraps a paste in `<pasted_content>`, and only the end mark with the same id ends it; Codex marks no paste, so a Codex prompt of 1,000 characters or more has no own words), and neither is a prompt that a tool typed, such as an Orca coordinator's brief, hand-over or mail notice, a prompt whose `origin` is not the person, the prompt that Codex writes for `/review`, or the follow-up prompt of the Codex app's handoff tool. The sentence after `/goal` in Codex is part of them. Extraction keeps a preference global only when its reply quotes at least three of these words in a row.
 _Avoid_: user text, typed text
 
 **Named file**:

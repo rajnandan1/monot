@@ -112,7 +112,8 @@ fn scheduled(line: &Value) -> bool {
 }
 
 /// A prompt as its parts in order, each with whether it was pasted: Claude Code wraps pasted text in
-/// `<pasted_content id="…">` and `</pasted_content id="…">`. A block with no end runs to the end of the prompt.
+/// `<pasted_content id="…">` and `</pasted_content id="…">`. A block with an id ends only at the end mark with that
+/// id, so that a mark inside the paste does not end it. A block with no end runs to the end of the prompt.
 pub fn pasted(ask: &str) -> Vec<(bool, &str)> {
     let mut out = vec![];
     let mut rest = ask;
@@ -121,7 +122,9 @@ pub fn pasted(ask: &str) -> Vec<(bool, &str)> {
     {
         out.push((false, &rest[..start]));
         let body = &rest[start + open + 1..];
-        let Some(close) = body.find("</pasted_content") else {
+        let id = rest[start..start + open].split_once(" id=\"").and_then(|(_, id)| id.split_once('"'));
+        let end = id.map_or_else(|| "</pasted_content".to_string(), |(id, _)| format!("</pasted_content id=\"{id}\""));
+        let Some(close) = body.find(&end) else {
             out.push((true, body));
             return out;
         };
@@ -700,6 +703,10 @@ mod tests {
         assert_eq!(pasted(ask), [(false, "Read this:\n"), (true, "\nline one\n"), (false, "\nthen "), (true, "two"), (false, " end")]);
         assert_eq!(pasted("a <pasted_content id=\"x\">cut"), [(false, "a "), (true, "cut")]);
         assert_eq!(pasted("plain"), [(false, "plain")]);
+        // With an id, only the end mark of that id ends the paste; with none such, the paste runs to the end.
+        let inner = "<pasted_content id=\"a1b2\">one</pasted_content id=\"zz\"></pasted_content>two</pasted_content id=\"a1b2\"> typed";
+        assert_eq!(pasted(inner), [(false, ""), (true, "one</pasted_content id=\"zz\"></pasted_content>two"), (false, " typed")]);
+        assert_eq!(pasted("<pasted_content id=\"a1b2\">one</pasted_content> two"), [(false, ""), (true, "one</pasted_content> two")]);
         let origin = |kind: &str| json!({"type": "user", "origin": {"kind": kind}});
         assert!(!relayed(&origin("human"), "Give times in IST"));
         assert!(!relayed(&json!({"type": "user"}), "You have two options"));
