@@ -153,16 +153,10 @@ impl<'a> Check<'a> {
     pub fn of(home: &'a Path, input: &Value) -> Option<Check<'a>> {
         let mut settings = Settings::load(home).ok().filter(|s| s.extract)?;
         let transcript = Path::new(input["transcript_path"].as_str().unwrap_or(""));
-        if crate::claude_code() && input["transcript_path"].is_null() && !has_claude() {
-            return None;
-        }
-        if crate::codex() && extract::kept_back(transcript, &codex::home(&crate::user_home())).is_some() {
+        if without_model(transcript, input["transcript_path"].is_null()) {
             return None;
         }
         if crate::opencode() {
-            if opencode::off(transcript).unwrap_or(true) {
-                return None;
-            }
             settings.model = opencode::model_for(&settings.model, &opencode::model_of(transcript).ok()?);
             settings.variant = EFFORT;
         }
@@ -186,7 +180,7 @@ impl<'a> Check<'a> {
             (_, true) => ("opencode_model", "openai/gpt-6-luna"),
             _ => ("model", "claude-sonnet-5-5"),
         };
-        (standing(&load(self.home), &self.model()) == Standing::Failed).then(|| (self.settings.model.clone(), setting, other))
+        (self.standing() == Standing::Failed).then(|| (self.settings.model.clone(), setting, other))
     }
 
     /// Asks about each item that has no answer and stores the answers, while `go_on` says so. Items whose reply was not valid
@@ -201,7 +195,7 @@ impl<'a> Check<'a> {
             match self.batch(batch)? {
                 None => self.asked += batch.len(),
                 Some(Ended::Stopped) => return Ok(false),
-                Some(_) if standing(&load(self.home), &self.model()) != Standing::Passed => return Ok(true),
+                Some(_) if self.standing() != Standing::Passed => return Ok(true),
                 Some(_) => {}
             }
         }
@@ -213,32 +207,40 @@ impl<'a> Check<'a> {
         format!("{} {}", self.model(), test_id())
     }
 
-    /// One batch, after the test of the model when it has none. Gives why it got no answers.
+    /// One batch. Gives why it got no answers.
     fn batch(&mut self, items: &[Item]) -> std::io::Result<Option<Ended>> {
-        loop {
-            let done = match standing(&load(self.home), &self.model()) {
-                Standing::Failed => return Ok(Some(Ended::Invalid)),
-                Standing::Unknown => self.test()?,
-                Standing::Passed => match self.call(items) {
-                    Ok(answers) => return self.store(items, &answers).map(|()| None),
-                    Err(ended) => {
-                        if ended == Ended::Invalid {
-                            self.strike(items)?;
-                        }
-                        Some(ended)
-                    }
-                },
-            };
-            match done {
-                None => {}
-                Some(Ended::NoVariant) => {
-                    let model = self.model();
-                    save(self.home, |state| object(object(state, "models"), &model)["variant"] = json!(false))?;
-                    self.settings.variant = "";
-                }
-                done => return Ok(done),
-            }
+        let ended = self.attempt(items)?;
+        if ended != Some(Ended::NoVariant) {
+            return Ok(ended);
         }
+        let model = self.model();
+        save(self.home, |state| object(object(state, "models"), &model)["variant"] = json!(false))?;
+        self.settings.variant = "";
+        self.attempt(items)
+    }
+
+    /// The call for a batch, after the test of the model when it has none.
+    fn attempt(&mut self, items: &[Item]) -> std::io::Result<Option<Ended>> {
+        if self.standing() == Standing::Unknown
+            && let Some(ended) = self.test()?
+        {
+            return Ok(Some(ended));
+        }
+        if self.standing() != Standing::Passed {
+            return Ok(Some(Ended::Invalid));
+        }
+        let ended = match self.call(items) {
+            Ok(answers) => return self.store(items, &answers).map(|()| None),
+            Err(ended) => ended,
+        };
+        if ended == Ended::Invalid {
+            self.strike(items)?;
+        }
+        Ok(Some(ended))
+    }
+
+    fn standing(&self) -> Standing {
+        standing(&load(self.home), &self.model())
     }
 
     fn store(&self, items: &[Item], answers: &[Answer]) -> std::io::Result<()> {
@@ -293,6 +295,17 @@ impl<'a> Check<'a> {
             Ok(reply) => answers(&reply, items).ok_or(Ended::Invalid),
             Err(fail) => Err(ended(&fail, self.settings.variant)),
         }
+    }
+}
+
+/// Whether no model may read a memory for this session, or none is there. A command in a terminal has no session.
+fn without_model(transcript: &Path, no_session: bool) -> bool {
+    if crate::opencode() {
+        opencode::off(transcript).unwrap_or(true)
+    } else if crate::codex() {
+        extract::kept_back(transcript, &codex::home(&crate::user_home())).is_some()
+    } else {
+        no_session && !has_claude()
     }
 }
 

@@ -671,8 +671,7 @@ impl Bare {
             let Some(commit) = self.commit(tip.as_deref(), own, &plan(tip.as_deref())?, signer)? else {
                 return Ok(false);
             };
-            before(&commit)?;
-            if self.push(&commit)? {
+            if before(&commit).and_then(|()| self.push(&commit))? {
                 return Ok(true);
             }
             std::thread::sleep(Duration::from_millis(50 + random()? % (100 * tried)));
@@ -1251,12 +1250,18 @@ fn register(home: &Path, repo: &git::Repo, address: &Address, signer: &Signer, a
     })
 }
 
-/// Puts the own name on the server, which is also the test of the write access, and counts what the team has there.
-fn introduce(home: &Path, repo: &git::Repo, address: &Address, signer: &Signer, mut author: Author) -> Result<(Author, (usize, usize)), Fail> {
-    // gh can be away or logged out today. The copy in the memory repo is no source, because each member can change it.
+/// The author with the username of an earlier turn on when `gh` gave none, because it can be away or logged out today. The
+/// copy in the memory repo is no source, because each member can change it.
+fn with_username(home: &Path, repo: &str, mut author: Author) -> Author {
     if author.username.is_empty() {
-        author.username = clean_username(load(home)["repos"][&repo.identity]["username"].as_str().unwrap_or(""));
+        author.username = clean_username(load(home)["repos"][repo]["username"].as_str().unwrap_or(""));
     }
+    author
+}
+
+/// Puts the own name on the server, which is also the test of the write access, and counts what the team has there.
+fn introduce(home: &Path, repo: &git::Repo, address: &Address, signer: &Signer, author: Author) -> Result<(Author, (usize, usize)), Fail> {
+    let author = with_username(home, &repo.identity, author);
     let own = own_folder(home, &author)?;
     let clone = Bare::new(home, address, &repo.folder);
     let tip = clone.fetch()?;
@@ -1457,6 +1462,16 @@ fn forget(home: &Path, identity: &str) -> crate::Result<bool> {
     Ok(lock.is_some())
 }
 
+/// What the turn off deleted and what stays, here and with the team.
+fn now_off(home: &Path, identity: &str) -> String {
+    let kept = match index::files(&home.join("repos").join(identity), false).len() {
+        0 => String::new(),
+        n => format!(" and kept your own {n}"),
+    };
+    let stays = if load(home)["repos"][identity]["sent"].as_u64() > Some(0) { "The memories that you sent stay with the team.\n" } else { "" };
+    format!("Team memory is off for {}.\nMonot deleted the team's memories from this machine{kept}.\n{stays}", short(identity))
+}
+
 /// `monot team off`.
 pub fn turn_off(home: &Path, cwd: &Path) -> Result<String, String> {
     let (repo, _) = code_repo(cwd).map_err(|why| format!("no team memory here: {why}"))?;
@@ -1468,12 +1483,7 @@ pub fn turn_off(home: &Path, cwd: &Path) -> Result<String, String> {
         return Ok(not_on);
     }
     let cleaned = forget(home, &repo.identity).map_err(|e| format!("Monot could not end the turn off for {web}: {e}"))?;
-    let kept = match index::files(&home.join("repos").join(&repo.identity), false).len() {
-        0 => String::new(),
-        n => format!(" and kept your own {n}"),
-    };
-    let stays = if load(home)["repos"][&repo.identity]["sent"].as_u64() > Some(0) { "The memories that you sent stay with the team.\n" } else { "" };
-    let text = if was_on { format!("Team memory is off for {web}.\nMonot deleted the team's memories from this machine{kept}.\n{stays}") } else { not_on };
+    let text = if was_on { now_off(home, &repo.identity) } else { not_on };
     Ok(text + if cleaned { "" } else { "A job of Monot still uses the copy of the memory repo. To delete the copy, run monot team off again in a minute.\n" })
 }
 

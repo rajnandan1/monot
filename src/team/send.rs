@@ -142,24 +142,26 @@ enum Step {
 
 /// `record` is what this machine noted when it sent the file, and `server` the blob that the server has now.
 fn step(verdict: &Verdict, record: &Value, server: Option<&str>) -> Step {
-    let ours = record["oid"].is_string() && server.is_some();
-    let taken = |away: bool| if away && ours { Step::Take } else { Step::Leave };
-    match verdict {
-        Verdict::Home => taken(true),
-        Verdict::Alike(key) => taken(record["text"] != *key),
-        Verdict::Ask(_) | Verdict::Wait => Step::Leave,
-        Verdict::Send(out) => {
-            let same = record["text"] == out.item.key();
-            if same && record["out"] == true {
-                Step::Leave
-            } else if same && record["oid"].as_str() != server || record.is_null() && server.is_some() {
-                Step::Mark
-            } else if same && record["file"] == update::sha256(out.file.as_bytes()) {
-                Step::Leave
-            } else {
-                Step::Put
-            }
-        }
+    let away = match verdict {
+        Verdict::Send(out) => return step_of_send(out, record, server),
+        Verdict::Home => true,
+        Verdict::Alike(key) => record["text"] != *key,
+        Verdict::Ask(_) | Verdict::Wait => false,
+    };
+    if away && record["oid"].is_string() && server.is_some() { Step::Take } else { Step::Leave }
+}
+
+fn step_of_send(out: &Outgoing, record: &Value, server: Option<&str>) -> Step {
+    let same = record["text"] == out.item.key();
+    if same && record["out"] == true {
+        return Step::Leave;
+    }
+    // A new text goes over the older one of this machine, but not over a file that this machine does not know.
+    let untouched = if same { record["oid"].as_str() == server } else { !record.is_null() || server.is_none() };
+    match untouched {
+        false => Step::Mark,
+        true if same && record["file"] == update::sha256(out.file.as_bytes()) => Step::Leave,
+        true => Step::Put,
     }
 }
 
@@ -205,13 +207,7 @@ impl<'a> Sender<'a> {
     /// Settles a push that was killed, asks about the new texts and sends what may go.
     pub fn run(&self, tip: Option<String>, check: Option<&mut Check>, done: &mut Done) -> Result<(), Fail> {
         self.settle(tip.as_deref())?;
-        let mut answered = true;
-        if let Some(check) = check {
-            let items: Vec<Item> = self.survey()?.into_values().filter_map(|v| if let Verdict::Ask(out) = v { Some(out.item) } else { None }).collect();
-            let result = check.choose(&items, || self.goes_on());
-            (done.asked, done.calls, done.tokens) = (check.asked, check.calls, (check.usage.tokens_in, check.usage.tokens_out));
-            answered = result?;
-        }
+        let answered = check.map_or(Ok(true), |check| self.ask(check, done))?;
         if self.clone.send(tip, &self.folder(), &self.signer, &|tip| self.plan(tip), &|commit| self.journal(commit))? {
             (done.sent, done.withdrawn) = self.planned.get();
             self.change(apply)?;
@@ -222,6 +218,14 @@ impl<'a> Sender<'a> {
             (_, false) => Err(Fail::NoAnswer),
             _ => Ok(()),
         }
+    }
+
+    /// Gives false when a text got no answer because a call failed.
+    fn ask(&self, check: &mut Check, done: &mut Done) -> Result<bool, Fail> {
+        let items: Vec<Item> = self.survey()?.into_values().filter_map(|v| if let Verdict::Ask(out) = v { Some(out.item) } else { None }).collect();
+        let answered = check.choose(&items, || self.goes_on());
+        (done.asked, done.calls, done.tokens) = (check.asked, check.calls, (check.usage.tokens_in, check.usage.tokens_out));
+        Ok(answered?)
     }
 
     fn folder(&self) -> String {
@@ -271,14 +275,7 @@ impl<'a> Sender<'a> {
         // What goes out of a public memory repo may still go out of it.
         let (sends, now) = (self.goes_on() && self.seen.get() != Some(Seen::Public), crate::now_ms() as u64);
         let (mut files, mut marked) = (json!({}), json!({}));
-        let mut verdicts = self.survey()?;
-        // A memory that is gone from its folder. A folder that does not open says nothing about its memories.
-        if fs::read_dir(self.home.join("repos").join(&self.repo.identity)).is_ok() {
-            for name in records.as_object().into_iter().flat_map(|all| all.keys()) {
-                verdicts.entry(name.clone()).or_insert(Verdict::Home);
-            }
-        }
-        for (name, verdict) in verdicts {
+        for (name, verdict) in self.survey_with_gone(&records)? {
             let path = format!("{name}.md");
             match (step(&verdict, &records[&name], server.get(&name).map(String::as_str)), verdict) {
                 (Step::Put, Verdict::Send(out)) if sends => {
@@ -299,6 +296,17 @@ impl<'a> Sender<'a> {
         self.planned.set((change.files.len(), change.gone.len()));
         *self.draft.borrow_mut() = json!({"files": files, "gone": change.gone});
         Ok(change)
+    }
+
+    /// `survey` with each sent memory that is gone from its folder. A folder that does not open says nothing about them.
+    fn survey_with_gone(&self, records: &Value) -> Result<BTreeMap<String, Verdict>, Fail> {
+        let mut all = self.survey()?;
+        if fs::read_dir(self.home.join("repos").join(&self.repo.identity)).is_ok() {
+            for name in records.as_object().into_iter().flat_map(|all| all.keys()) {
+                all.entry(name.clone()).or_insert(Verdict::Home);
+            }
+        }
+        Ok(all)
     }
 
     /// The names of the own folder on the server, each with its blob.
