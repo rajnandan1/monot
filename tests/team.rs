@@ -1795,6 +1795,19 @@ fn a_public_memory_repo_gets_nothing() {
     assert!(!git(&town.server(), &["cat-file", "--batch-all-objects", "--batch"], b"").contains("secret walrus"));
 }
 
+/// A repo that GitHub calls internal is open to the whole company, so the screen says it.
+#[test]
+fn an_internal_memory_repo_turns_on_and_says_who_can_read_it() {
+    let town = Town::new("internal");
+    let asha = town.asha();
+    asha.gh_user("asha-rao", "internal");
+    asha.own("fact", "gotcha", "", &alone(1));
+    let text = asha.joins();
+    assert!(text.contains("\nMemory repo:  acme/monot-memory (internal)\n") && text.contains("\n\nEveryone in your company can read acme/monot-memory.\n\n"), "{text}");
+    assert!(!text.contains("could not check") && !text.contains("(private)"), "{text}");
+    assert_eq!(town.sent(&asha), ["fact"]);
+}
+
 /// The model answers while nobody holds a lock that a prompt or a tool needs.
 #[test]
 fn no_lock_of_the_memories_is_held_during_the_check() {

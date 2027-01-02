@@ -470,6 +470,8 @@ impl Signer {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Seen {
     Public,
+    /// For everybody in the company of its owner.
+    Internal,
     Private,
     Unknown,
 }
@@ -477,6 +479,7 @@ enum Seen {
 fn seen(reply: &Value) -> Seen {
     match (reply["visibility"].as_str(), reply["private"].as_bool()) {
         (Some("public"), _) | (_, Some(false)) => Seen::Public,
+        (Some("internal"), _) => Seen::Internal,
         (_, Some(true)) => Seen::Private,
         _ => Seen::Unknown,
     }
@@ -1211,7 +1214,7 @@ fn tried(home: &Path, repo: &str) -> BTreeSet<String> {
 struct On {
     repo: git::Repo,
     address: Address,
-    private: bool,
+    seen: Seen,
     author: Author,
     /// The memories of the others, and the people who sent them.
     team: (usize, usize),
@@ -1243,7 +1246,7 @@ fn prepare(home: &Path, repo: git::Repo, address: Address) -> Result<On, String>
             let _ = fs::remove_dir_all(dir(home));
         }
     })?;
-    Ok(On { repo, address, private: seen == Seen::Private, author, team, waiting })
+    Ok(On { repo, address, seen, author, team, waiting })
 }
 
 /// `introduce` under the lock, with what to do next when it fails.
@@ -1305,14 +1308,17 @@ impl On {
 
     fn screen(&self) -> String {
         let (web, name) = (short(&self.repo.identity), self.address.name());
-        let mut text = format!("Team memory is on for {web}.\nMemory repo:  {name}{}\nYour name:    {}\n", if self.private { " (private)" } else { "" }, self.author.shown());
+        let (kind, readers) = match self.seen {
+            Seen::Private => (" (private)", String::new()),
+            Seen::Internal => (" (internal)", format!("\nEveryone in your company can read {name}.\n")),
+            _ => ("", format!("\nMonot could not check that {name} is private. Make sure that only your team can read it.\n")),
+        };
+        let mut text = format!("Team memory is on for {web}.\nMemory repo:  {name}{kind}\nYour name:    {}\n", self.author.shown());
         let (memories, people) = self.team;
         if memories > 0 {
             text += &format!("The team has {} from {}. Your next session can use them.\n", counted(memories, "memory", "memories"), counted(people, "person", "people"));
         }
-        if !self.private {
-            text += &format!("\nMonot could not check that {name} is private. Make sure that only your team can read it.\n");
-        }
+        text += &readers;
         text += &format!("\n{}\n\nSee what you sent:  monot team\nTurn it off:        monot team off\n", self.goes());
         if memories == 0 {
             text += &format!("Teammates run the same command in their copy of {web}.\n");
@@ -1738,7 +1744,8 @@ mod tests {
             (json!({"private": false}), Seen::Public),
             (json!({"visibility": "public"}), Seen::Public),
             (json!({"visibility": "private", "private": true}), Seen::Private),
-            (json!({"visibility": "internal", "private": true}), Seen::Private),
+            (json!({"visibility": "internal", "private": true}), Seen::Internal),
+            (json!({"visibility": "internal", "private": false}), Seen::Public),
             (json!({"visibility": "private"}), Seen::Unknown),
             (Value::Null, Seen::Unknown),
         ] {
