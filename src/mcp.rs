@@ -1000,7 +1000,7 @@ impl Teammate {
     fn gives_way(&self, goes: bool) -> String {
         let Teammate { address, author, .. } = self;
         match goes {
-            true => format!(". It takes the place of {address}, a memory of {author}: that one is out of sight here now, and for the team when this one goes there"),
+            true => format!(". It takes the place of {address}, a memory of {author}: that one is out of sight on this machine now, and for the team after Monot sends this one"),
             false => format!(". It takes the place of {address}, a memory of {author}, only on this machine"),
         }
     }

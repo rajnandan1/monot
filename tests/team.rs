@@ -2719,7 +2719,7 @@ fn a_correction_takes_the_place_of_a_teammates_memory() {
         text
     };
     let text = correct("two-runs", THREE, json!({"name": "three-runs"}));
-    assert!(text.starts_with(&format!("Stored as {WEB}/three-runs (")) && text.contains("Asha Rao (asha-rao)") && text.contains("for the team"), "{text}");
+    assert!(text.starts_with(&format!("Stored as {WEB}/three-runs (")) && text.contains("Asha Rao (asha-rao)") && text.ends_with("that one is out of sight on this machine now, and for the team after Monot sends this one"), "{text}");
     assert!(!ben.sees().contains(&asha.address("two-runs")), "also with her clock an hour ahead");
     let text = correct("four", &alone(5), json!({"name": "five", "private": true}));
     assert!(text.contains("only on this machine") && !text.contains("for the team"), "{text}");
