@@ -122,7 +122,7 @@ fn pick(input: &Value, sid: &str, line: &mut Value) -> crate::Result<Option<Valu
     let mut left_out = BTreeMap::new();
     let memories: Vec<_> = memories
         .into_iter()
-        .filter(|c| !crate::seen(&s, &c.address) && index::flag_note(c, now).is_none())
+        .filter(|c| !crate::seen(&s, &c.address) && index::left_out(c, now).is_none())
         .filter(|c| {
             let why = crate::drop_reason(c, sid, repo.as_ref()).or_else(|| index::echo(c, prompt, true).then_some("echo"));
             if let Some(why) = why {
@@ -286,7 +286,8 @@ fn listed(
     let mut memories: Vec<_> = memories
         .into_iter()
         .map(|c| {
-            let text = scanner.redact(&format!("{}: {}", c.name, c.description)).0;
+            let author = c.author.as_ref().map_or_else(String::new, |a| format!(" ({})", a.short()));
+            let text = scanner.redact(&format!("{}{author}: {}", c.name, c.description)).0;
             (c, text)
         })
         .filter(|(_, text)| list_line(found, text).chars().count() <= LIST_CHARS)
@@ -426,7 +427,7 @@ fn take_pick(input: &Value, sid: &str) -> crate::Result<Option<(String, Value)>>
 }
 
 /// The taken pick goes to the session as its memory reads now, unless the session ledger already holds the memory, or
-/// the memory was flagged, changed or deleted, expired, or lost its file or symbol, after the model saw it.
+/// the memory was flagged, hidden, changed or deleted, expired, or lost its file or symbol, after the model saw it.
 fn take(taken: &Path, sid: &str, id: &str) -> crate::Result<Option<(String, Value)>> {
     let result: Value = serde_json::from_str(&fs::read_to_string(taken)?)?;
     let address = result["address"].as_str().ok_or("no address in the pick")?;
@@ -444,15 +445,14 @@ fn take(taken: &Path, sid: &str, id: &str) -> crate::Result<Option<(String, Valu
         _ if crate::seen(&s, address) => return dropped("ledger"),
         None => return dropped("deleted"),
         Some(c) if result["file"] != json!([c.mtime, c.text_hash]) => return dropped("changed"),
-        Some(c) if index::flag_note(&c, crate::now_ms() as i64).is_some() => return dropped("flagged"),
-        Some(c) => match crate::drop_reason(&c, sid, repo.as_ref()) {
+        Some(c) => match index::left_out(&c, crate::now_ms() as i64).or_else(|| crate::drop_reason(&c, sid, repo.as_ref())) {
             Some(reason) => return dropped(reason),
             None => c,
         },
     };
     crate::see(&mut s, address);
     crate::save_session(sid, &s)?;
-    let text = format!("{}\n{}", crate::said(index::FRAME), recall_line(&c));
+    let text = format!("{}\n{}", crate::said(index::FRAME), index::by_author(&[(&c, recall_line(&c))]));
     let line = json!({"event": "deliver", "session": sid, "prompt_id": id, "memory": address, "chars": text.chars().count()});
     Ok(Some((text, line)))
 }
