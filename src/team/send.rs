@@ -244,7 +244,7 @@ pub(super) fn same_as(home: &Path, repo: &str, own: &str, stem: &str, text: &str
         let theirs = fs::read_to_string(home.join(format!("{address}.md"))).ok()?;
         Near::of(&own, &Placed::of(repo, address.clone(), &theirs), &state)?.relation
     };
-    removal::hidden(home, repo).into_iter().filter(|address| is_memory(repo, address) && same(address) == Some(Relation::Same)).collect()
+    removal::hidden(home, repo).into_iter().map(|hidden| hidden.address).filter(|address| is_memory(repo, address) && same(address) == Some(Relation::Same)).collect()
 }
 
 /// Whether a text is a day as `2026-12-30`. A day such as 2026-02-31 reads as another one.
@@ -314,8 +314,9 @@ fn step_of_send(out: &Outgoing, record: &Value, server: Option<&str>) -> Step {
     if same && record["out"] == true {
         return Step::Leave;
     }
-    // A new text goes over the older one of this machine, but not over a file that this machine does not know.
-    let untouched = if same { record["oid"].as_str() == server } else { !record.is_null() || server.is_none() };
+    // A new text goes over the older one of this machine, but not over a file that this machine does not know. The name of a
+    // removal comes from its text, so a file with the name and another text is nobody's.
+    let untouched = if same { record["oid"].as_str() == server } else { record["text"].is_string() || server.is_none() || out.item.name.starts_with(REMOVED) };
     match untouched {
         false => Step::Mark,
         true if same && record["file"] == update::sha256(out.file.as_bytes()) => Step::Leave,

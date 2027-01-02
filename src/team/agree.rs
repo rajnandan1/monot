@@ -172,9 +172,9 @@ pub(super) fn fate(near: &[Near], sent: bool) -> (Fate, Option<&str>) {
     (fate, near.iter().find(|n| fate == Fate::Replaces && of(n) == fate).map(|n| n.address.as_str()))
 }
 
-/// The memories that are out of sight on this machine alone, each with its time. One that hides another one stays in sight:
-/// the times of several pairs can cross, and then each of them would hide the next one.
-pub(super) fn hidden(all: &[(Placed, Vec<Near>)]) -> BTreeMap<String, u64> {
+/// The memories that are out of sight on this machine alone, each with its time and the address of the one that hides it. That
+/// one stays in sight: the times of several pairs can cross, and then each of them would hide the next one.
+pub(super) fn hidden(all: &[(Placed, Vec<Near>)]) -> BTreeMap<String, (u64, String)> {
     let (mut hidden, mut winners) = (BTreeMap::new(), BTreeSet::new());
     for (own, n) in all.iter().flat_map(|(own, near)| near.iter().map(move |n| (own, n))) {
         let (winner, loser, at) = match effect(n.relation, false, n.newer).1 {
@@ -184,7 +184,7 @@ pub(super) fn hidden(all: &[(Placed, Vec<Near>)]) -> BTreeMap<String, u64> {
         };
         if !hidden.contains_key(winner) && !winners.contains(loser) {
             winners.insert(winner.clone());
-            hidden.insert(loser.clone(), at);
+            hidden.insert(loser.clone(), (at, winner.clone()));
         }
     }
     hidden
@@ -302,14 +302,14 @@ mod tests {
             let all: Vec<_> = all.into_iter().map(|(x, near_it)| (placed(&x.address, x.at), near_it.into_iter().map(|(t, relation)| near(x, t, relation)).collect())).collect();
             hidden(&all).into_iter().collect::<Vec<_>>()
         };
-        let is = |address: &str, at: u64| (address.to_string(), at);
-        assert_eq!(of(vec![(&own, vec![(&old, Some(Outdated)), (&new, None)])]), [is("team/a", 4)]);
-        assert_eq!(of(vec![(&own, vec![(&new, Some(Outdated))])]), [is("team/m", 5)]);
-        assert_eq!(of(vec![(&own, vec![(&new, Some(Same)), (&old, Some(Same))])]), [is("team/a", 4), is("team/b", 6)]);
+        let is = |address: &str, at: u64, winner: &str| (address.to_string(), (at, winner.to_string()));
+        assert_eq!(of(vec![(&own, vec![(&old, Some(Outdated)), (&new, None)])]), [is("team/a", 4, "team/m")]);
+        assert_eq!(of(vec![(&own, vec![(&new, Some(Outdated))])]), [is("team/m", 5, "team/b")]);
+        assert_eq!(of(vec![(&own, vec![(&new, Some(Same)), (&old, Some(Same))])]), [is("team/a", 4, "team/m"), is("team/b", 6, "team/m")]);
         assert_eq!(of(vec![(&own, vec![(&old, Some(Other))])]), []);
         // The own one hides one of them, so the other one cannot hide it, and a hidden one hides no other.
-        assert_eq!(of(vec![(&own, vec![(&old, Some(Outdated)), (&new, Some(Outdated))])]), [is("team/a", 4)]);
-        assert_eq!(of(vec![(&next, vec![(&new, Some(Outdated))]), (&own, vec![(&new, Some(Outdated))])]), [is("team/b", 6)]);
+        assert_eq!(of(vec![(&own, vec![(&old, Some(Outdated)), (&new, Some(Outdated))])]), [is("team/a", 4, "team/m")]);
+        assert_eq!(of(vec![(&next, vec![(&new, Some(Outdated))]), (&own, vec![(&new, Some(Outdated))])]), [is("team/b", 6, "team/n")]);
     }
 
     /// Two own memories and two of a teammate, with each order of the times and each answer: one of them is in sight, and

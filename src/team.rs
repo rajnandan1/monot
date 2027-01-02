@@ -10,6 +10,7 @@ mod removal;
 mod send;
 
 use self::check::Check;
+use self::removal::REMOVED;
 use self::send::{Done, Sender};
 use crate::index::Memory;
 use crate::scan::Scanner;
@@ -983,6 +984,16 @@ impl Received {
         }
     }
 
+    /// The addresses that a removal takes away, each with the latest time of one in milliseconds.
+    fn removals(&self) -> BTreeMap<String, u64> {
+        let mut all = BTreeMap::new();
+        for (_, at, text) in self.folders.values().flat_map(|folder| &folder.files).filter(|(path, ..)| path.starts_with(REMOVED)) {
+            let latest = all.entry(index::parse(text).removes).or_insert(*at);
+            *latest = *at.max(latest);
+        }
+        all
+    }
+
     /// The memories of other folders, and the people who sent one. A person with two machines has two folders and one name.
     fn memories(&self, own: &str) -> (usize, usize) {
         let senders: Vec<&Folder> = self.folders.iter().filter(|(id, f)| *id != own && f.memories() > 0).map(|(_, f)| f).collect();
@@ -1090,7 +1101,7 @@ fn store(home: &Path, repo: &str, own: &str, got: &Received) -> std::io::Result<
         fs::remove_file(path)?;
         gone += 1;
     }
-    for (path, (text, time)) in &wanted {
+    for (path, (text, time)) in wanted.iter().filter(|(path, (text, _))| !removal::is_other(path, text)) {
         // A link in the place of a person's folder gives way to the folder.
         if let Some(link) = linked(home, path.parent().unwrap_or(&base)) {
             fs::remove_file(link)?;
@@ -1131,8 +1142,23 @@ pub(crate) fn remove(home: &Path, address: &str, at: u64) -> Result<String, Stri
     let on = repo_of(address).and_then(|repo| Some((repo, memory_repo(home, repo)?)));
     let (repo, memory_repo) = on.ok_or_else(|| format!("no memory at {address}"))?;
     let own = stored_folder(home).ok_or_else(|| format!("not deleted: {}", no_folder(&memory_repo)))?;
-    removal::add(home, repo, &own, address, at.max(crate::now_secs())).map_err(|e| format!("not deleted: {e}"))?;
+    let at = at.max(crate::now_secs());
+    removal::add(home, repo, &own, address, at).map_err(|e| format!("not deleted: {e}"))?;
+    show_without(home, repo, &BTreeMap::from([(address.to_string(), at * 1000)]));
     Ok(memory_repo.name())
+}
+
+/// Shows again what a memory hid on this machine alone that is deleted now, or that one of these removals takes away. The
+/// next job does the same, so a file that cannot be deleted is no error here. The caller holds `memory_lock`.
+pub(crate) fn show_without(home: &Path, repo: &str, removals: &BTreeMap<String, u64>) {
+    let _ = removal::show(home, repo, &stored_folder(home).unwrap_or_default(), removals);
+}
+
+/// The address of the memory that hides another one on this machine alone. `address` is the one that a search knows it by.
+pub(crate) fn winner_of(home: &Path, repo: &str, address: &str) -> Option<String> {
+    let own = address.strip_prefix(repo).and_then(|path| path.strip_prefix('/')).map(|stem| format!("team/{repo}/{}/{}", stored_folder(home).unwrap_or_default(), index::sent_stem(stem)));
+    let address = own.unwrap_or_else(|| address.into());
+    removal::hidden(home, repo).into_iter().find(|hidden| hidden.address == address).map(|hidden| hidden.winner)
 }
 
 /// What the team has to do with an own memory.
@@ -1234,6 +1260,8 @@ fn get(home: &Path, repo: &git::Repo, address: &Address, clone: &Bare, tip: Opti
         return Ok(None);
     }
     let (new, gone) = store(home, &repo.identity, own, &got)?;
+    // Before the job asks a model, which can take minutes: nobody misses both memories of a pair.
+    removal::show(home, &repo.identity, own, &got.removals())?;
     Ok(Some((got, new, gone)))
 }
 

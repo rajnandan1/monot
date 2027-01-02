@@ -612,9 +612,9 @@ fn a_job_and_off_delete_only_what_monot_wrote() {
     ben.job();
     let (base, clones) = (ben.team().join(WEB), ben.team().join("git"));
     let mine = [base.join("backup.txt"), base.join("asha-rao-3f9a1c/My note.md"), base.join("asha-rao-3f9a1c/note.md.orig"), base.join("asha-rao-3f9a1c/removed/x.tmp"), base.join("old/deep/note.md"),
-        clones.join("acme/web/a-1/note.md"), clones.join("0123456789abcdef.git.old/HEAD"), clones.join("0123456789abcdeg.git/HEAD")];
+        clones.join("acme/web/a-1/note.md"), clones.join("0123456789abcdef.git.old/HEAD"), clones.join("0123456789abcdeg.git/HEAD"), base.join("hidden/backup.txt"), base.join("hidden/note.md")];
     mine.iter().for_each(|p| put(p, "a note of Ben"));
-    let left = [base.join("asha-rao-3f9a1c/gone.md"), base.join("cy-1/author.json"), base.join("cy-1/author.tmp12"), base.join("cy-1/removed/a.tmp7"), clones.join("0123456789abcdef.git/HEAD")];
+    let left = [base.join("asha-rao-3f9a1c/gone.md"), base.join("cy-1/author.json"), base.join("cy-1/author.tmp12"), base.join("cy-1/removed/a.tmp7"), base.join("hidden/af63dc4c8601ec8c.md"), base.join("hidden/af63dc4c8601ec8c.tmp7"), clones.join("0123456789abcdef.git/HEAD")];
     left.iter().for_each(|p| put(p, "left by Monot"));
     ben.job();
     assert_eq!(ben.events().pop().unwrap()["gone"], 4);
@@ -2740,6 +2740,89 @@ fn a_removed_or_flagged_memory_gives_the_one_back_that_it_replaced() {
     assert_eq!((asha.sees(), ben.sees(), carla.sees()), (vec![mine("a")], vec![a.clone()], vec![a.clone()]));
     rest(&town, &[&asha, &ben, &carla]);
     assert_eq!((asha.sees(), ben.sees(), carla.sees()), (vec![mine("a")], vec![a.clone()], vec![a]));
+}
+
+#[test]
+fn a_memory_comes_back_at_once_when_the_one_that_hid_it_goes() {
+    let (town, asha, ben) = pair_of("at-once-back");
+    let winner = |p: &Person| -> Vec<String> { p.files().into_iter().filter(|(path, _)| path.contains("/hidden/")).filter_map(|(_, text)| text.lines().find_map(|l| l.strip_prefix("winner: ")).map(String::from)).collect() };
+    asha.own("a", "gotcha", "", TWO);
+    asha.own("four", "gotcha", &format!("updated: {SID} 2026-12-31T00:00:00Z\n"), &alone(4));
+    asha.job();
+    ben.says("same", "runs");
+    ben.says("outdated", "then");
+    ben.own("b", "gotcha", "", THREE);
+    ben.own("old-four", "gotcha", "", &format!("{} then", alone(4)));
+    ben.job();
+    let (a, four) = (asha.address("a"), asha.address("four"));
+    assert_eq!((ben.sees(), ben.hidden()), (vec![mine("b"), four.clone()], { let mut all = vec![a.clone(), ben.address("old-four")]; all.sort(); all }));
+    let mut winners = vec![ben.address("b"), four.clone()];
+    winners.sort();
+    assert_eq!({ let mut all = winner(&ben); all.sort(); all }, winners);
+
+    // Without the network, an own memory and one of a teammate.
+    let (server, away) = (town.server(), town.server().with_extension("away"));
+    fs::rename(&server, &away).unwrap();
+    let text = ben.forgets(&mine("b"));
+    assert!(text.contains(&a) && text.contains("in sight again") && !text.contains("next gets"), "{text}");
+    assert_eq!((ben.sees(), ben.hidden()), (vec![a.clone(), four.clone()], vec![ben.address("old-four")]));
+    ben.forgets(&four);
+    assert_eq!((ben.sees(), ben.hidden()), (vec![mine("old-four"), a], vec![]));
+    fs::rename(&away, &server).unwrap();
+}
+
+/// The get step takes the winner away, and then the job asks a model, which can take minutes.
+#[test]
+fn a_memory_is_back_before_the_job_asks_a_model() {
+    let (town, asha, ben) = pair_of("before-the-call");
+    let carla = cy(&town);
+    carla.on();
+    for stem in ["a", "four"] {
+        asha.own(stem, "gotcha", &format!("updated: {SID} 2026-12-31T00:00:00Z\n"), &if stem == "a" { TWO.to_string() } else { alone(4) });
+    }
+    asha.job();
+    ben.says("outdated", "then");
+    ben.own("old-a", "gotcha", "", &format!("{TWO} then"));
+    ben.own("old-four", "gotcha", "", &format!("{} then", alone(4)));
+    ben.job();
+    let (a, four) = (asha.address("a"), asha.address("four"));
+    assert_eq!(ben.sees(), [a.clone(), four.clone()]);
+    carla.job();
+    // One is gone from the server, and a third person removed the other one.
+    asha.forgets(&mine("a"));
+    carla.forgets(&four);
+    ben.own("new", "gotcha", "", &alone(6));
+    ben.model("claude", &format!("touch \"$R/started\"; while [ ! -e \"$R/go\" ]; do sleep 0.05; done\n{SAYS}"));
+    std::thread::scope(|s| {
+        s.spawn(|| ben.job());
+        wait_for("the call", || ben.root.join("started").exists());
+        let sees = ben.sees();
+        put(&ben.root.join("go"), "");
+        assert_eq!(sees, [mine("new"), mine("old-a"), mine("old-four")]);
+    });
+}
+
+/// Each member can write into the folder of another one, also under the name of a removal that did not go yet.
+#[test]
+fn a_planted_file_never_takes_the_place_of_a_removal_that_waits() {
+    let (town, asha, ben) = pair_of("planted");
+    asha.own("two-runs", "gotcha", "", TWO);
+    asha.job();
+    ben.job();
+    let (server, away) = (town.server(), town.server().with_extension("away"));
+    fs::rename(&server, &away).unwrap();
+    let hers = asha.address("two-runs");
+    ben.forgets(&hers);
+    fs::rename(&away, &server).unwrap();
+    let path = ben.files().into_keys().find(|path| path.contains("/removed/")).unwrap();
+    let planted = format!("---\nremoves: team/{WEB}/dev-malik-a1b2c3/nothing\nsource: team {TIME}\n---\n");
+    town.commit(&[(&format!("github.com/{path}"), "100644", planted.as_bytes())], ASHA_MAIL);
+    ben.job();
+    assert!(town.show(&format!("github.com/{path}")).contains(&format!("\nremoves: {hers}\n")));
+    asha.job();
+    assert!(ben.sees().is_empty() && asha.sees().is_empty());
+    rest(&town, &[&asha, &ben]);
+    assert!(!ben.files()[&path].contains("waits") && ben.sees().is_empty());
 }
 
 #[test]

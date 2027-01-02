@@ -10,7 +10,7 @@ use rmcp::service::{RequestContext, RoleServer};
 use rmcp::{ErrorData, ServerHandler, ServiceExt, schemars, tool, tool_handler, tool_router, transport::stdio};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
@@ -568,6 +568,11 @@ impl Server {
         let lock = extract::memory_lock(&self.home).map_err(|e| format!("not deleted: {e}"))?;
         let with_team = team::InTeam::of(&self.home, &address, &path);
         let copies = delete_fact(&path).map_err(|e| e.to_string())?;
+        if with_team.is_some()
+            && let Some((repo, _)) = address.rsplit_once('/')
+        {
+            team::show_without(&self.home, repo, &BTreeMap::new());
+        }
         drop(lock);
         self.log("forget", json!({"address": address, "replaced": copies}));
         let done = match copies {
@@ -1046,7 +1051,7 @@ fn after_own(with_team: &team::InTeam, home: &Path) -> String {
     }
     for address in &with_team.same {
         let author = index::Author::of(home.join(address).parent().unwrap_or(home)).full();
-        text += &format!(". {author} has a memory that says the same, {address}, which comes back in sight when Monot next gets the team's files");
+        text += &format!(". {author} has a memory that says the same, {address}, which is in sight again");
     }
     text
 }
