@@ -285,20 +285,48 @@ mod tests {
         assert_eq!(fate(&all(&[(&new, None), (&old, Some(Same))]), true), (Fate::Out, None));
     }
 
+    #[test]
+    fn the_time_of_a_memory_is_that_of_its_latest_change() {
+        let text = |updated: &str| format!("---\nname: fact\ndescription: d\ntype: gotcha\nsource: team 2026-12-20T00:00:00Z\n{updated}---\n\nb\n");
+        let of = |updated: &str| Placed::of("github.com/acme/web", "team/a".into(), &text(updated));
+        assert_eq!((of("").at, of("updated: team 2026-12-21T00:00:01Z\n").at), (1_797_724_800, 1_797_811_201));
+        assert_eq!(of("").item, Item { name: "fact".into(), repo: "github.com/acme/web".into(), kind: "gotcha".into(), description: "d".into(), body: "b".into() });
+    }
+
+    #[test]
+    fn what_hides_a_memory_is_never_hidden_itself() {
+        let (own, next) = (placed("team/m", 5), placed("team/n", 7));
+        let (old, new) = (placed("team/a", 4), placed("team/b", 6));
+        let of = |all: Vec<(&Placed, Vec<(&Placed, Option<Relation>)>)>| {
+            let all: Vec<_> = all.into_iter().map(|(x, near_it)| (placed(&x.address, x.at), near_it.into_iter().map(|(t, relation)| near(x, t, relation)).collect())).collect();
+            hidden(&all).into_iter().collect::<Vec<_>>()
+        };
+        let is = |address: &str, at: u64| (address.to_string(), at);
+        assert_eq!(of(vec![(&own, vec![(&old, Some(Outdated)), (&new, None)])]), [is("team/a", 4)]);
+        assert_eq!(of(vec![(&own, vec![(&new, Some(Outdated))])]), [is("team/m", 5)]);
+        assert_eq!(of(vec![(&own, vec![(&new, Some(Same)), (&old, Some(Same))])]), [is("team/a", 4), is("team/b", 6)]);
+        assert_eq!(of(vec![(&own, vec![(&old, Some(Other))])]), []);
+        // The own one hides one of them, so the other one cannot hide it, and a hidden one hides no other.
+        assert_eq!(of(vec![(&own, vec![(&old, Some(Outdated)), (&new, Some(Outdated))])]), [is("team/a", 4)]);
+        assert_eq!(of(vec![(&next, vec![(&new, Some(Outdated))]), (&own, vec![(&new, Some(Outdated))])]), [is("team/b", 6)]);
+    }
+
     /// Two own memories and two of a teammate, with each order of the times and each answer: one of them is in sight, and
     /// what hides a memory is in sight itself.
     #[test]
     fn crossed_times_never_hide_every_memory() {
         let relations = [Some(Same), Some(Outdated), Some(Other), None];
         for times in 0..256_u64 {
+            let at = |k: u32| times / 4_u64.pow(k) % 4;
+            let theirs = [placed("team/a/t1", at(2)), placed("team/a/t2", at(3))];
+            let mut all: Vec<(Placed, Vec<Near>)> = [placed("team/b/x1", at(0)), placed("team/b/x2", at(1))].into_iter().map(|x| {
+                let near = theirs.iter().map(|t| near(&x, t, None)).collect();
+                (x, near)
+            }).collect();
             for answers in 0..256_usize {
-                let at = |k: u32| times / 4_u64.pow(k) % 4;
-                let own = ["team/b/x1", "team/b/x2"].map(|address| placed(address, at(u32::from(address.ends_with('2')))));
-                let theirs = [placed("team/a/t1", at(2)), placed("team/a/t2", at(3))];
-                let all: Vec<(Placed, Vec<Near>)> = own.into_iter().enumerate().map(|(i, x)| {
-                    let near = theirs.iter().enumerate().map(|(j, t)| near(&x, t, relations[answers / 4_usize.pow((2 * i + j) as u32) % 4])).collect();
-                    (x, near)
-                }).collect();
+                for (k, n) in all.iter_mut().flat_map(|(_, near)| near).enumerate() {
+                    n.relation = relations[answers / 4_usize.pow(k as u32) % 4];
+                }
                 let hidden = hidden(&all);
                 assert!(hidden.len() < 4, "{times} {answers}");
                 for address in hidden.keys() {
