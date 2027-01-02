@@ -53,7 +53,8 @@ const REFUSALS: u32 = 4;
 const MAIN: &str = "refs/heads/main";
 
 /// Nothing of this machine's settings can start a hook, a signing program or a question.
-const GIT_SETTINGS: [&str; 7] = [
+/// A strange path in the history stops no fetch, because Monot checks each path itself.
+const GIT_SETTINGS: [&str; 10] = [
     "core.hooksPath=/dev/null",
     "core.fsmonitor=false",
     "credential.interactive=false",
@@ -61,6 +62,9 @@ const GIT_SETTINGS: [&str; 7] = [
     "push.recurseSubmodules=no",
     "gc.autoDetach=false",
     "maintenance.autoDetach=false",
+    "fetch.fsckObjects=false",
+    "transfer.fsckObjects=false",
+    "core.quotePath=false",
 ];
 /// The Git variables of a person that a call keeps. The others can point Git at another repo, name or program.
 const KEPT: [&str; 9] = [
@@ -79,6 +83,7 @@ static SHORT: LazyLock<Regex> = LazyLock::new(|| Regex::new("^[A-Za-z0-9_][A-Za-
 /// What an origin gives to a short address: all before its path, without the user of an https address.
 static ORIGIN: LazyLock<Regex> = LazyLock::new(|| Regex::new("^(?:(https://)(?:[^/]*@)?([^/@]+/)|(ssh://[^/]+/)|([^/:]+:))").unwrap());
 static CODE_REPO: LazyLock<Regex> = LazyLock::new(|| Regex::new("^[a-z0-9][a-z0-9.-]*(?:/[a-z0-9_.~+-]+)+$").unwrap());
+static CLONE: LazyLock<Regex> = LazyLock::new(|| Regex::new("^[0-9a-f]{16}\\.git$").unwrap());
 static GH_REPO: LazyLock<Regex> = LazyLock::new(|| Regex::new("^([a-z0-9.-]+)/([a-z0-9_.-]+/[a-z0-9_.-]+)$").unwrap());
 
 /// The address of a memory repo. It holds no password, no option of a program, and no path of this machine, so it can
@@ -276,14 +281,25 @@ fn lock(home: &Path, wait: Duration) -> std::io::Result<Option<fs::File>> {
     }
 }
 
-/// Deletes each clone that no entry uses. The caller holds the lock.
+/// Deletes each clone that no entry uses, and nothing else of the folder. The caller holds the lock.
 fn tidy(home: &Path) {
     let used: Vec<PathBuf> = entries(&extract::settings_text(home)).iter().map(|(_, a)| a.clone_dir(home)).collect();
-    for clone in fs::read_dir(dir(home).join("git")).into_iter().flatten().flatten() {
-        if !used.contains(&clone.path()) {
-            let _ = fs::remove_dir_all(clone.path());
+    let all = dir(home).join("git");
+    if linked(home, &all).is_some() {
+        return;
+    }
+    for entry in fs::read_dir(all).into_iter().flatten().flatten() {
+        let clone = entry.file_type().is_ok_and(|t| t.is_dir()) && CLONE.is_match(&entry.file_name().to_string_lossy());
+        if clone && !used.contains(&entry.path()) {
+            let _ = fs::remove_dir_all(entry.path());
         }
     }
+}
+
+/// The first link on the way from `team/` to a folder below it. What is behind a link is not Monot's.
+fn linked<'a>(home: &Path, folder: &'a Path) -> Option<&'a Path> {
+    let team = dir(home);
+    folder.ancestors().take_while(|p| *p != team).find(|p| p.is_symlink())
 }
 
 // The Git and gh calls.
@@ -318,6 +334,11 @@ impl Fail {
         } else {
             Fail::Git
         }
+    }
+
+    /// A call that did not end or start. Only a network call can wait for the server.
+    fn ended(e: &RunError, limit: Duration) -> Fail {
+        if matches!(e, RunError::Late(..)) && limit == NETWORK { Fail::Offline } else { Fail::Git }
     }
 
     /// One clause that a time can follow, as in "Could not reach github.com 5 minutes ago".
@@ -513,10 +534,7 @@ impl Bare {
         fs::remove_file(&errors)?;
         let mut cmd = self.command(args, signer);
         cmd.stderr(Stdio::from(file.try_clone()?));
-        let (status, out) = update::run_bytes(&mut cmd, Some(stdin), limit).map_err(|e| match e {
-            RunError::Late(..) => Fail::Offline,
-            RunError::Start(..) => Fail::Git,
-        })?;
+        let (status, out) = update::run_bytes(&mut cmd, Some(stdin), limit).map_err(|e| Fail::ended(&e, limit))?;
         let mut said = vec![];
         file.rewind()?;
         file.read_to_end(&mut said)?;
@@ -937,12 +955,22 @@ fn files_below(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Deletes the empty folders below and including `dir`.
-fn prune(dir: &Path) {
-    for entry in fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())) {
-        prune(&entry.path());
+/// Deletes the empty folders of people below the folder of a code repo, and that one when it is empty.
+fn prune(base: &Path) {
+    for entry in fs::read_dir(base).into_iter().flatten().flatten().filter(|e| is_name(&e.file_name().to_string_lossy())) {
+        let _ = fs::remove_dir(entry.path().join("removed"));
+        let _ = fs::remove_dir(entry.path());
     }
-    let _ = fs::remove_dir(dir);
+    let _ = fs::remove_dir(base);
+}
+
+/// Whether a path in the folder of a code repo is one that Monot writes, or a temporary file of `write_atomic`.
+fn is_written(path: &str) -> bool {
+    let fits = |path: &str| place("", &format!("/{path}")).is_some();
+    match path.rsplit_once(".tmp") {
+        Some((stem, id)) if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) => fits(&format!("{stem}.md")) || fits(&format!("{stem}.json")),
+        _ => fits(path),
+    }
 }
 
 /// The files that `team/<code repo>/` holds after a get, each with its text and its time.
@@ -975,18 +1003,27 @@ fn write_if_new(path: &Path, text: &str, time: Option<SystemTime>) -> std::io::R
     Ok(true)
 }
 
-/// Makes `team/<code repo>/` hold the received files and nothing else, and gives how many it wrote and deleted. The caller
-/// holds `memory_lock`. A run after a kill ends in the same state.
-fn store(base: &Path, own: &str, got: &Received) -> std::io::Result<(usize, usize)> {
-    let (wanted, mut new, mut gone) = (wanted(base, own, got), 0, 0);
-    for path in files_below(base).iter().filter(|p| !wanted.contains_key(*p)) {
+/// Makes `team/<code repo>/` hold the received files, deletes what Monot wrote before, and gives how many it wrote and
+/// deleted. Any other file stays. The caller holds `memory_lock`. A run after a kill ends in the same state.
+fn store(home: &Path, repo: &str, own: &str, got: &Received) -> std::io::Result<(usize, usize)> {
+    let base = dir(home).join(repo);
+    if let Some(link) = linked(home, &base) {
+        return Err(std::io::Error::other(format!("{} is a link, and Monot changes nothing through a link", link.display())));
+    }
+    let (wanted, mut new, mut gone) = (wanted(&base, own, got), 0, 0);
+    let written = |p: &Path| p.strip_prefix(&base).ok().and_then(Path::to_str).is_some_and(is_written);
+    for path in files_below(&base).iter().filter(|p| !wanted.contains_key(*p) && written(p)) {
         fs::remove_file(path)?;
         gone += 1;
     }
     for (path, (text, time)) in &wanted {
+        // A link in the place of a person's folder gives way to the folder.
+        if let Some(link) = linked(home, path.parent().unwrap_or(&base)) {
+            fs::remove_file(link)?;
+        }
         new += usize::from(write_if_new(path, text, *time)?);
     }
-    prune(base);
+    prune(&base);
     Ok((new, gone))
 }
 
@@ -1042,7 +1079,7 @@ fn get(home: &Path, repo: &git::Repo, address: &Address) -> Result<Option<(Recei
     if memory_repo(home, &repo.identity).as_ref() != Some(address) {
         return Ok(None);
     }
-    let (new, gone) = store(&dir(home).join(&repo.identity), &own, &got)?;
+    let (new, gone) = store(home, &repo.identity, &own, &got)?;
     Ok(Some((got, own, new, gone)))
 }
 
@@ -1128,14 +1165,14 @@ fn register(home: &Path, repo: &git::Repo, address: &Address, signer: &Signer, a
 
 /// Puts the own name on the server, which is also the test of the write access, and counts what the team has there.
 fn introduce(home: &Path, repo: &git::Repo, address: &Address, signer: &Signer, mut author: Author) -> Result<(Author, (usize, usize)), Fail> {
+    // gh can be away or logged out today. The copy in the memory repo is no source, because each member can change it.
+    if author.username.is_empty() {
+        author.username = clean_username(load(home)["repos"][&repo.identity]["username"].as_str().unwrap_or(""));
+    }
     let own = own_folder(home, &author)?;
     let clone = Bare::new(home, address, &repo.folder);
     let tip = clone.fetch()?;
     let got = receive(&clone, tip.as_deref(), &repo.identity, &own)?;
-    // gh can be away or logged out today.
-    if let Some(known) = got.folders.get(&own).and_then(|f| f.author.as_ref()).filter(|_| author.username.is_empty()) {
-        author.username = known.username.clone();
-    }
     clone.send(tip, &format!("{}/{own}", repo.identity), &BTreeMap::from([("author.json".into(), author.json())]), signer)?;
     note(home, &repo.identity, json!({"name": author.name, "username": author.username, "error": ""}))?;
     Ok((author, got.memories(&own)))
@@ -1237,7 +1274,7 @@ fn forget(home: &Path, identity: &str) -> crate::Result<()> {
         set_entry(home, identity, None)?;
     }
     let (memory, base) = (extract::memory_lock(home)?, dir(home).join(identity));
-    store(&base, "", &Received::default())?;
+    let stored = store(home, identity, "", &Received::default());
     // The folders of the host and the owner go too when no other code repo is in them.
     for parent in base.ancestors().skip(1).take_while(|p| *p != dir(home)) {
         let _ = fs::remove_dir(parent);
@@ -1246,7 +1283,7 @@ fn forget(home: &Path, identity: &str) -> crate::Result<()> {
     if let Some(_lock) = lock(home, LOCK_WAIT)? {
         tidy(home);
     }
-    Ok(())
+    Ok(stored.map(drop)?)
 }
 
 /// `monot team off`.
@@ -1472,6 +1509,8 @@ mod tests {
             assert_eq!(Fail::of(said), fail, "{said}");
         }
         let a = address("git@github.com:acme/memory.git");
+        let late = RunError::Late("git".into(), NETWORK);
+        assert_eq!((Fail::ended(&late, NETWORK), Fail::ended(&late, LOCAL)), (Fail::Offline, Fail::Git), "a local call does not wait for the server");
         for fail in [Fail::Offline, Fail::Login, Fail::Missing, Fail::Refused, Fail::Busy, Fail::Newer, Fail::Format, Fail::Git, Fail::Disk] {
             assert!(!fail.why(&a).ends_with('.') && fail.stop(&a).contains("then run this command again"), "{fail:?}");
         }

@@ -187,8 +187,8 @@ fn team_scopes(home: &Path, identity: &str) -> Vec<Scope> {
         .into_iter()
         .flatten()
         .flatten()
-        // Not a link, which could lead to any folder.
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        // Not a link, which could lead to any folder. `removed` is no person: it belongs to a code repo one folder up.
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()) && e.file_name() != "removed")
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
     if ids.is_empty() {

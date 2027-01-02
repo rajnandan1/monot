@@ -509,6 +509,8 @@ fn each_receiving_check_refuses_its_bad_file() {
         git(&town.server(), &["hash-object", "-t", "tree", "-w", "--literally", "--stdin"], &raw)
     };
     let clean = town.tip();
+    // Git can check each object of a fetch, and then one such path in the history stops every later one.
+    ben.git_settings("[user]\n\tname = Ben Ito\n\temail = ben@example.invalid\n[transfer]\n\tfsckObjects = true\n[fetch]\n\tfsckObjects = true\n");
     let absolute = town.root.join("absolute.md");
     for (what, inner) in [("../", tree(&[("40000", "..", &tree(&[("100644", "up.md", &blob)]))])), ("absolute", tree(&[("100644", absolute.to_str().unwrap(), &blob)]))] {
         let root = tree(&[("40000", "github.com", &tree(&[("40000", "acme", &tree(&[("40000", "web", &tree(&[("40000", "asha-rao-3f9a1c", &inner)]))]))]))]);
@@ -519,6 +521,134 @@ fn each_receiving_check_refuses_its_bad_file() {
         assert_eq!(ben.events().pop().unwrap()["left_out"], 1, "{what}");
     }
     assert!(!absolute.exists() && below(&ben.root).iter().all(|p| !p.ends_with("up.md")));
+}
+
+/// Each member can write into each folder of the memory repo.
+#[test]
+fn the_own_username_never_comes_from_the_memory_repo() {
+    let town = Town::new("username");
+    let (ben, carla) = (town.ben(), town.person("Carla Diaz", "carla@example.invalid"));
+    ben.gh_user("ben-ito", "private");
+    ben.on();
+    carla.on();
+    for p in [&ben, &carla] {
+        p.gh("exit 4");
+        town.commit(&[(&format!("{WEB}/{}/author.json", p.folder()), "100644", b"{\"name\": \"Asha Rao\", \"username\": \"asha-rao\"}")], ASHA_MAIL);
+    }
+    let text = ben.on();
+    assert!(text.contains("\nYour name:    Ben Ito (ben-ito)\n"), "the name that gh gave before: {text}");
+    let text = carla.on();
+    assert!(text.contains("\nYour name:    Carla Diaz\n"), "{text}");
+    for (p, username) in [(&ben, "ben-ito"), (&carla, "")] {
+        let author: Value = serde_json::from_str(&town.show(&format!("{WEB}/{}/author.json", p.folder()))).unwrap();
+        assert_eq!(author["username"], username);
+    }
+}
+
+/// A person, or a program of theirs, can keep files and links in the folders of Monot.
+#[test]
+fn a_job_and_off_delete_only_what_monot_wrote() {
+    let town = Town::new("mine");
+    let ben = town.ben();
+    ben.on();
+    town.commit(&[(&format!("{WEB}/asha-rao-3f9a1c/note.md"), "100644", gotcha("note").as_bytes())], ASHA_MAIL);
+    ben.job();
+    let (base, clones) = (ben.team().join(WEB), ben.team().join("git"));
+    let mine = [base.join("backup.txt"), base.join("asha-rao-3f9a1c/My note.md"), base.join("asha-rao-3f9a1c/note.md.orig"), base.join("asha-rao-3f9a1c/removed/x.tmp"), base.join("old/deep/note.md"),
+        clones.join("acme/web/a-1/note.md"), clones.join("0123456789abcdef.git.old/HEAD"), clones.join("0123456789abcdeg.git/HEAD")];
+    mine.iter().for_each(|p| put(p, "a note of Ben"));
+    let left = [base.join("asha-rao-3f9a1c/gone.md"), base.join("cy-1/author.json"), base.join("cy-1/author.tmp12"), base.join("cy-1/removed/a.tmp7"), clones.join("0123456789abcdef.git/HEAD")];
+    left.iter().for_each(|p| put(p, "left by Monot"));
+    ben.job();
+    assert_eq!(ben.events().pop().unwrap()["gone"], 4);
+    let check = |when: &str| {
+        for p in &mine {
+            assert_eq!(read(p), "a note of Ben", "{when}: {}", p.display());
+        }
+        assert!(left.iter().all(|p| !p.exists()) && !base.join("cy-1").exists(), "{when}");
+    };
+    check("a job");
+    assert!(base.join("asha-rao-3f9a1c/note.md").exists());
+    assert_eq!(ben.run(&["team", "off"]).0, 0);
+    check("off");
+    assert!(!base.join("asha-rao-3f9a1c/note.md").exists() && !base.join("asha-rao-3f9a1c/author.json").exists());
+}
+
+#[test]
+fn nothing_of_a_person_changes_through_a_link() {
+    let town = Town::new("links");
+    let ben = town.ben();
+    ben.on();
+    town.commit(&[(&format!("{WEB}/asha-rao-3f9a1c/note.md"), "100644", gotcha("note").as_bytes())], ASHA_MAIL);
+    ben.job();
+    let (base, outside) = (ben.team().join(WEB), ben.root.join("outside"));
+    for file in ["keep.txt", "work/todo.md", "work/author.json", "note.md", "0123456789abcdef.git/HEAD"] {
+        put(&outside.join(file), "a note of Ben");
+    }
+    let kept = bytes(&outside);
+    let link = |path: &Path| {
+        let _ = fs::remove_dir_all(path);
+        std::os::unix::fs::symlink(&outside, path).unwrap();
+    };
+    // A link in the place of a person's folder gives way to the folder.
+    let hers = base.join("asha-rao-3f9a1c");
+    link(&hers);
+    ben.job();
+    assert!(!hers.is_symlink() && read(&hers.join("note.md")) == gotcha("note") && bytes(&outside) == kept);
+
+    for path in [base.clone(), base.parent().unwrap().to_path_buf()] {
+        link(&path);
+        ben.job();
+        assert_eq!((ben.events().pop().unwrap()["failed"].as_i64(), bytes(&outside)), (Some(1), kept.clone()), "{}", path.display());
+        let (code, text) = ben.run(&["team", "off"]);
+        assert!(code == 1 && text.contains(" is a link"), "{text}");
+        assert!(!ben.toml().contains("team") && bytes(&outside) == kept, "off: {text}");
+        fs::remove_file(&path).unwrap();
+        ben.on();
+        assert!(base.join("asha-rao-3f9a1c/note.md").exists());
+    }
+    link(&ben.team().join("git"));
+    ben.job();
+    assert_eq!(read(&outside.join("0123456789abcdef.git/HEAD")), "a note of Ben");
+}
+
+/// Some hosts can have acme/web and acme/web/tools, and a host can be named git.
+#[test]
+fn code_repos_in_one_folder_leave_each_others_files() {
+    let town = Town::new("nested");
+    let ben = town.ben();
+    let tools = Person { web: ben.root.join("tools"), ..ben.clone() };
+    fs::create_dir_all(tools.web.join("src")).unwrap();
+    git(&tools.web, &["init", "-q"], b"");
+    git(&tools.web, &["remote", "add", "origin", "git@github.com:acme/web/tools.git"], b"");
+    ben.on();
+    tools.on();
+    let scope = format!("{WEB}/tools");
+    let removal = format!("---\nremoves: team/{WEB}/x-1/y\nsource: team {TIME}\n---\n");
+    town.commit(&[
+        (&format!("{WEB}/asha-rao-3f9a1c/note.md"), "100644", gotcha("note").as_bytes()),
+        (&format!("{scope}/asha-rao-3f9a1c/note.md"), "100644", memory("note", "gotcha", &scope, &format!("team {TIME}"), "x").as_bytes()),
+        // For acme/web this is a removal of the folder `tools`, and for acme/web/tools a memory of the folder `removed`.
+        (&format!("{scope}/removed/planted.md"), "100644", removal.as_bytes()),
+    ], ASHA_MAIL);
+    for round in 0..2 {
+        for p in [&tools, &ben] {
+            p.job();
+            let event = p.events().pop().unwrap();
+            assert!(event["gone"] == 0 && (round == 0 || event["new"] == 0), "{event}");
+        }
+    }
+    assert!(ben.files().contains_key("acme/web/tools/asha-rao-3f9a1c/note.md") && ben.files().contains_key("acme/web/asha-rao-3f9a1c/note.md"));
+
+    git(&ben.web, &["remote", "set-url", "origin", "git@git:acme/web.git"], b"");
+    let before = ben.events().len();
+    assert_eq!(ben.run(&["team", MEMORY]).0, 0);
+    ben.settle(before);
+    town.commit(&[("git/acme/web/asha-rao-3f9a1c/note.md", "100644", memory("note", "gotcha", "git/acme/web", &format!("team {TIME}"), "x").as_bytes())], ASHA_MAIL);
+    ben.job();
+    ben.job();
+    let event = ben.events().pop().unwrap();
+    assert!(event["new"] == 0 && ben.team().join("git/acme/web/asha-rao-3f9a1c/note.md").exists(), "{event}");
 }
 
 /// What another program wrote beside the fields of a team memory stays in the memory repo.
@@ -978,7 +1108,7 @@ fn no_git_call_runs_a_hook_of_the_person_or_can_ask_a_question() {
     let seen = read(&seen);
     assert!(!seen.contains("/nowhere") && !seen.contains("SSH_ASKPASS=") && !seen.contains("wrong@"), "{seen}");
     for line in seen.lines() {
-        for part in ["GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS= ", "GIT_ALLOW_PROTOCOL=https:ssh:file", "core.hooksPath=/dev/null"] {
+        for part in ["GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS= ", "GIT_ALLOW_PROTOCOL=https:ssh:file", "core.hooksPath=/dev/null", "core.quotePath=false"] {
             assert!(line.contains(part), "{part}: {line}");
         }
         let network = [" fetch ", " push "].iter().any(|c| line.contains(c));
