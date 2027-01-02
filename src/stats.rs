@@ -1158,7 +1158,7 @@ fn candidates(e: &Value) -> HashSet<&str> {
 }
 
 const HEADER: &str = "day versions sessions prompts injections used_signal push_used picks_delivered picks_used typed_used pushes \
-    right_pushes late_pushes extraction_runs facts_new facts_replaced facts_reconciled strikes cost_usd hook_ms errors";
+    right_pushes late_pushes extraction_runs facts_new facts_replaced facts_reconciled strikes hook_ms errors";
 
 fn date(query: &str, v: &str) -> Result<Option<String>, String> {
     sql(query, v).map_err(|e| e.to_string())
@@ -1185,7 +1185,6 @@ pub fn range(from: Option<&str>, to: Option<&str>) -> Result<(String, String), S
 enum Cell {
     Count(u64),
     Share(u64, u64),
-    Cost(f64),
     Text(String),
 }
 
@@ -1221,16 +1220,10 @@ fn table(from: &str, to: &str, rows: &[u8]) -> crate::Result<String> {
     Ok(lines.join("\n"))
 }
 
-/// The lines after the totals: extraction cost per used memory, the model tokens, the tokens Monot added, the hot cache,
+/// The lines after the totals: the numbers by coding agent, the model tokens, the tokens Monot added, the hot cache,
 /// the grep matches and the split by model.
 fn summary(rows: &[&Value]) -> Vec<String> {
     let sum = |p: &str| rows.iter().filter_map(|r| r.pointer(p).and_then(Value::as_u64)).sum::<u64>();
-    let cost: f64 = rows.iter().filter_map(|r| r["extraction_cost"].as_f64()).sum();
-    let (injections, picks) = (sum("/used_signal/yes"), sum("/picks_used/yes"));
-    let per = match injections + picks {
-        0 => "-".to_string(),
-        n => format!("{:.2} USD", cost / n as f64),
-    };
     let (read, total) = (sum("/cached_input/read"), sum("/cached_input/total"));
     let share = (read * 100).checked_div(total).map_or("-".to_string(), |p| format!("{p}%"));
     let mut models: BTreeMap<&str, [u64; 4]> = BTreeMap::new();
@@ -1275,23 +1268,7 @@ fn summary(rows: &[&Value]) -> Vec<String> {
             sum("/picks_used/judged")
         )
     };
-    // Neither of these programs says what a call cost.
-    let costless = [("Codex", "codex", codex), ("OpenCode", "OpenCode", opencode)];
-    let costless = || costless.iter().filter(|(.., seen)| *seen);
-    let cost_line = if !claude && costless().next().is_some() {
-        let why: Vec<String> = costless().map(|(_, program, _)| format!("{program} reports no cost")).collect();
-        format!("Extraction cost per used memory: -, because {}.", why.join(" and "))
-    } else {
-        let without: String = costless()
-            .map(|(name, program, _)| format!(" Extraction of {name} sessions is not in it, because {program} reports no cost."))
-            .collect();
-        format!(
-            "Extraction cost per used memory: {per} ({cost:.2} USD of extraction over {} used-signal yes: {injections} \
-             injections, {picks} picks).{without}",
-            injections + picks
-        )
-    };
-    let mut lines = vec![cost_line];
+    let mut lines = vec![];
     let agents: [(&str, bool, &dyn Fn(&str) -> u64); 3] =
         [("Claude Code", claude, &in_claude), ("Codex", codex, &in_codex), ("OpenCode", opencode, &in_opencode)];
     let by_agent: Vec<String> =
@@ -1395,9 +1372,9 @@ pub const HELP: &str = "\
 Usage: monot stats [--memories] [FROM [TO]]
 
 Prints the daily stats from FROM to TO, local days as YYYY-MM-DD, both included: the
-7 days up to today when left out. After the totals come the cost per used memory, the
-model tokens of Monot's own claude calls, the added tokens, the cached input share, the
-hot cache, the grep matches and the split by model.
+7 days up to today when left out. After the totals come the model tokens of
+Monot's own calls, the added tokens, the cached input share, the hot cache, the grep
+matches and the split by model.
 --memories adds the memories used most and those judged 5 or more times and never
 used, from uses.jsonl. The used signal judges a delivery when the memory's line has an
 identifier that the prompt lacks.
@@ -1412,10 +1389,9 @@ pub fn cli(args: &[&str]) -> Result<String, String> {
     Ok(show(days.first().copied(), days.get(1).copied(), days.len() < args.len())? + "\n")
 }
 
-/// One row's 21 columns, None where the row lacks the field.
+/// One row's 20 columns, None where the row lacks the field.
 fn cells(r: &Value) -> Vec<Option<Cell>> {
     let n = |p: &str| r.pointer(p).and_then(Value::as_u64);
-    let f = |p: &str| r.pointer(p).and_then(Value::as_f64);
     let share = |a: &str, b: &str| Some(Cell::Share(n(a)?, n(b)?));
     let versions = r["versions"].as_array().filter(|v| !v.is_empty());
     vec![
@@ -1443,7 +1419,6 @@ fn cells(r: &Value) -> Vec<Option<Cell>> {
         n("/facts/replaced").map(Cell::Count),
         n("/facts/reconciled").map(Cell::Count),
         n("/strikes").map(Cell::Count),
-        f("/pick_cost").zip(f("/extraction_cost")).map(|(p, e)| Cell::Cost(p + e)),
         n("/hook_ms/median").zip(n("/hook_ms/p95")).map(|(m, p)| Cell::Text(format!("{m}/{p}"))),
         n("/errors").map(Cell::Count),
     ]
@@ -1454,7 +1429,6 @@ fn add(a: Option<Cell>, b: Option<Cell>) -> Option<Cell> {
     Some(match (a?, b?) {
         (Cell::Count(x), Cell::Count(y)) => Cell::Count(x + y),
         (Cell::Share(a, b), Cell::Share(c, d)) => Cell::Share(a + c, b + d),
-        (Cell::Cost(x), Cell::Cost(y)) => Cell::Cost(x + y),
         _ => return None,
     })
 }
@@ -1464,7 +1438,6 @@ fn render(cells: &[Option<Cell>]) -> String {
         None => "-".to_string(),
         Some(Cell::Count(n)) => n.to_string(),
         Some(Cell::Share(a, b)) => format!("{a}/{b}"),
-        Some(Cell::Cost(x)) => format!("{x:.2}"),
         Some(Cell::Text(s)) => s.clone(),
     };
     cells.iter().map(cell).collect::<Vec<_>>().join(" ")
