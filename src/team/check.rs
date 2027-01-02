@@ -202,14 +202,18 @@ impl<'a> Check<'a> {
         format!("{program} {} {}", self.settings.model, self.settings.variant).trim_end().to_string()
     }
 
-    /// The model that did not pass, the setting that names another one, and a tested model for it.
-    pub fn failed(&self) -> Option<(String, &'static str, &'static str)> {
-        let (setting, other) = match (crate::codex(), crate::opencode()) {
-            (true, _) => ("codex_model", "gpt-6-luna"),
-            (_, true) => ("opencode_model", "openai/gpt-6-luna"),
-            _ => ("model", "claude-sonnet-5-5"),
+    /// The model that did not pass, a tested model of its program, and the setting for that one. In OpenCode, a model of
+    /// another provider reads no memory of a session, so there the setting helps only with a model of the same provider.
+    pub fn failed(&self) -> Option<Value> {
+        let (program, setting) = match (crate::codex(), crate::opencode()) {
+            (true, _) => ("codex ", "codex_model"),
+            (_, true) => ("opencode ", "opencode_model"),
+            _ => ("claude ", "model"),
         };
-        (self.standing() == Standing::Failed).then(|| (self.settings.model.clone(), setting, other))
+        let model = &self.settings.model;
+        let tested: Vec<&str> = TESTED.iter().filter_map(|t| t.strip_prefix(program)?.split(' ').next()).filter(|other| other != model).collect();
+        let helps = tested.iter().find(|other| !crate::opencode() || opencode::same_provider(other, model));
+        (self.standing() == Standing::Failed).then(|| json!({"model": model, "setting": helps.map(|_| setting), "other": helps.or(tested.first())}))
     }
 
     /// Asks about each item that has no answer and stores the answers. Items whose reply was not valid three times wait

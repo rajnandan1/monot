@@ -711,6 +711,25 @@ fn a_tested_opencode_model_checks_with_the_variant_xhigh() {
     assert!(team_job(&w, |_| panic!("nothing is new")).is_empty());
 }
 
+/// A model of another provider reads no memory, so only a model of the same one helps in the settings.
+#[test]
+fn a_model_that_fails_gets_the_name_of_a_tested_one_that_helps() {
+    for (provider, setting, other, advice) in [
+        ("openai", json!("opencode_model"), "openai/gpt-6-luna", "To use a tested model, write this line in "),
+        ("acme", Value::Null, "openai/gpt-6-luna", "Monot needs an OpenCode session with a tested model, such as openai/gpt-6-luna.\n"),
+        ("claude-agent", json!("opencode_model"), "claude-agent/claude-sonnet-5-5", "  opencode_model = \"claude-agent/claude-sonnet-5-5\"\n"),
+    ] {
+        let (w, _) = team_world("team-failed");
+        w.live(S1, 0, ASK, ANSWER);
+        w.sql(&format!("UPDATE session_message SET data = replace(data, '\"acme\"', '\"{provider}\"')"), []);
+        assert_eq!(team_job(&w, |call| checked(call, |_| true)).len(), 2, "the test alone");
+        let state: Value = serde_json::from_str(&w.read("team/state.json")).unwrap();
+        assert_eq!(state["repos"][APP]["failed_model"], json!({"model": format!("{provider}/made-up-model"), "setting": setting, "other": other}));
+        let text = w.run(&["team"], "");
+        assert!(text.contains(&format!("The model {provider}/made-up-model did not pass Monot's test")) && text.contains(advice), "{text}");
+    }
+}
+
 #[test]
 fn an_opencode_model_without_the_variant_is_another_model_with_its_own_test() {
     let (w, server) = team_world("team-variant");

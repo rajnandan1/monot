@@ -1901,6 +1901,19 @@ fn without_extraction_nothing_goes_and_the_team_still_arrives() {
     assert!(asha.status().contains("because extract = false is in extract.toml.\n"), "{}", asha.status());
 }
 
+#[test]
+fn settings_that_monot_cannot_use_say_why_nothing_goes() {
+    let town = Town::new("bad-settings");
+    let asha = town.asha();
+    put(&asha.monot().join("extract.toml"), "provider = \"made-up\"\n");
+    asha.own("fact", "gotcha", "", &alone(1));
+    for text in [asha.joins(), asha.status()] {
+        assert!(text.contains("\nMonot sends nothing from this machine, because it cannot use your settings: unknown provider made-up in extract.toml.\n"), "{text}");
+        assert!(!text.contains("extract = false") && !text.contains("After each session"), "{text}");
+    }
+    assert_eq!((asha.calls().len(), town.sent(&asha).len()), (0, 0));
+}
+
 /// Ben's push comes between Asha's check and her push, with a memory that is like one of hers.
 #[test]
 fn a_push_that_another_person_beat_reads_the_memories_again() {

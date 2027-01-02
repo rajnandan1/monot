@@ -1152,8 +1152,7 @@ fn exchange(home: &Path, repo: &git::Repo, address: &Address, input: &Value, eve
     }
     (event["tokens_in"], event["tokens_out"]) = (json!(done.tokens.0), json!(done.tokens.1));
     if let Some(check) = check {
-        let failed = check.failed().map(|(model, setting, other)| json!({"model": model, "setting": setting, "other": other}));
-        note(home, &repo.identity, json!({"failed_model": failed}))?;
+        note(home, &repo.identity, json!({"failed_model": check.failed()}))?;
     }
     ended
 }
@@ -1325,9 +1324,8 @@ impl On {
 impl On {
     /// What goes to the team from now on, and the first check of the memories that are there.
     fn goes(&self) -> String {
-        let home = crate::home();
-        if !extract::Settings::load(&home).is_ok_and(|s| s.extract) {
-            return NOTHING_GOES.into();
+        if let Some(why) = held_back(&crate::home()) {
+            return why;
         }
         let text = "After each session, Monot sends clear decisions, gotchas and pointers about this code.\n\
                     Your habits, rules and global memories stay on this machine, and so does anything Monot is not sure about.";
@@ -1336,7 +1334,15 @@ impl On {
     }
 }
 
-const NOTHING_GOES: &str = "Monot sends nothing from this machine, because extract = false is in extract.toml.";
+/// Why the settings let nothing go from this machine, or None.
+fn held_back(home: &Path) -> Option<String> {
+    let why = match extract::Settings::load(home) {
+        Ok(settings) if settings.extract => return None,
+        Ok(_) => "extract = false is in extract.toml".into(),
+        Err(why) => format!("it cannot use your settings: {why}"),
+    };
+    Some(format!("Monot sends nothing from this machine, because {why}."))
+}
 
 /// The own memories of a code repo, each with its stem.
 fn own_memories(home: &Path, identity: &str) -> Vec<(String, Memory)> {
@@ -1374,10 +1380,14 @@ pub fn status(home: &Path, cwd: &Path) -> Result<String, String> {
 /// Why this machine sends nothing, and what changes that.
 fn stopped(home: &Path, state: &Value) -> String {
     let failed = &state["failed_model"];
-    if !extract::Settings::load(home).is_ok_and(|s| s.extract) {
-        format!("{NOTHING_GOES}\n")
-    } else if let (Some(model), Some(setting), Some(other)) = (failed["model"].as_str(), failed["setting"].as_str(), failed["other"].as_str()) {
-        format!("The model {model} did not pass Monot's test, so Monot sends nothing that it would have to check.\nTo use a tested model, write this line in {}:\n  {setting} = \"{other}\"\n", home.join("extract.toml").display())
+    if let Some(why) = held_back(home) {
+        why + "\n"
+    } else if let (Some(model), Some(other)) = (failed["model"].as_str(), failed["other"].as_str()) {
+        let way = match failed["setting"].as_str() {
+            Some(setting) => format!("To use a tested model, write this line in {}:\n  {setting} = \"{other}\"", home.join("extract.toml").display()),
+            None => format!("Monot needs an OpenCode session with a tested model, such as {other}."),
+        };
+        format!("The model {model} did not pass Monot's test, so Monot sends nothing that it would have to check.\n{way}\n")
     } else {
         String::new()
     }
