@@ -12602,3 +12602,14 @@ fn team_hidden_own_memory_comes_back_when_the_user_saves_it_again() {
     assert_eq!(recalls(&w, "b", "walrus-runs"), 1);
     assert_eq!(save(Some(&address)), stored, "in sight again");
 }
+
+#[test]
+fn team_memory_out_of_sight_has_its_reason_in_why() {
+    let (w, _) = team_world("team-why");
+    accepted(&w, ASHA, "export-one-run", "gotcha", "2026-12-20", "", TWO_RUNS);
+    removal(&w, BEN, &team_address(ASHA, "export-one-run"), "2026-12-30");
+    w.hook(&["recall"], "S", json!({"prompt": EMPTY_ASK, "prompt_id": "p1"}));
+    let (out, code) = why(&w, &[]);
+    let row = format!("dropped {} a newer memory or a removal hides it\n", team_address(ASHA, "export-one-run"));
+    assert!(code == 0 && out.contains("no memory injected\n") && squeezed(&out).ends_with(&row), "{out}");
+}
