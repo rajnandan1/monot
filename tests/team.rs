@@ -2256,6 +2256,14 @@ fn a_newer_memory_hides_the_older_one_on_both_machines_until_it_is_forgotten() {
     let (town, asha, ben) = pair_of("outdated");
     asha.own("two-runs", "gotcha", "", TWO);
     asha.job();
+    // A prompt gets a memory only when few others have its words.
+    for n in 0..30 {
+        put(&ben.monot().join(format!("global/other-{n}.md")), &memory(&format!("other-{n}"), "pointer", "global", &format!("{SID} {LAST}"), &alone(n)));
+    }
+    ben.job();
+    let prompt = |sid: &str| ben.feed(&["recall"], &json!({"session_id": sid, "cwd": ben.web, "prompt": "how many runs, two or three, does the walrus export need on an empty database"}));
+    let before = prompt("S1");
+    assert!(before.contains(TWO) && !before.contains(THREE), "{before}");
     ben.says("outdated", "three runs");
     ben.own("three-runs", "gotcha", &format!("updated: {SID} 2026-12-31T00:00:00.000Z\n"), THREE);
     let own = bytes(&ben.monot().join("repos"));
@@ -2270,15 +2278,23 @@ fn a_newer_memory_hides_the_older_one_on_both_machines_until_it_is_forgotten() {
     assert!(args.contains(include_str!("../src/team/agree.txt")) && args.contains("--model\nclaude-sonnet-5-5\n--effort\nxhigh\n") && args.contains("--tools\n\n"), "{args}");
     asha.job();
     assert_eq!((ben.sees(), asha.sees()), (vec![mine("three-runs")], vec![ben.address("three-runs")]));
-    let prompt = ben.feed(&["recall"], &json!({"session_id": "S", "cwd": ben.web, "prompt": "how many runs does the walrus export need on an empty database"}));
-    assert!(!prompt.contains(TWO), "{prompt}");
+    let after = prompt("S2");
+    assert!(after.contains(THREE) && !after.contains(TWO), "{after}");
+    let (_, why) = ben.run(&["why", "1"]);
+    assert!(why.contains(&format!("hides it: {}\n", ben.address("three-runs"))), "{why}");
 
     // Nothing new: no call, no commit and no push.
     let (tip, calls) = (town.tip(), (asha.calls().len(), ben.calls().len()));
+    let git = [&asha, &ben].map(|p| p.count_git());
     for p in [&asha, &ben, &asha, &ben] {
         p.job();
     }
     assert_eq!((town.tip(), (asha.calls().len(), ben.calls().len())), (tip, calls));
+    for (p, git) in [&asha, &ben].into_iter().zip(git) {
+        let git = read(&git);
+        assert!(git.contains(" fetch ") && !git.contains(" push "), "{git}");
+        fs::remove_file(p.root.join("bin/git")).unwrap();
+    }
 
     let text = ben.forgets(&mine("three-runs"));
     assert!(text.contains("out of the memory repo") && text.contains("Git history") && !text.contains("Asha"), "{text}");
@@ -2324,7 +2340,7 @@ fn each_answer_about_a_pair_has_its_effect() {
         }
         if sent { ben.job() } else { ben.joins(); }
         let theirs = format!("team/{WEB}/asha-rao-3f9a1c/two-runs");
-        let (tip, mut calls) = (town.tip(), ben.calls().len());
+        let (tip, mut calls, git) = (town.tip(), ben.calls().len(), ben.count_git());
         for round in 0..3 {
             let path = format!("{WEB}/{}/three-runs.md", ben.folder());
             assert_eq!(town.paths().contains(&path), there, "{case}, job {round}");
@@ -2337,6 +2353,7 @@ fn each_answer_about_a_pair_has_its_effect() {
             }
             assert_eq!((&town.tip(), ben.calls().len()), (&tip, calls), "{case}: nothing new");
         }
+        assert!(read(&git).contains(" fetch ") && !read(&git).contains(" push "), "{case}: {}", read(&git));
         // It is all back when the other one is gone.
         town.remove(&format!("{WEB}/asha-rao-3f9a1c/two-runs.md"));
         ben.job();
@@ -2426,7 +2443,9 @@ fn one_fact_that_two_people_send_at_once_stays_once() {
 /// Three facts of each kind: what the team has, what is outdated, and what only looks alike.
 #[test]
 fn a_person_with_thirty_old_memories_adds_only_what_is_new() {
-    let (town, asha, ben) = pair_of("thirty");
+    let town = Town::new("thirty");
+    let (asha, ben) = (town.asha(), town.ben());
+    asha.on();
     ben.says("same", "equal");
     ben.says("outdated", "slower");
     for n in 0..10 {
@@ -2438,7 +2457,8 @@ fn a_person_with_thirty_old_memories_adds_only_what_is_new() {
     }
     asha.job();
     assert_eq!(town.sent(&asha).len(), 30);
-    let line = ben.job_line();
+    ben.joins();
+    let line = ben.events().pop().unwrap();
     assert_eq!((&line["pairs"], &line["same"], &line["outdated"], &line["sent"]), (&json!(30), &json!(10), &json!(10), &json!(10)), "{line}");
     asha.job();
     assert!(town.sent(&ben).iter().all(|name| name.starts_with("his-pointer-")), "{:?}", town.sent(&ben));
