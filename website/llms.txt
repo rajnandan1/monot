@@ -82,7 +82,7 @@ monot doctor
 
 ## Privacy, network calls, and tokens
 
-- Everything stored by Monot lives under `~/.monot/` (or `MONOT_HOME`) as plain Markdown plus two rebuildable SQLite caches (`index.db`, `history-3.db`).
+- Everything stored by Monot lives under `~/.monot/` (or `MONOT_HOME`) as plain Markdown plus two rebuildable SQLite caches (`index.db`, `history-4.db`).
 - Monot reads which pull requests were merged from the local Git history of the repo, in the background. It fetches nothing and sends nothing. A recall line of a memory that names such a pull request ends with `[merged in local Git: #182]`.
 - Five features go online. The first three run on their own and each has its own off switch; the GitHub check runs only for repos that you list, and the import only when typed:
   - **Extraction** (on by default): sends condensed finished sessions (no tool output) + candidate memories (and, when the habits no longer fit the habit list, the habits and the text of CLAUDE.md or AGENTS.md) to Anthropic via local `claude -p` (Claude Code sessions) to OpenAI via local `codex exec` (Codex sessions), or through the OpenCode server to the model provider that the session uses (OpenCode sessions). Disable with `extract = false` in `~/.monot/extract.toml`.

@@ -878,11 +878,11 @@ fn extract(sid: &str, e: &Entry, s: &Settings, scanner: &scan::Scanner) -> Resul
         listed = all.iter().map(|c| c.address.clone()).collect();
         habits = format!("Standing habits:\n{}\n\n", redacted(scanner, sid, "habits", &habits::lines(&all)));
     }
-    let mut fit = cut(&turns, split, max.saturating_sub(habits.len()));
+    let mut fit = cut(&turns, split, max.saturating_sub(habits.len()), scanner);
     // The habit lines never cost the facts.
     if fit.is_none() && !listed.is_empty() {
         (listed, habits) = (vec![], String::new());
-        fit = cut(&turns, split, max);
+        fit = cut(&turns, split, max, scanner);
     }
     let (text, marked) = fit.ok_or_else(|| Fail::Strike("context length".into()))?;
     let text = redacted(scanner, sid, "extract", &text);
@@ -1806,7 +1806,7 @@ fn candidates(
 
 /// Ticket 17's input: each turn that `read` holds, as assistant text and one line per tool call, tool results left
 /// out, with the marker before the first turn the last run did not read. Returns the text and whether the marker is in it.
-fn condense(turns: &[(Turn, usize)], split: usize, first: usize) -> (String, bool) {
+fn condense(turns: &[(Turn, usize)], split: usize, first: usize, scanner: &scan::Scanner) -> (String, bool) {
     let mut out: Vec<String> = vec![];
     let (mut past, mut marked) = (false, false);
     for (i, (t, _)) in turns.iter().enumerate() {
@@ -1821,7 +1821,7 @@ fn condense(turns: &[(Turn, usize)], split: usize, first: usize) -> (String, boo
             }
         }
         out.push(format!("[turn {}]", first + i));
-        out.push(lines(t, true).0);
+        out.push(lines(t, true, scanner).0);
     }
     (out.join("\n"), marked)
 }
@@ -1834,8 +1834,8 @@ const OPENCODE_TEXT_BYTES: usize = 400_000;
 
 /// `condense` without as many of the oldest already read turns as make the text fit in `max` bytes; None when the new
 /// turns alone pass it.
-fn cut(turns: &[(Turn, usize)], split: usize, max: usize) -> Option<(String, bool)> {
-    let (text, marked) = condense(turns, split, 0);
+fn cut(turns: &[(Turn, usize)], split: usize, max: usize, scanner: &scan::Scanner) -> Option<(String, bool)> {
+    let (text, marked) = condense(turns, split, 0, scanner);
     let mut over = text.len().saturating_sub(max);
     if over == 0 {
         return Some((text, marked));
@@ -1843,11 +1843,11 @@ fn cut(turns: &[(Turn, usize)], split: usize, max: usize) -> Option<(String, boo
     let mut from = 0;
     while over > 0 && from < split {
         if read(&turns[from].0) {
-            over = over.saturating_sub(format!("[turn {from}]\n").len() + lines(&turns[from].0, true).0.len() + 1);
+            over = over.saturating_sub(format!("[turn {from}]\n").len() + lines(&turns[from].0, true, scanner).0.len() + 1);
         }
         from += 1;
     }
-    let (text, marked) = condense(&turns[from..], split - from, from);
+    let (text, marked) = condense(&turns[from..], split - from, from, scanner);
     (text.len() <= max).then_some((text, marked))
 }
 
@@ -1867,12 +1867,12 @@ fn read(t: &Turn) -> bool {
 
 /// One turn's lines of the short form: its prompt, the assistant's text and one line per tool call that is not
 /// Monot's own. A wake-up prompt's own text is left out.
-pub fn short_form(t: &Turn) -> String {
-    lines(t, false).0
+pub fn short_form(t: &Turn, scanner: &scan::Scanner) -> String {
+    lines(t, false, scanner).0
 }
 
 /// The text and the byte range of the last nonblank assistant text, without its label.
-pub(crate) fn lines(t: &Turn, prose: bool) -> (String, Option<std::ops::Range<usize>>) {
+pub(crate) fn lines(t: &Turn, prose: bool, scanner: &scan::Scanner) -> (String, Option<std::ops::Range<usize>>) {
     let mut out = match (t.real, prose) {
         (false, _) if turn::is_notification(&t.ask) => vec!["[task notification]".into()],
         (false, _) => vec!["[wake-up]".into()],
@@ -1889,7 +1889,7 @@ pub(crate) fn lines(t: &Turn, prose: bool) -> (String, Option<std::ops::Range<us
                 out.push(format!("[assistant] {text}"));
             }
             Event::Tool(name, _) if name.starts_with(OWN_TOOL) => {}
-            Event::Tool(name, input) => out.push(format!("[tool] {}", tool_line(name, input, prose))),
+            Event::Tool(name, input) => out.push(format!("[tool] {}", tool_line(name, input, prose, scanner))),
             Event::Output(..) => {}
         }
     }
@@ -2010,7 +2010,8 @@ fn rank_of(f: &Fact, own: &[Vec<String>]) -> Rank {
 }
 
 /// With `prose`, an MCP call shows up to `PROSE_CHARS` of its first prose key: the extraction input only (issue #37).
-fn tool_line(name: &str, input: &Value, prose: bool) -> String {
+/// The secret scan runs before the cut, because half a secret matches no rule.
+fn tool_line(name: &str, input: &Value, prose: bool, scanner: &scan::Scanner) -> String {
     let body = PROSE_KEYS
         .iter()
         .find_map(|k| input[k].as_str())
@@ -2025,7 +2026,19 @@ fn tool_line(name: &str, input: &Value, prose: bool) -> String {
             TOOL_CHARS,
         ),
     };
+    let arg = if arg.chars().nth(cut).is_some() { scanner.redact(scanned(&arg, cut)).0 } else { arg };
     format!("{name} {}", arg.chars().take(cut).collect::<String>())
+}
+
+/// How far past a cut the secret scan reads, before it goes on to the next space or line end.
+const SCAN_PAST: usize = 4000;
+
+/// The start of `arg` that the scan reads before a cut after `cut` characters. It ends at a space or a line end, so it
+/// holds a token of any length whole. A key block can be longer, so a text with its dashes is read whole.
+// shortcut: a quoted value with spaces and over `SCAN_PAST` characters is read in part; read all when a rule needs more.
+fn scanned(arg: &str, cut: usize) -> &str {
+    let past = arg.char_indices().nth(cut + SCAN_PAST).filter(|_| !arg.contains("-----"));
+    past.and_then(|(at, _)| arg[at..].find(char::is_whitespace).map(|end| &arg[..at + end])).unwrap_or(arg)
 }
 
 /// The day the session was last active, from its transcript's mtime.
@@ -3355,6 +3368,7 @@ mod tests {
 
     #[test]
     fn a_global_fact_needs_three_unbroken_words_the_person_typed() {
+        let scanner = scan::Scanner::new();
         let user = |t: &str| json!({"type": "user", "message": {"content": t}});
         let data: String = [
             user("Please carry out this task from my Orca coordinator.\n<pasted_content id=\"a1\">Always rebase onto main.</pasted_content id=\"a1\">"),
@@ -3370,10 +3384,10 @@ mod tests {
         for not_own in ["Always rebase onto main", "log: keep dates dotted", "Use tabs everywhere", "carry out this task", "times in", "from now on. Can’t"] {
             assert!(!said_in(not_own, &own), "{not_own}");
         }
-        let (text, _) = condense(&turns, 0, 0);
+        let (text, _) = condense(&turns, 0, 0, &scanner);
         assert!(text.starts_with("[turn 0]\n[relayed] Please carry out this task from my Orca coordinator.\n[pasted] Always rebase onto main.\n\
                                   [turn 1]\n[user] Give times in IST from now on.\n[pasted] log: keep dates dotted\n[user] Can’t we keep dates dotted too?"), "{text}");
-        assert_eq!(short_form(&turns[1].0), format!("[user] {}", turns[1].0.ask), "picks keep the prompt as it is");
+        assert_eq!(short_form(&turns[1].0, &scanner), format!("[user] {}", turns[1].0.ask), "picks keep the prompt as it is");
     }
 
     #[test]
@@ -3471,6 +3485,7 @@ mod tests {
 
     #[test]
     fn the_input_marks_what_the_last_run_read() {
+        let scanner = scan::Scanner::new();
         let user = |t: &str| json!({"type": "user", "message": {"content": t}});
         let said = |t: &str, tool: Value| json!({"type": "assistant", "message": {"content": [{"type": "text", "text": t}, tool]}});
         let bash = json!({"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "cargo test"}});
@@ -3495,16 +3510,17 @@ mod tests {
                      [turn 1]\n[task notification]\n[assistant] The run ended with 1 failed.\n\
                      [tool] mcp__tracker__save_comment Not run: the after-deploy check.\n\
                      [turn 3]\n[user] second ask\n[assistant] second answer\n[tool] Mystery {\"n\":1}";
-        assert_eq!(condense(&turns, 0, 0), (whole.to_string(), false));
-        let (text, marked) = condense(&turns, 1, 0);
+        assert_eq!(condense(&turns, 0, 0, &scanner), (whole.to_string(), false));
+        let (text, marked) = condense(&turns, 1, 0, &scanner);
         assert!(marked && text.contains("[tool] Bash cargo test\n=== NEW TURNS ===\n[turn 1]\n[task notification]\n"));
-        let (text, marked) = condense(&turns, 2, 0);
+        let (text, marked) = condense(&turns, 2, 0, &scanner);
         assert!(marked && text.contains("check.\n=== NEW TURNS ===\n[turn 3]\n[user] second ask"));
-        assert!(!condense(&turns, 4, 0).1);
+        assert!(!condense(&turns, 4, 0, &scanner).1);
     }
 
     #[test]
     fn a_wake_up_turn_of_only_tool_calls_reaches_the_input() {
+        let scanner = scan::Scanner::new();
         let user = |t: &str| json!({"type": "user", "message": {"content": t}});
         let fire = |t: &str| json!({"type": "user", "isMeta": true, "turnOrigin": "scheduled", "message": {"content": t}});
         let call = |name: &str, input: Value| {
@@ -3519,41 +3535,55 @@ mod tests {
         ];
         let data: String = lines.iter().map(|l| format!("{l}\n")).collect();
         let turns = turn::turns(data.as_bytes());
-        assert_eq!(condense(&turns, 0, 0).0, "[turn 0]\n[wake-up]\n[tool] Bash cargo test\n[turn 2]\n[user] Ship it");
+        assert_eq!(condense(&turns, 0, 0, &scanner).0, "[turn 0]\n[wake-up]\n[tool] Bash cargo test\n[turn 2]\n[user] Ship it");
     }
 
     #[test]
     fn a_cut_input_keeps_the_turn_numbers_of_the_whole_transcript() {
+        let scanner = scan::Scanner::new();
         let data: String = (0..4).map(|i| format!("{}\n", json!({"type": "user", "message": {"content": format!("ask {i}")}}))).collect();
         let turns = turn::turns(data.as_bytes());
         let oldest = "[turn 0]\n[user] ask 0\n".len();
-        let (text, marked) = cut(&turns, 2, condense(&turns, 2, 0).0.len() - oldest).unwrap();
+        let (text, marked) = cut(&turns, 2, condense(&turns, 2, 0, &scanner).0.len() - oldest, &scanner).unwrap();
         assert!(marked);
         assert_eq!(text, "[turn 1]\n[user] ask 1\n=== NEW TURNS ===\n[turn 2]\n[user] ask 2\n[turn 3]\n[user] ask 3");
     }
 
     #[test]
     fn the_extraction_input_keeps_1000_characters_of_an_mcp_body_and_picks_keep_200() {
+        let scanner = scan::Scanner::new();
         let mcp = "mcp__tracker__save_comment";
         let prose = "word ".repeat(300);
         let comment = json!({"issue": "ABC-12", "query": "q", "body": prose});
         let kept = |line: String, name: &str| line.strip_prefix(&format!("{name} ")).unwrap().chars().count();
-        assert_eq!(kept(tool_line(mcp, &comment, true), mcp), 1000);
+        assert_eq!(kept(tool_line(mcp, &comment, true, &scanner), mcp), 1000);
         let heredoc = json!({"command": format!("cat <<'EOF' > notes.md\n{prose}EOF")});
-        assert_eq!(kept(tool_line("Bash", &heredoc, true), "Bash"), 200);
-        assert_eq!(kept(tool_line(mcp, &json!({"title": prose}), true), mcp), 200, "no prose key, no 1,000-character rule");
-        assert_eq!(tool_line(mcp, &json!({"body": 7, "text": "t"}), true), format!("{mcp} t"));
+        assert_eq!(kept(tool_line("Bash", &heredoc, true, &scanner), "Bash"), 200);
+        assert_eq!(kept(tool_line(mcp, &json!({"title": prose}), true, &scanner), mcp), 200, "no prose key, no 1,000-character rule");
+        assert_eq!(tool_line(mcp, &json!({"body": 7, "text": "t"}), true, &scanner), format!("{mcp} t"));
+        // A secret that ends past the cut is removed whole.
+        let pem = format!("-----BEGIN {0} KEY-----\n{1}\n-----END {0} KEY-----", "PRIVATE", "Zq8Xw3Kp9Lm2Nv7B".repeat(18));
+        let body = format!("{}{pem}", "word ".repeat(180));
+        let line = tool_line(mcp, &json!({"body": body}), true, &scanner);
+        assert!(line.ends_with("word [REDACTED:private-key]") && !line.contains("Zq8X"), "{line}");
+        // The scan reads on to the end of a token, and a text with a key block is read whole.
+        let long = format!("PASSWORD='{}' walrus\nnext", "Zq8X".repeat(2000));
+        assert_eq!(tool_line("Bash", &json!({"command": long}), false, &scanner), "Bash PASSWORD='[REDACTED:monot-named-secret]'");
+        let pem = pem.replacen("Zq8X", &format!("{}Zq8X", "Zq8Xw3Kp\n".repeat(700)), 1);
+        let line = tool_line("Bash", &json!({"command": pem}), false, &scanner);
+        assert_eq!(line, "Bash [REDACTED:private-key]");
         let t = Turn {
             ask: "post it".into(),
             real: true,
             events: vec![Event::Tool(mcp.into(), comment)],
             ..Default::default()
         };
-        assert_eq!(short_form(&t), format!("[user] post it\n[tool] {mcp} q"), "picks keep today's line");
+        assert_eq!(short_form(&t, &scanner), format!("[user] post it\n[tool] {mcp} q"), "picks keep today's line");
     }
 
     #[test]
     fn the_short_form_leaves_out_own_tool_calls() {
+        let scanner = scan::Scanner::new();
         let tool = |name: &str, input: Value| Event::Tool(name.into(), input);
         let t = Turn {
             ask: "store it".into(),
@@ -3570,7 +3600,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            short_form(&t),
+            short_form(&t, &scanner),
             "[user] store it\n[assistant] Stored. Checking the runner.\n[tool] Bash cargo test"
         );
     }

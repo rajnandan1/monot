@@ -139,7 +139,7 @@ fn pick(input: &Value, sid: &str, line: &mut Value) -> crate::Result<Option<Valu
     };
     // Later in a session the branch's words would push out memories that match the newest turn.
     let words = || branch.as_deref().filter(|b| git::is_task(b)).map(branch_words).unwrap_or_default();
-    let newest = turns.last().map_or_else(words, extract::short_form);
+    let newest = turns.last().map_or_else(words, |t| extract::short_form(t, &scanner));
     let memories = listed(memories, &[prompt, &newest], &ix, &scopes, found, &scanner)?;
     line["listed"] = json!(memories.len());
     if memories.is_empty() {
@@ -365,7 +365,7 @@ fn message(
     room += NO_TURN.chars().count();
     let mut kept: Vec<String> = vec![];
     for t in turns.iter().rev() {
-        let text = scanner.redact(&extract::short_form(t)).0;
+        let text = scanner.redact(&extract::short_form(t, scanner)).0;
         let need = text.chars().count() + if kept.is_empty() { 0 } else { 2 };
         if need > room {
             if kept.is_empty() {

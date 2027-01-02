@@ -3591,7 +3591,7 @@ fn history_lists_searches_and_reads_past_sessions() {
         assert!(err && text.contains(what), "{text}");
     }
     m.close();
-    assert!(w.home.join(".monot/history-3.db").is_file());
+    assert!(w.home.join(".monot/history-4.db").is_file());
 
     let log = fs::read_to_string(w.home.join(".monot/log/monot.jsonl")).unwrap();
     for event in ["\"mode\":\"list\"", "\"mode\":\"search\",\"query_hash\":\"", "\"mode\":\"read\",\"of\":\"M\""] {
@@ -8078,7 +8078,7 @@ fn the_history_tool_waits_for_the_process_that_makes_the_history_cache() {
     let w = World::new("history-lock");
     let home = w.home.join(".monot");
     fs::create_dir_all(&home).unwrap();
-    let holder = rusqlite::Connection::open(home.join("history-3.db")).unwrap();
+    let holder = rusqlite::Connection::open(home.join("history-4.db")).unwrap();
     holder.execute_batch("BEGIN IMMEDIATE").unwrap();
     let mut m = Mcp::start(&w);
     let release = std::thread::spawn(move || {
