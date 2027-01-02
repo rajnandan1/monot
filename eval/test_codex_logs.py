@@ -9,7 +9,6 @@ import unittest
 from unittest import mock
 
 import harness
-import hot_replay
 import stats_check
 import test_stats_check
 
@@ -64,7 +63,7 @@ class LiveLog(unittest.TestCase):
             row = json.loads(out.getvalue())
             self.assertEqual((row["sessions"], row["prompts"], row["pushes"]), (2, 2, {"branch": 1}))
         with contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual([e["at"] for e in hot_replay.read_log(self.home)], [1, 2, 4])
+            self.assertEqual(sorted(e["at"] for e in harness.live_log(self.home)[0]), [1, 2, 4])
 
 
 class StatsCheck(unittest.TestCase):
