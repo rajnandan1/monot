@@ -2068,6 +2068,18 @@ mod tests {
     }
 
     #[test]
+    fn team_rows_are_written_only_in_a_home_with_team_memory() {
+        let t = Team::new("team-none");
+        let rows = || -> i64 { Index::open(&t.0).unwrap().conn.query_row("SELECT count(*) FROM hides", [], |r| r.get(0)).unwrap() };
+        let team = t.0.join("team");
+        fs::rename(&team, t.0.join("later")).unwrap();
+        assert_eq!((t.hidden(), rows()), ((1, vec![]), 0));
+        fs::rename(t.0.join("later"), &team).unwrap();
+        assert_eq!((t.hidden(), rows()), ((2, vec![]), 2), "the own memory is read again for its row");
+        fs::remove_dir_all(t.0).unwrap();
+    }
+
+    #[test]
     fn team_rows_go_with_their_folder() {
         let t = Team::new("team-gone");
         t.memory("team/r/web/asha-rao-3f9a1c/newer", "2026-12-30", MINE);
