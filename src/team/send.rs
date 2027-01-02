@@ -238,8 +238,8 @@ pub(super) struct Sender<'a> {
     own: &'a str,
     signer: Signer,
     team: Vec<Words>,
-    /// What `gh` said about the memory repo, asked once in a job and only when there is something to send.
-    seen: Cell<Option<Seen>>,
+    /// What `gh` said about the memory repo, and for which commit of the server. Monot asks only when a file goes out.
+    seen: RefCell<Option<(Option<String>, Seen)>>,
     /// The counts of the last plan.
     planned: Cell<(usize, usize)>,
     /// What the state says once the commit is on the server.
@@ -257,7 +257,7 @@ impl<'a> Sender<'a> {
         let signer = Signer::of(&repo.folder).ok_or(Fail::NoName)?;
         let files = got.folders.iter().filter(|(id, _)| *id != own).flat_map(|(_, folder)| &folder.files).filter(|(path, ..)| !path.contains('/'));
         let team = files.map(|(_, _, text)| words(&index::parse(text))).collect();
-        Ok(Some(Sender { home, repo, address, clone, own, signer, team, seen: Cell::default(), planned: Cell::default(), draft: RefCell::default(), total: Cell::default() }))
+        Ok(Some(Sender { home, repo, address, clone, own, signer, team, seen: RefCell::default(), planned: Cell::default(), draft: RefCell::default(), total: Cell::default() }))
     }
 
     /// Settles a push that was killed, asks about the new texts and sends what may go.
@@ -269,8 +269,8 @@ impl<'a> Sender<'a> {
             (done.sent, done.withdrawn) = self.planned.get();
         }
         self.close(sent)?;
-        match (self.seen.get(), answered) {
-            (Some(Seen::Public), _) => Err(Fail::Public),
+        match (self.is_public(), answered) {
+            (true, _) => Err(Fail::Public),
             (_, false) => Err(Fail::NoAnswer),
             _ => Ok(()),
         }
@@ -316,7 +316,11 @@ impl<'a> Sender<'a> {
 
     /// Into a public memory repo goes nothing. Out of it a memory still goes.
     fn sends(&self) -> bool {
-        self.goes_on() && self.seen.get() != Some(Seen::Public)
+        self.goes_on() && !self.is_public()
+    }
+
+    fn is_public(&self) -> bool {
+        matches!(*self.seen.borrow(), Some((_, Seen::Public)))
     }
 
     fn is_on(&self) -> bool {
@@ -353,8 +357,10 @@ impl<'a> Sender<'a> {
             return Ok(Change::default());
         }
         let (change, files) = self.changes(tip)?;
-        if !change.files.is_empty() && self.seen.get().is_none() {
-            self.seen.set(Some(visibility(&self.repo.folder, self.address)));
+        let asked = self.seen.borrow().as_ref().is_some_and(|(at, _)| at.as_deref() == tip);
+        if !change.files.is_empty() && !asked {
+            let seen = visibility(&self.repo.folder, self.address);
+            *self.seen.borrow_mut() = Some((tip.map(String::from), seen));
             // The answer can take seconds, so the files are read again.
             return self.plan(tip);
         }

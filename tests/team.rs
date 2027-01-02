@@ -1966,6 +1966,24 @@ fn a_refused_push_without_a_second_one_leaves_no_note() {
     assert!(asha.status().contains("\nAsha Rao, you   1 memory\n"), "{}", asha.status());
 }
 
+/// The memory repo can become public between two tries of a push.
+#[test]
+fn each_new_commit_of_the_server_asks_again_who_can_read_it() {
+    let town = Town::new("seen-again");
+    let asha = town.asha();
+    asha.gh_user("asha-rao", "private");
+    asha.joins();
+    asha.own("fact", "gotcha", "", &alone(1));
+    let (public, server) = (asha.root.join("public"), town.server());
+    asha.gh(&format!("if [ -e '{}' ]; then echo '{{\"private\": false}}'; else echo '{{\"private\": true}}'; fi", public.display()));
+    asha.push_ends(&format!("if [ ! -e '{0}' ]; then touch '{0}'; c=$(git --git-dir='{server}' -c user.name=T -c user.email=t@example.invalid commit-tree 'main^{{tree}}' -p main -m more); git --git-dir='{server}' update-ref refs/heads/main \"$c\"; fi",
+        public.display(), server = server.display()));
+    let asked = read(&asha.root.join("gh-calls")).lines().count();
+    asha.job();
+    assert_eq!((town.sent(&asha).len(), read(&asha.root.join("gh-calls")).lines().count()), (0, asked + 2));
+    assert!(asha.status().contains("acme/monot-memory was public, so Monot sent nothing just now."), "{}", asha.status());
+}
+
 /// Ben's push comes between Asha's check and her push, with a memory that is like one of hers.
 #[test]
 fn a_push_that_another_person_beat_reads_the_memories_again() {
