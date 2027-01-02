@@ -5709,6 +5709,38 @@ fn the_worker_sends_nothing_after_extraction_is_turned_off() {
     assert!(log_of(&w, "extract").iter().any(|e| e["off"] == "no extract.toml"), "{:?}", log_of(&w, "extract"));
 }
 
+/// The plan paid for a call whose run then failed. A call without a reply says nothing about its use, so its line holds no count.
+#[test]
+fn a_failed_run_logs_the_tokens_that_its_replies_name() {
+    let w = World::new("failed-tokens");
+    w.branch("feat/x");
+    w.memory(&w.home.join(".monot/repos").join(APP), "export-rows", "gotcha", OLD, "Exports fail on empty rows", "Exports fail on empty rows.");
+    let fact = json!({"type": "gotcha", "name": "export-blank-rows", "description": "Exports fail on empty rows", "body": "Exports fail on empty rows."});
+    let garbled = || (200, json!({"choices": [{"finish_reason": "stop", "message": {"content": "no json"}}],
+                                  "usage": {"prompt_tokens": 300, "completion_tokens": 20, "completion_tokens_details": {"reasoning_tokens": 5}}}));
+    let p = Provider::start(vec![garbled(), garbled(), answer(json!({"facts": [fact]})), (500, json!({}))]);
+    extraction_on(&w, &p);
+    let turn = |text: &str, mins: u64| [ago(mins, user(text)), ago(mins, said("Done.", None))];
+    queue(&w, "GARBLED", &turn("Ship the first one", 50), json!({}));
+    queue(&w, "MERGE", &turn("Ship the second one", 40), json!({}));
+    w.run(&["extract", "--job"], "");
+    fs::remove_file(w.home.join(".monot/extract/GARBLED.json")).unwrap();
+    fs::remove_file(w.root.join("bin/claude")).unwrap();
+    w.run(&["extract", "--job"], "");
+
+    let lines = log_of(&w, "extract");
+    let used = |e: &Value| ["provider", "tokens_in", "tokens_out", "reasoning"].map(|k| e[k].clone());
+    assert_eq!((&lines[0]["strike"], used(&lines[0])), (&json!("invalid json"), [json!("plan"), json!(600), json!(40), json!(10)]), "{lines:?}");
+    assert_eq!((&lines[1]["stop"], used(&lines[1])), (&json!("claude exit 1 500 api_error"), [json!("plan"), json!(1000), json!(200), json!(50)]), "the facts call worked: {lines:?}");
+    assert!(lines[2]["stop"].as_str().unwrap().starts_with("cannot start claude") && lines[2].get("tokens_in").is_none(), "{lines:?}");
+
+    w.run(&["stats", "--job"], "");
+    let rows = fs::read_to_string(w.home.join(".monot/stats/daily.jsonl")).unwrap();
+    let row: Value = serde_json::from_str(rows.lines().last().unwrap()).unwrap();
+    assert_eq!(row["model_tokens"]["extraction"], json!({"runs": 2, "input": 1600, "output": 240}), "{row}");
+    assert_eq!(["extraction_runs", "strikes", "stops", "extraction_ms"].map(|k| row[k].as_u64()), [Some(0), Some(1), Some(2), Some(0)], "{row}");
+}
+
 #[test]
 fn extract_false_stops_the_worker_and_leaves_picks_on() {
     let w = World::new("extract-false");
@@ -8446,12 +8478,14 @@ fn a_failed_import_saves_nothing_and_can_run_again() {
     let w = World::new("import-fails");
     w.branch("main");
     old_session(&w, "OLD", &w.folder, "cli", &[("2026-01-10T09:00:00Z", user("use five retries")), ("2026-01-10T09:05:00Z", said("Done.", None))]);
-    let bad = (200, json!({"choices": [{"finish_reason": "stop", "message": {"content": "no json"}}], "usage": {}}));
+    let bad = (200, json!({"choices": [{"finish_reason": "stop", "message": {"content": "no json"}}], "usage": {"prompt_tokens": 1000, "completion_tokens": 200}}));
     let p = Provider::start(vec![bad, answer(json!({"facts": []}))]);
     extraction_on(&w, &p);
     let message = import(&w, "NOW");
     assert_eq!(message, "Monot could not import this repo's old sessions: invalid json. To try again, type: monot import.");
     assert_eq!(p.requests().len(), 1, "a long request is not sent a second time by itself");
+    let failed = &log_of(&w, "import")[0];
+    assert_eq!(["strike", "provider", "tokens_in", "tokens_out"].map(|k| &failed[k]), [&json!("invalid json"), &json!("plan"), &json!(1000), &json!(200)], "{failed}");
     assert_eq!(import(&w, "NOW"), "Monot read 1 old session of this repo, back to 2026-01-10, and saved 0 memories.");
 }
 
@@ -10207,7 +10241,7 @@ fn chrono(day: &str) -> SystemTime {
 fn a_failing_batch_keeps_the_sessions_facts_and_stops_after_three_tries() {
     let (w, repo) = rules_world("waiting-fails");
     let list = waiting_file(&repo, "- Use tabs (A, 2026-03-02)\n");
-    let too_long = || (400, json!({"error": {"code": 400, "message": "too long", "metadata": {"error_type": "context_length_exceeded"}}}));
+    let too_long = || (400, json!({"error": {"code": 400, "message": "too long", "metadata": {"error_type": "context_length_exceeded"}}, "usage": {"prompt_tokens": 700}}));
     let none = || answer(json!({"facts": []}));
     let gotcha = answer(json!({"facts": [{"type": "gotcha", "name": "export-rows", "description": "Exports fail on empty rows", "body": "Exports fail on empty rows.", "scope": "repo", "said": ""}]}));
     let p = Provider::start(vec![gotcha, too_long(), none(), too_long(), none(), too_long(), none()]);
@@ -10224,6 +10258,7 @@ fn a_failing_batch_keeps_the_sessions_facts_and_stops_after_three_tries() {
     let tries = log_of(&w, "waiting_rules");
     assert_eq!(tries.iter().map(|l| l["tries"].as_u64().unwrap()).collect::<Vec<_>>(), [1, 2, 3], "{tries:?}");
     assert!(tries[2]["gave_up"] == true && tries[0]["gave_up"].is_null() && tries[0]["failed_try"] == "context length", "{tries:?}");
+    assert_eq!((&tries[0]["tokens_in"], &tries[0]["provider"]), (&json!(700), &json!("plan")), "{tries:?}");
     assert_eq!(fs::read_to_string(&list).unwrap(), "- Use tabs (A, 2026-03-02)\n");
     assert!(!read(&repo, "export-rows").is_empty(), "the session's own facts are saved");
     assert!(log_of(&w, "extract").iter().chain(&tries).all(|l| l.get("strike").is_none() && l.get("stop").is_none()));

@@ -451,7 +451,7 @@ An estimate of the tokens that the gate's injections, the delivered picks, the h
 _Avoid_: token cost, context size
 
 **Model tokens**:
-The tokens of a day's pick and extraction lines that called the model through the user's own `claude` or `codex`, each counted apart: the lines with tokens (`runs`), their `tokens_in` (cached input included) and their `tokens_out`. They show what Monot takes from a plan's usage limits, which `cost` does not. The calls of the two programs count against two plans, so `monot stats` shows them apart. A row written before 0.23.0 lacks them, so it counts 0. OpenCode reports no tokens for a background call, so for its sessions only `runs` counts.
+The tokens of a day's pick and extraction lines that called the model through the user's own `claude` or `codex`, each counted apart: the lines with tokens (`runs`), their `tokens_in` (cached input included) and their `tokens_out`. The line of a failed extraction run or import holds the tokens that the replies of its calls name. A call that gave no reply has an unknown use, so it adds no run and no tokens. They show what Monot takes from a plan's usage limits, which `cost` does not. The calls of the two programs count against two plans, so `monot stats` shows them apart. A row written before 0.23.0 lacks them, so it counts 0. OpenCode reports no tokens for a background call, so for its sessions only `runs` counts.
 _Avoid_: usage, spend, burn
 
 **Cached input share**:

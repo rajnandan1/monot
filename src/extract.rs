@@ -537,6 +537,7 @@ pub fn work() -> crate::Result<()> {
             continue;
         }
         let started = crate::now_ms();
+        let mut usage = Usage::default();
         let mut listed = vec![];
         let run = match kept {
             Some(why) => Ok(json!({"event": "extract", "session": sid, "from": e.cursor, "to": size, "skip": why})),
@@ -548,7 +549,7 @@ pub fn work() -> crate::Result<()> {
                     tried.remove(&sid);
                     continue;
                 }
-                let run = extract(&sid, &e, &settings, scanner.get_or_init(scan::Scanner::new));
+                let run = extract(&sid, &e, &settings, scanner.get_or_init(scan::Scanner::new), &mut usage);
                 one_run.unlock()?;
                 run.map(|(detail, habits)| {
                     listed = habits;
@@ -571,11 +572,14 @@ pub fn work() -> crate::Result<()> {
             Err(Fail::Strike(why)) => {
                 e.strikes += 1;
                 e.failed = e.strikes >= STRIKES;
-                crate::log(json!({"event": "extract", "session": sid, "strike": why,
-                                  "strikes": e.strikes, "failed": e.failed}));
+                let mut line = json!({"event": "extract", "session": sid, "strike": why, "strikes": e.strikes, "failed": e.failed});
+                usage.of_failed(&mut line);
+                crate::log(line);
             }
             Err(Fail::Stop(why)) => {
-                crate::log(json!({"event": "extract", "session": sid, "stop": why}));
+                let mut line = json!({"event": "extract", "session": sid, "stop": why});
+                usage.of_failed(&mut line);
+                crate::log(line);
                 // Each OpenCode session has its own model, so one that fails must not keep the others waiting.
                 if crate::opencode() && opencode::wait(Duration::ZERO) {
                     *stops.entry(settings.model).or_default() += 1;
@@ -842,7 +846,7 @@ fn needed_of(needed: &Value, listed: &[String]) -> Option<Vec<String>> {
 
 /// One run over one session: the extraction call, then the dedupe call, and only when both succeed, the writes. Returns
 /// the log line and the addresses of the habits that the request listed.
-fn extract(sid: &str, e: &Entry, s: &Settings, scanner: &scan::Scanner) -> Result<(Value, Vec<String>), Fail> {
+fn extract(sid: &str, e: &Entry, s: &Settings, scanner: &scan::Scanner, usage: &mut Usage) -> Result<(Value, Vec<String>), Fail> {
     let plain = !e.identity.is_empty()
         && Path::new(&e.identity)
             .components()
@@ -902,7 +906,6 @@ fn extract(sid: &str, e: &Entry, s: &Settings, scanner: &scan::Scanner) -> Resul
         "Repository: {}\nSession date: {date}\n{note}\n{habits}Transcript:\n{text}",
         e.identity
     );
-    let mut usage = Usage::default();
     let marking = !listed.is_empty();
     let ((system, schema), deadline) = match marking {
         true => (needed_system(), NEEDED_DEADLINE),
@@ -910,7 +913,7 @@ fn extract(sid: &str, e: &Entry, s: &Settings, scanner: &scan::Scanner) -> Resul
     };
     let facts_call = Settings { deadline, ..s.clone() };
     let parse = |content: &str| extracted_needed(content, marking);
-    let (proposed, needed) = ask(&facts_call, &system, &user, ("facts", &schema), &mut usage, parse)?;
+    let (proposed, needed) = ask(&facts_call, &system, &user, ("facts", &schema), usage, parse)?;
     if marking {
         detail["habits"] = json!(listed.len());
         detail["needed"] = json!(needed_of(&needed, &listed));
@@ -1094,7 +1097,7 @@ struct Run<'a> {
     given: Vec<Candidate>,
     flagged: Vec<(Candidate, String)>,
     screen: Screen,
-    usage: Usage,
+    usage: &'a mut Usage,
     detail: Value,
     /// For facts that are lines of an earlier version's suggestions file: that file, and each fact's line.
     waiting: Option<(PathBuf, Vec<String>)>,
@@ -1181,7 +1184,7 @@ fn open_index(e: &Entry) -> rusqlite::Result<(index::Index, Vec<index::Scope>)> 
 
 /// The dedupe call, and once it succeeded the writes. Returns the run's log line.
 fn store(run: Run) -> Result<Value, Fail> {
-    let Run { sid, e, s, scanner, ix, scopes, ended, mut facts, given, flagged, screen, mut usage, mut detail, waiting } = run;
+    let Run { sid, e, s, scanner, ix, scopes, ended, mut facts, given, flagged, screen, usage, mut detail, waiting } = run;
     let Screen { mut dropped, mut secrets, normalized } = screen;
     let home = crate::home();
     let dir = home.join("repos").join(&e.identity);
@@ -1259,7 +1262,7 @@ fn store(run: Run) -> Result<Value, Fail> {
             &system(&text),
             &merge_input(&e.identity, &record::iso((ended / 1000) as u64), &facts, &found, &given, &rules, &flagged, scanner),
             ("decisions", MERGE_SCHEMA),
-            &mut usage,
+            usage,
             decisions,
         )?
     } else {
@@ -2262,6 +2265,7 @@ fn store_waiting(e: &Entry, s: &Settings, scanner: &scan::Scanner) -> crate::Res
         .unzip();
     screen.normalized = 0;
     let mut detail = json!({"event": "waiting_rules", "repo": e.identity, "lines": lines.len(), "model": s.model});
+    let mut usage = Usage::default();
     let batch = || -> Result<Value, Fail> {
         let (ix, scopes) = open_index(e)?;
         let detail = store(Run {
@@ -2276,7 +2280,7 @@ fn store_waiting(e: &Entry, s: &Settings, scanner: &scan::Scanner) -> crate::Res
             given: vec![],
             flagged: vec![],
             screen,
-            usage: Usage::default(),
+            usage: &mut usage,
             detail: detail.clone(),
             waiting: Some((list.clone(), sources)),
         })?;
@@ -2298,6 +2302,7 @@ fn store_waiting(e: &Entry, s: &Settings, scanner: &scan::Scanner) -> crate::Res
         // A provider that is down or out of budget says nothing about these lines, so it uses up no try.
         Err(Fail::Stop(why)) => {
             detail["failed_try"] = json!(why);
+            usage.of_failed(&mut detail);
             crate::log(detail);
         }
         Err(Fail::Strike(why)) => {
@@ -2307,6 +2312,7 @@ fn store_waiting(e: &Entry, s: &Settings, scanner: &scan::Scanner) -> crate::Res
             if tries + 1 >= WAITING_TRIES {
                 detail["gave_up"] = json!(true);
             }
+            usage.of_failed(&mut detail);
             crate::log(detail);
         }
     }
@@ -2580,6 +2586,19 @@ impl Usage {
                 .map(|m| m["thinkingTokens"].as_u64().unwrap_or(0))
                 .sum()
         });
+    }
+
+    /// What the calls of a failed run used, for its log line. Calls that got no count from a reply have an unknown use, so
+    /// the line holds no tokens then, and no 0.
+    fn of_failed(&self, line: &mut Value) {
+        if !self.provider.is_empty() {
+            line["provider"] = json!(self.provider);
+        }
+        if self.tokens_in + self.tokens_out > 0 {
+            line["tokens_in"] = json!(self.tokens_in);
+            line["tokens_out"] = json!(self.tokens_out);
+            line["reasoning"] = json!(self.reasoning);
+        }
     }
 }
 
