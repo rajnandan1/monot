@@ -1091,8 +1091,8 @@ fn store(home: &Path, repo: &str, own: &str, got: &Received) -> std::io::Result<
 // The job.
 
 /// Starts the job for a session when a code repo is on. The job finds out if it is the session's one, because that can need
-/// a Git call. It gets the folder and the
-/// transcript, which says what model the session has, never the hook's whole input.
+/// a Git call. It gets the folder, and the transcript, which says what model the session has. It never gets the hook's whole
+/// input.
 pub fn start(input: &Value) -> crate::Result<()> {
     if !is_used(&crate::home()) {
         return Ok(());
