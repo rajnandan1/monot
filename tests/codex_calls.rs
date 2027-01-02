@@ -1194,13 +1194,24 @@ fn a_codex_session_that_goes_elsewhere_checks_no_memory_for_the_team() {
     w.set("MONOT_TEAM_FILE", "1");
     let server = clean_env::team_on(&w.root.join("home"), APP);
     w.memory("walrus-flush", "The walrus dump in src/walrus.py needs a flush.");
-    let other = w.root.join("other.jsonl");
-    fs::write(&other, first_line("made-up", None) + &asked("x")).unwrap();
-    for transcript in [json!(other), Value::Null, json!("")] {
-        let input = json!({"cwd": w.root.join("w"), "coding_agent": "codex", "transcript_path": transcript});
-        w.run(&["team", "--job"], &input.to_string());
-    }
-    assert_eq!((w.log("team").len(), w.calls()), (3, 0));
+    let file = w.monot(&format!("repos/{APP}/walrus-flush.md"));
+    let text = fs::read_to_string(&file).unwrap();
+    fs::write(&file, text.replace("  type: gotcha\n", &format!("  type: gotcha\nscope: {APP}\n"))).unwrap();
+    login(&w, r#"{"tokens": {"account_id": "acct-made-up"}}"#);
+    w.reply(&codex_says(r#"{"answers": [{"id": "walrus-flush", "send": true, "why": "code"}]}"#));
+    let job = |name: &str, first: &str| {
+        let transcript = w.root.join(name);
+        fs::write(&transcript, first.to_string() + &asked("x")).unwrap();
+        json!(transcript)
+    };
+    let elsewhere = [job("provider.jsonl", &first_line("made-up", None)), job("account.jsonl", &first_line("openai", Some("acct-other"))), Value::Null, json!("")];
+    let run = |transcript: &Value| w.run(&["team", "--job"], &json!({"cwd": w.root.join("w"), "coding_agent": "codex", "transcript_path": transcript}).to_string());
+    elsewhere.iter().for_each(run);
+    assert_eq!((w.log("team").len(), w.calls()), (4, 0));
     assert!(w.log("team").iter().all(|line| line["failed"] == 0), "no fault of the team memory: {}", w.log_text());
     assert!(clean_env::paths_of(&server).is_empty());
+    // The same memory goes with a session of the login.
+    run(&job("own.jsonl", &first_line("openai", Some("acct-made-up"))));
+    assert_eq!(w.calls(), 1, "{}", w.log_text());
+    assert!(clean_env::paths_of(&server).iter().any(|path| path.ends_with("/walrus-flush.md")));
 }
