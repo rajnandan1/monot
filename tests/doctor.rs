@@ -1,3 +1,6 @@
+mod clean_env;
+
+use clean_env::CleanEnv;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::PathBuf;
@@ -80,7 +83,7 @@ impl Install {
             .arg("doctor")
             .args(args)
             .current_dir(&self.folder)
-            .env_clear()
+            .clean_env()
             .env("HOME", self.root.join("home"))
             .env("MONOT_HOME", self.root.join("home/.monot"))
             .env("PATH", dirs.join(":"))

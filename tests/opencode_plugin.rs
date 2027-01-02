@@ -13,7 +13,7 @@ const ASK: &str = "please continue with the next thing on the list for today";
 fn drive(w: &World, story: &str) -> Value {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/opencode/plugin.mjs");
     let node = std::env::split_paths(&std::env::var_os("PATH").unwrap()).map(|dir| dir.join("node")).find(|p| p.is_file()).expect("node on PATH");
-    let out = Command::new(node).arg(script).args([S1, ASK, story]).env_clear().envs(w.env.iter().cloned()).current_dir(&w.folder).output().unwrap();
+    let out = Command::new(node).arg(script).args([S1, ASK, story]).clean_env().envs(w.env.iter().cloned()).current_dir(&w.folder).output().unwrap();
     serde_json::from_slice(&out.stdout).unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&out.stderr)))
 }
 

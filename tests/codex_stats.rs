@@ -1,5 +1,8 @@
 //! Codex sessions in the daily stats and in `monot stats`. Every text here is made up.
 
+mod clean_env;
+
+use clean_env::CleanEnv;
 use serde_json::{Value, json};
 use std::fs;
 use std::io::Write;
@@ -67,7 +70,7 @@ impl Home {
     fn run(&self, args: &[&str]) -> String {
         let out = Command::new(env!("CARGO_BIN_EXE_monot"))
             .args(args)
-            .env_clear()
+            .clean_env()
             .env("HOME", &self.root)
             .env("MONOT_HOME", self.path(".monot"))
             .env("MONOT_UPDATE", "0")

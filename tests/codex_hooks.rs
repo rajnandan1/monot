@@ -1,3 +1,6 @@
+mod clean_env;
+
+use clean_env::CleanEnv;
 use serde_json::{Value, json};
 use std::fs;
 use std::io::Write;
@@ -106,7 +109,7 @@ impl World {
 
     fn command(&self, program: &Path) -> Command {
         let mut cmd = Command::new(program);
-        cmd.env_clear()
+        cmd.clean_env()
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

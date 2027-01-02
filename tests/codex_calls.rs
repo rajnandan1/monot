@@ -1,3 +1,6 @@
+mod clean_env;
+
+use clean_env::CleanEnv;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -153,7 +156,7 @@ impl World {
     fn command(&self, args: &[&str]) -> Command {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_monot"));
         cmd.args(args)
-            .env_clear()
+            .clean_env()
             .envs(self.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -966,7 +969,7 @@ fn the_codex_workers_restart_after_an_update_keeps_the_flag() {
     w.queue("S1", "codex", &session(), 0);
     let mut cmd = Command::new(&monot);
     cmd.args(["extract", "--job", "--codex"])
-        .env_clear()
+        .clean_env()
         .envs(w.env.iter().map(|(k, v)| (k, v)))
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
