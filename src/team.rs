@@ -1378,9 +1378,15 @@ pub fn status(home: &Path, cwd: &Path) -> Result<String, String> {
     let state = load(home)["repos"][&repo.identity].clone();
     let (sent, now) = (send::sent_to(&state, &address), crate::now_ms() as u64);
     let mut text = format!("Team memory is on for {web}, through {}.\n{}\n", address.name(), last(&state, sent["sent_at"].as_u64(), now));
-    text += &stopped(home, &state);
+    let lost = stored_folder(home).is_none();
+    text += &if lost { no_folder(&address) } else { stopped(home, &state) };
     text += &format!("\n{}", table(&people(&dir(home).join(&repo.identity), &state)));
-    Ok(text + &own_part(&own_memories(home, &repo.identity), &sent["files"], now))
+    Ok(if lost { text } else { text + &own_part(&own_memories(home, &repo.identity), &sent["files"], now) })
+}
+
+/// What a machine says when the state lost the folder id, and with it what this machine sent.
+fn no_folder(address: &Address) -> String {
+    format!("This machine lost its folder in {}, so Monot sends nothing from here.\nTo start a new folder, run this command:\n  monot team {}\n", address.name(), address.0)
 }
 
 /// Why this machine sends nothing, and what changes that.

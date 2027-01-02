@@ -1755,9 +1755,14 @@ fn a_wiped_state_sends_nothing_that_was_kept() {
         put(&asha.team().join("state.json"), state);
         asha.job();
         assert_eq!((town.tip(), asha.calls().len()), (tip.clone(), calls), "{state:?}");
+        let text = asha.status();
+        assert!(text.contains(&format!("\nThis machine lost its folder in acme/monot-memory, so Monot sends nothing from here.\nTo start a new folder, run this command:\n  monot team {MEMORY}\n")), "{text}");
+        assert!(!text.contains("only on this machine") && !text.contains("You sent"), "nobody knows that here: {text}");
     }
-    fs::remove_dir_all(asha.team()).unwrap();
-    asha.joins();
+    let before = asha.events().len();
+    assert_eq!(asha.run(&["team", MEMORY]).0, 0);
+    asha.settle(before);
+    asha.job();
     assert_eq!(asha.calls().len(), calls + 1, "the kept one is asked about again");
     assert_eq!(town.sent(&asha), Vec::<String>::new(), "the other one is with the team under the old folder");
     assert_eq!(town.paths().iter().filter(|p| p.ends_with("fact-1.md")).count(), 1);
