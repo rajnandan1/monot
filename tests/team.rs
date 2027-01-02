@@ -369,10 +369,12 @@ fn bytes(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     below(dir).into_iter().map(|p| (p.clone(), fs::read(p).unwrap())).collect()
 }
 
+/// Waits for `done`, which jobs of the program make true. The limit only ends a test that hangs, because a slow or loaded
+/// machine can need much longer than the usual second.
 fn wait_for(what: &str, mut done: impl FnMut() -> bool) {
     let started = Instant::now();
     while !done() {
-        assert!(started.elapsed() < Duration::from_secs(20), "{what}");
+        assert!(started.elapsed() < Duration::from_secs(120), "{what}");
         std::thread::sleep(Duration::from_millis(20));
     }
 }
