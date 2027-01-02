@@ -917,7 +917,9 @@ fn wanted(base: &Path, own: &str, got: &Received) -> BTreeMap<PathBuf, (String, 
             all.insert(base.join(id).join("author.json"), (text, None));
         }
         for (path, ms, text) in &folder.files {
-            all.insert(base.join(id).join(path), (text.clone(), Some(UNIX_EPOCH + Duration::from_millis(*ms))));
+            // The index reads a file again only when its size or its time changed, so the text sets the part below the millisecond.
+            let below = u64::from_str_radix(&crate::fnv(text), 16).unwrap_or(0) % 1_000_000;
+            all.insert(base.join(id).join(path), (text.clone(), Some(UNIX_EPOCH + Duration::from_millis(*ms) + Duration::from_nanos(below))));
         }
     }
     all

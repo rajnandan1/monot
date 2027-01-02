@@ -419,6 +419,32 @@ fn a_job_gets_the_files_of_the_others_and_follows_each_change() {
     assert!(!ben.team().join(WEB).join(&a).join("removed").exists() && !ben.team().join(WEB).join(&a).join("half.tmp123").exists());
 }
 
+/// The index reads a file again only when its size or its time changed.
+#[test]
+fn a_changed_text_changes_the_time_of_its_file_below_the_millisecond() {
+    let town = Town::new("times");
+    let ben = town.ben();
+    ben.on();
+    let name = "acme/web/asha-rao-3f9a1c/removed/5c1d9e02.md";
+    let file = ben.team().join("github.com").join(name);
+    let get = |target: &str| {
+        let text = format!("---\nremoves: team/{WEB}/ben-ito-77b02e/{target}\nsource: team {TIME}\n---\n");
+        town.commit(&[(&format!("github.com/{name}"), "100644", text.as_bytes())], ASHA_MAIL);
+        ben.job();
+        assert_eq!(ben.files()[name], text);
+        let meta = fs::metadata(&file).unwrap();
+        (meta.len(), meta.modified().unwrap().duration_since(UNIX_EPOCH).unwrap().as_nanos())
+    };
+    let (before, after) = (get("note-a"), get("note-b"));
+    assert_eq!(before.0, after.0, "the same size");
+    assert_ne!(before.1, after.1, "another time");
+    assert_eq!((before.1 / 1_000_000, after.1 / 1_000_000), (1_798_621_964_000, 1_798_621_964_000), "the time of the source");
+    ben.job();
+    let event = ben.events().pop().unwrap();
+    assert_eq!((&event["new"], &event["gone"]), (&json!(0), &json!(0)), "no change, no write: {event}");
+    assert_eq!(fs::metadata(&file).unwrap().modified().unwrap().duration_since(UNIX_EPOCH).unwrap().as_nanos(), after.1);
+}
+
 /// A file of each kind that a check refuses, and nothing of it on the disk.
 #[test]
 fn each_receiving_check_refuses_its_bad_file() {
